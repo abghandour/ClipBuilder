@@ -76,6 +76,13 @@ nonisolated struct ElevenLabsVoice: Decodable, Sendable, Equatable {
     }
 }
 
+/// One voice's share of the account's recent generation history.
+nonisolated struct ElevenLabsVoiceUse: Sendable, Equatable {
+    var lastUsed: Date
+    /// Generations with this voice among the history items read.
+    var count: Int
+}
+
 nonisolated struct ElevenLabsClient: Sendable {
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
@@ -91,9 +98,44 @@ nonisolated struct ElevenLabsClient: Sendable {
         return try JSONDecoder().decode(ElevenLabsSubscription.self, from: data)
     }
 
+    /// Every voice on the account. The list comes in pages of 100; a page says
+    /// whether another follows and gives the token that asks for it.
     func voices() async throws -> [ElevenLabsVoice] {
-        let data = try await send(path: "/v2/voices", query: [.init(name: "page_size", value: "100")])
-        return try JSONDecoder().decode(VoiceList.self, from: data).voices
+        var voices: [ElevenLabsVoice] = []
+        var seen: Set<String> = []
+        var token: String?
+        for _ in 0..<Self.voicePageLimit {
+            var query = [URLQueryItem(name: "page_size", value: "100")]
+            if let token { query.append(.init(name: "next_page_token", value: token)) }
+            let page = try JSONDecoder().decode(VoiceList.self, from: try await send(path: "/v2/voices", query: query))
+            voices += page.voices.filter { seen.insert($0.voiceID).inserted }
+            // A missing or repeated token would ask for the same page again.
+            guard page.hasMore == true, let next = page.nextPageToken, !next.isEmpty, next != token else { break }
+            token = next
+        }
+        return voices
+    }
+
+    /// 5,000 voices; ends the loop if the server never says the list is over.
+    private static let voicePageLimit = 50
+
+    /// How each voice was used on this account (the app, the website, any
+    /// other client), by voice id: when it last generated audio and in how many
+    /// generations. The voice list carries no usage, so this reads the newest
+    /// 1,000 history items; a voice last used before those is absent.
+    func usage() async throws -> [String: ElevenLabsVoiceUse] {
+        let data = try await send(path: "/v1/history", query: [.init(name: "page_size", value: "1000")])
+        var usage: [String: ElevenLabsVoiceUse] = [:]
+        for item in try JSONDecoder().decode(HistoryList.self, from: data).history {
+            let date = Date(timeIntervalSince1970: TimeInterval(item.dateUnix))
+            // A dialogue item names its voices per line and leaves the top one
+            // empty; a voice with several lines in it was still used once.
+            for id in Set(([item.voiceID] + (item.dialogue ?? []).map(\.voiceID)).compactMap { $0 }) where !id.isEmpty {
+                let known = usage[id]
+                usage[id] = .init(lastUsed: max(known?.lastUsed ?? date, date), count: (known?.count ?? 0) + 1)
+            }
+        }
+        return usage
     }
 
     func speak(text: String, voiceID: String, model: String, settings: ElevenLabsSettings) async throws -> Data {
@@ -233,6 +275,36 @@ nonisolated struct ElevenLabsClient: Sendable {
 
     nonisolated private struct VoiceList: Decodable {
         var voices: [ElevenLabsVoice]
+        var hasMore: Bool?
+        var nextPageToken: String?
+
+        enum CodingKeys: String, CodingKey {
+            case voices
+            case hasMore = "has_more"
+            case nextPageToken = "next_page_token"
+        }
+    }
+
+    nonisolated private struct HistoryList: Decodable {
+        var history: [Item]
+
+        nonisolated struct Item: Decodable {
+            var voiceID: String?
+            var dateUnix: Int
+            var dialogue: [Line]?
+
+            enum CodingKeys: String, CodingKey {
+                case voiceID = "voice_id"
+                case dateUnix = "date_unix"
+                case dialogue
+            }
+        }
+
+        nonisolated struct Line: Decodable {
+            var voiceID: String?
+
+            enum CodingKeys: String, CodingKey { case voiceID = "voice_id" }
+        }
     }
 
     nonisolated private struct AddedVoice: Decodable {

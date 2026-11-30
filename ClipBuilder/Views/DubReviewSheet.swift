@@ -12,6 +12,8 @@ struct DubReviewSheet: View {
     @State private var lines: [DubLine]
     @State private var settings: DubSettings
     @State private var voices: [DubSynthesizer.Voice] = []
+    /// ElevenLabs voice id to its recent use on the account; orders the pickers and counts uses.
+    @State private var voiceUsage: [String: ElevenLabsVoiceUse] = [:]
     @State private var playback = DubReviewPlayback()
     @State private var continuing = false
     @State private var subscription: ElevenLabsSubscription?
@@ -79,6 +81,10 @@ struct DubReviewSheet: View {
             guard !Task.isCancelled, review.profileGeneration == store.profileGeneration else { return }
             voices = installed.filter { DubLanguageChoices.matches($0.language, requested: review.prepared.settings.language) }
             adoptClones()
+            guard isElevenLabs else { return }
+            let used = await ElevenLabsVoiceCache.shared.usage()
+            guard !Task.isCancelled, review.profileGeneration == store.profileGeneration else { return }
+            voiceUsage = used
         }
         .onReceive(NotificationCenter.default.publisher(for: ElevenLabsVoices.settingsChanged)) { _ in
             voiceListRevision += 1
@@ -169,7 +175,7 @@ struct DubReviewSheet: View {
         let current = voiceBinding(key)
         let sections = VoicePickerRules.sections(
             voices: voicesFor(key), clones: isElevenLabs ? store.editingDefaults.clonedVoices ?? [:] : [:],
-            people: store.people.map { ($0.key, $0.displayName) })
+            people: store.people.map { ($0.key, $0.displayName) }, usage: voiceUsage)
         return VoicePickerButton(
             title: "Voice for \(name(key))", sections: sections, selection: current.wrappedValue,
             placeholder: unavailableVoiceLabel(current.wrappedValue, speaker: key),

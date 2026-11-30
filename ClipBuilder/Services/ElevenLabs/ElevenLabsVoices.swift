@@ -52,6 +52,7 @@ actor ElevenLabsVoiceCache {
     private let client: @Sendable (String) -> ElevenLabsClient
     private var cachedKey: String?
     private var fetch: Task<[ElevenLabsVoice], Error>?
+    private var usageFetch: Task<[String: ElevenLabsVoiceUse]?, Never>?
 
     init(key: @escaping @Sendable () throws -> String? = { try ElevenLabsKeychain().read() },
          client: @escaping @Sendable (String) -> ElevenLabsClient = { ElevenLabsClient(apiKey: $0) }) {
@@ -77,6 +78,31 @@ actor ElevenLabsVoiceCache {
         return try await task.value
     }
 
+    /// How each voice was used in the account's last 1,000 generations, by
+    /// voice id; fetched once with the same lifetime as the voice list. Only
+    /// the picker's order and use counts hang on it, so a failure (a key
+    /// without history access, no network) is an empty answer, not an error,
+    /// and is not kept: the next picker asks again.
+    func usage() async -> [String: ElevenLabsVoiceUse] {
+        guard let currentKey = try? key(), !currentKey.isEmpty else {
+            invalidate()
+            return [:]
+        }
+        if currentKey != cachedKey {
+            invalidate()
+            cachedKey = currentKey
+        }
+        if let usageFetch { return await usageFetch.value ?? [:] }
+        let client = client(currentKey)
+        let task = Task<[String: ElevenLabsVoiceUse]?, Never> { try? await client.usage() }
+        usageFetch = task
+        let result = await task.value
+        if result == nil, usageFetch == task { usageFetch = nil }
+        // A refresh cancelled this fetch while it ran: answer from the one that replaces it.
+        if result == nil, task.isCancelled, !Task.isCancelled { return await usage() }
+        return result ?? [:]
+    }
+
     @discardableResult
     func refresh() async throws -> [ElevenLabsVoice] {
         invalidate()
@@ -86,6 +112,8 @@ actor ElevenLabsVoiceCache {
     func invalidate() {
         fetch?.cancel()
         fetch = nil
+        usageFetch?.cancel()
+        usageFetch = nil
         cachedKey = nil
     }
 }

@@ -264,6 +264,11 @@ private struct VoiceChoiceCell<PersonAvatar: View>: View {
     @State private var hovering = false
 
     private var caption: String { choice.isCloned ? VoicePickerRules.cloneCaption(choice) : choice.detail }
+    /// Name, caption and use count, for the tooltip and VoiceOver.
+    private func described(separator: String) -> String {
+        [choice.title, caption, VoicePickerRules.useDescription(choice) ?? ""].filter { !$0.isEmpty }
+            .joined(separator: separator)
+    }
 
     var body: some View {
         HStack(spacing: Theme.spaceXS) {
@@ -279,6 +284,11 @@ private struct VoiceChoiceCell<PersonAvatar: View>: View {
                         }
                     }
                     Spacer(minLength: 0)
+                    if let uses = VoicePickerRules.useLabel(choice) {
+                        Text(uses)
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            .lineLimit(1).fixedSize()
+                    }
                     if selected {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(.white, Color.accentColor)
@@ -288,10 +298,10 @@ private struct VoiceChoiceCell<PersonAvatar: View>: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(caption.isEmpty ? choice.title : "\(choice.title), \(caption)")
+            .accessibilityLabel(described(separator: ", "))
             .accessibilityValue(selected ? "Selected" : "Not selected")
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .help(caption.isEmpty ? choice.title : "\(choice.title) · \(caption)")
+            .help(described(separator: " · "))
             if let togglePreview { playButton(togglePreview) }
         }
         .padding(.leading, Theme.spaceS).padding(.trailing, togglePreview == nil ? Theme.spaceS : Theme.spaceXS)

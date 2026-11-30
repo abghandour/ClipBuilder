@@ -15,6 +15,10 @@ nonisolated struct VoiceChoice: Identifiable, Equatable, Sendable {
     var personKey: String?
     /// The clone the profile remembers (and shares with the team) for that person.
     var isRememberedClone = false
+    /// When the account last generated audio with this voice, when known.
+    var lastUsedAt: Date?
+    /// Generations with this voice among the account's last 1,000; nil when none or unknown.
+    var useCount: Int?
     var face: VoiceFace
 }
 
@@ -32,8 +36,10 @@ nonisolated enum VoicePickerRules {
     ///   - clones: person key to ElevenLabs voice id, from the profile.
     ///   - people: person key and display name, to find whose voice an
     ///     unremembered clone is (an older clone of the same person).
+    ///   - usage: ElevenLabs voice id to its use in the account's recent history.
     static func sections(voices: [DubSynthesizer.Voice], clones: [String: String],
-                         people: [(key: String, name: String)]) -> Sections {
+                         people: [(key: String, name: String)],
+                         usage: [String: ElevenLabsVoiceUse] = [:]) -> Sections {
         let personByVoice = Dictionary(clones.map { (ElevenLabsVoices.identifierPrefix + $0.value, $0.key) },
                                        uniquingKeysWith: { first, _ in first })
         let personByName = Dictionary(people.map { (folded($0.name), $0.key) }, uniquingKeysWith: { first, _ in first })
@@ -41,21 +47,26 @@ nonisolated enum VoicePickerRules {
         for voice in voices {
             let parts = split(voice.name)
             let face = VoiceFace.make(name: parts.title, gender: voice.gender)
+            let used = ElevenLabsVoices.voiceID(voice.identifier).flatMap { usage[$0] }
             if voice.isCloned {
                 let remembered = personByVoice[voice.identifier]
                 sections.cloned.append(VoiceChoice(
                     id: voice.identifier, title: parts.title, detail: parts.detail, isCloned: true,
                     clonedAt: voice.createdAt, personKey: remembered ?? personByName[folded(parts.title)],
-                    isRememberedClone: remembered != nil, face: face))
+                    isRememberedClone: remembered != nil, lastUsedAt: used?.lastUsed, useCount: used?.count, face: face))
             } else {
                 let detail = parts.detail.isEmpty && !ElevenLabsVoices.isElevenLabs(voice.identifier)
                     ? voice.qualityLabel ?? "" : parts.detail
-                sections.stock.append(VoiceChoice(id: voice.identifier, title: parts.title, detail: detail, face: face))
+                sections.stock.append(VoiceChoice(id: voice.identifier, title: parts.title, detail: detail,
+                                                  lastUsedAt: used?.lastUsed, useCount: used?.count, face: face))
             }
         }
-        // People's clones first, a person's takes together with the remembered
-        // one on top and then newest first; library clones follow by name.
+        // In each section the voices the account has used lead, most recent
+        // first. The rest keep the order below: people's clones first, a
+        // person's takes together with the remembered one on top and then
+        // newest first; library clones follow by name.
         sections.cloned.sort { a, b in
+            if let recent = moreRecentlyUsed(a, b) { return recent }
             if (a.personKey != nil) != (b.personKey != nil) { return a.personKey != nil }
             let nameOrder = a.title.localizedCaseInsensitiveCompare(b.title)
             if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
@@ -64,10 +75,30 @@ nonisolated enum VoicePickerRules {
             return a.id < b.id
         }
         sections.stock.sort { a, b in
+            if let recent = moreRecentlyUsed(a, b) { return recent }
             let nameOrder = a.title.localizedCaseInsensitiveCompare(b.title)
             return nameOrder == .orderedSame ? a.id < b.id : nameOrder == .orderedAscending
         }
         return sections
+    }
+
+    /// Whether `a` goes before `b` on use alone; nil when use does not decide
+    /// (neither was used, or both at the same moment).
+    private static func moreRecentlyUsed(_ a: VoiceChoice, _ b: VoiceChoice) -> Bool? {
+        guard a.lastUsedAt != b.lastUsedAt else { return nil }
+        return (a.lastUsedAt ?? .distantPast) > (b.lastUsedAt ?? .distantPast)
+    }
+
+    /// The use count beside a voice's name, "14×"; nil for a voice not used lately.
+    static func useLabel(_ choice: VoiceChoice) -> String? {
+        guard let count = choice.useCount, count > 0 else { return nil }
+        return "\(count)×"
+    }
+
+    /// The same count in words, for the tooltip and VoiceOver.
+    static func useDescription(_ choice: VoiceChoice) -> String? {
+        guard let count = choice.useCount, count > 0 else { return nil }
+        return "Used \(count == 1 ? "once" : "\(count) times") in the account's last 1,000 generations"
     }
 
     /// "Adam - Dominant, Firm" is a name and a description; "(cloned)" is said

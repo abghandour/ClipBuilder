@@ -87,6 +87,30 @@ struct ElevenLabsVoicesTests {
         #expect(await stub.requests.count == 2)
     }
 
+    @Test func usageIsFetchedOnceAndAFailureIsAnEmptyAnswer() async throws {
+        let history = Data(#"{"history":[{"date_unix":300,"voice_id":"a"}],"has_more":false}"#.utf8)
+        // A failure is not kept: the read after it asks again and gets the history.
+        let retried = ElevenLabsTransportStub([(500, Data()), (200, history)])
+        let retrying = ElevenLabsVoiceCache(key: { "fixture-key" }, client: { retried.client(key: $0) })
+        #expect(await retrying.usage().isEmpty)
+        #expect(await retrying.usage().count == 1)
+        #expect(await retried.requests.count == 2)
+
+        let stub = ElevenLabsTransportStub([(200, history), (401, Data())])
+        let cache = ElevenLabsVoiceCache(key: { "fixture-key" }, client: { stub.client(key: $0) })
+        #expect(await cache.usage() == ["a": .init(lastUsed: Date(timeIntervalSince1970: 300), count: 1)])
+        #expect(await cache.usage().count == 1)
+        #expect(await stub.requests.count == 1)
+        await cache.invalidate()
+        #expect(await cache.usage().isEmpty)
+        #expect(await stub.requests.count == 2)
+
+        let none = ElevenLabsTransportStub([])
+        let keyless = ElevenLabsVoiceCache(key: { nil }, client: { none.client(key: $0) })
+        #expect(await keyless.usage().isEmpty)
+        #expect(await none.requests.isEmpty)
+    }
+
     @Test func changingOrRemovingTheKeyCannotReuseAnotherAccountsVoices() async throws {
         let stub = ElevenLabsTransportStub([(200, ElevenLabsFixtures.voices), (200, Data(#"{"voices":[]}"#.utf8))])
         let key = Mutex<String?>("first")

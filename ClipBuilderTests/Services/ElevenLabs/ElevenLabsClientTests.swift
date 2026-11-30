@@ -64,6 +64,58 @@ struct ElevenLabsClientTests {
         #expect(request.timeoutInterval == 60)
     }
 
+    @Test func voicesFollowsEveryPage() async throws {
+        let first = Data(#"{"voices":[{"voice_id":"a","name":"A"},{"voice_id":"b","name":"B"}],"has_more":true,"next_page_token":"t 1"}"#.utf8)
+        let second = Data(#"{"voices":[{"voice_id":"b","name":"B"},{"voice_id":"c","name":"C"}],"has_more":true,"next_page_token":"t2"}"#.utf8)
+        let last = Data(#"{"voices":[{"voice_id":"d","name":"D"}],"has_more":false,"next_page_token":null}"#.utf8)
+        let stub = ElevenLabsTransportStub([(200, first), (200, second), (200, last)])
+        let voices = try await stub.client().voices()
+        #expect(voices.map(\.voiceID) == ["a", "b", "c", "d"])
+        let urls = await stub.requests.map { $0.url?.absoluteString }
+        #expect(urls == [
+            "https://api.elevenlabs.io/v2/voices?page_size=100",
+            "https://api.elevenlabs.io/v2/voices?page_size=100&next_page_token=t%201",
+            "https://api.elevenlabs.io/v2/voices?page_size=100&next_page_token=t2",
+        ])
+    }
+
+    @Test func voicesStopsWhenThePageTokenIsMissingOrRepeats() async throws {
+        let noToken = Data(#"{"voices":[{"voice_id":"a","name":"A"}],"has_more":true}"#.utf8)
+        let missing = ElevenLabsTransportStub([(200, noToken)])
+        #expect(try await missing.client().voices().count == 1)
+        #expect(await missing.requests.count == 1)
+
+        let same = Data(#"{"voices":[{"voice_id":"a","name":"A"}],"has_more":true,"next_page_token":"t"}"#.utf8)
+        let repeated = ElevenLabsTransportStub([(200, same), (200, same), (200, same)])
+        #expect(try await repeated.client().voices().count == 1)
+        #expect(await repeated.requests.count == 2)
+    }
+
+    @Test func voicesFailsWhenALaterPageFails() async throws {
+        let first = Data(#"{"voices":[{"voice_id":"a","name":"A"}],"has_more":true,"next_page_token":"t"}"#.utf8)
+        let stub = ElevenLabsTransportStub([(200, first), (500, Data())])
+        await #expect(throws: (any Error).self) { try await stub.client().voices() }
+    }
+
+    @Test func usageCountsGenerationsAndKeepsTheNewestPerVoice() async throws {
+        let history = Data(#"""
+            {"history":[
+              {"history_item_id":"3","date_unix":300,"voice_id":"a","voice_name":"A"},
+              {"history_item_id":"2","date_unix":200,"voice_id":"","dialogue":[{"text":"x","voice_id":"b"},{"text":"y","voice_id":"a"},{"text":"z","voice_id":"b"}]},
+              {"history_item_id":"1","date_unix":100,"voice_id":"b"},
+              {"history_item_id":"0","date_unix":50,"voice_id":null}
+            ],"has_more":true,"last_history_item_id":"0"}
+            """#.utf8)
+        let stub = ElevenLabsTransportStub([(200, history)])
+        #expect(try await stub.client().usage() == [
+            "a": .init(lastUsed: Date(timeIntervalSince1970: 300), count: 2),
+            "b": .init(lastUsed: Date(timeIntervalSince1970: 200), count: 2),
+        ])
+        let request = try #require(await stub.requests.first)
+        #expect(request.url?.absoluteString == "https://api.elevenlabs.io/v1/history?page_size=1000")
+        #expect(request.httpMethod == "GET")
+    }
+
     @Test func speakSendsOnlySpeechSettingsAndReturnsAudioBytes() async throws {
         let audio = Data([0x49, 0x44, 0x33, 0x01])
         let stub = ElevenLabsTransportStub([(200, audio)])

@@ -33,6 +33,32 @@ struct VoicePickerRulesTests {
         #expect(sections.choice("elevenlabs:gone") == nil)
     }
 
+    @Test func voicesTheAccountUsedLeadTheirSectionMostRecentFirst() throws {
+        let sections = VoicePickerRules.sections(
+            voices: [voice("will", "Will"), voice("adam", "Adam"), voice("bella", "Bella"),
+                     voice("kept", "Marcello Spinelli (cloned)", cloned: true, at: 200),
+                     voice("old", "Marcello Spinelli (cloned)", cloned: true, at: 100),
+                     voice("lib", "Helmut (cloned)", cloned: true),
+                     voice("alice", "Alice Pereira (cloned)", cloned: true, at: 50)],
+            clones: ["marcello": "kept"], people: [("marcello", "Marcello Spinelli"), ("alice", "Alice Pereira")],
+            usage: ["lib": .init(lastUsed: Date(timeIntervalSince1970: 900), count: 1),
+                    "old": .init(lastUsed: Date(timeIntervalSince1970: 800), count: 14),
+                    "will": .init(lastUsed: Date(timeIntervalSince1970: 700), count: 3),
+                    "gone": .init(lastUsed: Date(timeIntervalSince1970: 999), count: 9)])
+        // Used voices by recency, then the unused ones in the usual order.
+        #expect(sections.cloned.map(\.id) == ["lib", "old", "alice", "kept"].map { ElevenLabsVoices.identifierPrefix + $0 })
+        #expect(sections.stock.map(\.title) == ["Will", "Adam", "Bella"])
+        #expect(sections.choice(ElevenLabsVoices.identifierPrefix + "lib")?.lastUsedAt == Date(timeIntervalSince1970: 900))
+        #expect(sections.choice(ElevenLabsVoices.identifierPrefix + "adam")?.lastUsedAt == nil)
+        let old = try #require(sections.choice(ElevenLabsVoices.identifierPrefix + "old"))
+        let lib = try #require(sections.choice(ElevenLabsVoices.identifierPrefix + "lib"))
+        let adam = try #require(sections.choice(ElevenLabsVoices.identifierPrefix + "adam"))
+        #expect(VoicePickerRules.useLabel(old) == "14×")
+        #expect(VoicePickerRules.useDescription(old) == "Used 14 times in the account's last 1,000 generations")
+        #expect(VoicePickerRules.useDescription(lib) == "Used once in the account's last 1,000 generations")
+        #expect(VoicePickerRules.useLabel(adam) == nil && VoicePickerRules.useDescription(adam) == nil)
+    }
+
     @Test func macVoicesShowTheirQualityAndNeverAClone() {
         let sections = VoicePickerRules.sections(
             voices: [.init(identifier: "com.apple.voice.premium.en-US.Ava", language: "en-US", name: "Ava", quality: 3)],
