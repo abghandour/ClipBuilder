@@ -57,6 +57,16 @@ struct TelestratorCanvas: View {
                             }
                             context.stroke(path, with: .color(.black.opacity(0.7)), style: StrokeStyle(lineWidth: 2, dash: [4, 4]))
                             context.stroke(path, with: .color(.white), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                            // A line or arrow: square ends, a round middle that bends it.
+                            // Only with Select: any other tool draws a new figure there.
+                            for item in editor.tool == .select ? TelestrationRules.handles(of: figure) : [] {
+                                let centre = TelestrationRules.placed(item.point, in: rect)
+                                let box = CGRect(x: centre.x - 5, y: centre.y - 5, width: 10, height: 10)
+                                let shape = item.handle == .bend ? Path(ellipseIn: box.insetBy(dx: -1, dy: -1))
+                                    : Path(roundedRect: box, cornerRadius: 2)
+                                context.fill(shape, with: .color(item.handle == .bend ? .accentColor : .white))
+                                context.stroke(shape, with: .color(item.handle == .bend ? .white : .accentColor), lineWidth: 1.5)
+                            }
                         }
                         if visibleRect != nil {
                             var shade = Path(rect)
@@ -82,7 +92,7 @@ struct TelestratorCanvas: View {
             .focusable()
             .focused($focused)
             .accessibilityLabel("Drawing canvas")
-            .accessibilityHint("Drag to draw. Use Select to move a figure, or choose one in Drawing order.")
+            .accessibilityHint("Drag to draw. Use Select to move a figure, or choose one in the figures list. A selected line or arrow can be reshaped by its ends and bent by its middle.")
         }
         .background(.black)
         .overlay {

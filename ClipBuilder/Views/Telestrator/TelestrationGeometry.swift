@@ -12,17 +12,26 @@ extension TelestrationRules {
         let start = figure.points[0], end = figure.points[1]
         switch figure.kind {
         case .line:
-            return [revealed(figure.points, progress: amount, aspect: aspect)]
+            return [revealed(spine(of: figure), progress: amount, aspect: aspect)]
         case .free, .arrow:
             let hasHead = figure.kind == .arrow || figure.head == true
-            let stroke = revealed(figure.points, progress: hasHead ? min(1, amount / 0.8) : amount, aspect: aspect)
-            guard hasHead, amount > 0.8, let tip = figure.points.last,
-                  let previous = figure.points.dropLast().last(where: { distance($0, tip, aspect: aspect) > 0 }) else {
+            let spine = spine(of: figure)
+            let stroke = revealed(spine, progress: hasHead ? min(1, amount / 0.8) : amount, aspect: aspect)
+            // A curve's head follows the tangent at its tip, which runs from
+            // the curve's control point; the short last piece of its polyline
+            // would also make the head tiny.
+            // A control point on the tip itself gives no direction: the
+            // polyline's own last pieces do then.
+            let towards = Array(spine.dropLast()) + (curveControl(of: figure).map { [$0] } ?? [])
+            guard hasHead, amount > 0.8, let tip = spine.last,
+                  let previous = towards.last(where: { distance($0, tip, aspect: aspect) > 1e-6 }) else {
                 return [stroke]
             }
             let length = distance(previous, tip, aspect: aspect)
             let dx = (tip.x - previous.x) * aspect / length, dy = (tip.y - previous.y) / length
-            let size = min(figure.width * 5, length * 0.4) * CGFloat((amount - 0.8) / 0.2)
+            // A curve's head is sized by its span, not by how near its control point is to the tip.
+            let reach = figure.isCurved ? max(length, distance(start, end, aspect: aspect)) : length
+            let size = min(figure.width * 5, reach * 0.4) * CGFloat((amount - 0.8) / 0.2)
             let left = CGPoint(x: tip.x + (-dx - dy * 0.55) * size / aspect,
                                y: tip.y + (-dy + dx * 0.55) * size)
             let right = CGPoint(x: tip.x + (-dx + dy * 0.55) * size / aspect,
@@ -51,6 +60,86 @@ extension TelestrationRules {
         case .stamp:
             return [] // Scale and opacity, never a traced stroke.
         }
+    }
+
+    /// Pieces in a curved line's polyline: smooth at 4K, cheap to hit-test.
+    static let curveSegments = 48
+
+    /// The stroke of a line, arrow or free line from start to end: the stored
+    /// points, or the arc through `bend` for a curved line or arrow.
+    static func spine(of figure: Telestration.Figure) -> [CGPoint] {
+        guard let control = curveControl(of: figure) else { return figure.points }
+        let start = figure.points[0], end = figure.points[1]
+        return (0...curveSegments).map { index in
+            let t = CGFloat(index) / CGFloat(curveSegments), u = 1 - t
+            return CGPoint(x: u * u * start.x + 2 * u * t * control.x + t * t * end.x,
+                           y: u * u * start.y + 2 * u * t * control.y + t * t * end.y)
+        }
+    }
+
+    /// The control point of the quadratic curve that passes through `bend`
+    /// halfway along; nil for a straight or other figure. It may lie outside
+    /// the frame: the painter clips, stored points stay bounded.
+    static func curveControl(of figure: Telestration.Figure) -> CGPoint? {
+        guard figure.kind == .line || figure.kind == .arrow, figure.points.count == 2,
+              let bend = figure.bend else { return nil }
+        let start = figure.points[0], end = figure.points[1]
+        return CGPoint(x: 2 * bend.x - (start.x + end.x) / 2, y: 2 * bend.y - (start.y + end.y) / 2)
+    }
+
+    /// The parts of a selected line or arrow that can be dragged on their own.
+    nonisolated enum Handle: Equatable, Sendable { case start, end, bend }
+
+    /// Where the handles of a line or arrow sit; none for other figures. The
+    /// bend handle of a straight one waits at the middle.
+    static func handles(of figure: Telestration.Figure) -> [(handle: Handle, point: CGPoint)] {
+        guard figure.kind == .line || figure.kind == .arrow, figure.points.count == 2 else { return [] }
+        let start = figure.points[0], end = figure.points[1]
+        let middle = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+        return [(.start, start), (.end, end), (.bend, figure.bend ?? middle)]
+    }
+
+    /// The handle under the pointer. The bend wins a tie, so a short figure can
+    /// still be bent. A handle reaches at most a fifth of the figure's length,
+    /// so the stroke between handles is left for moving a short figure whole.
+    static func handle(at point: CGPoint, of figure: Telestration.Figure, aspect: CGFloat,
+                       tolerance: CGFloat = 0.025) -> Handle? {
+        guard aspect.isFinite, aspect > 0, figure.points.count == 2 else { return nil }
+        let tolerance = min(tolerance, distance(figure.points[0], figure.points[1], aspect: aspect) * 0.2)
+        return handles(of: figure)
+            .map { (handle: $0.handle, distance: distance($0.point, point, aspect: aspect)) }
+            .filter { $0.distance <= tolerance }
+            .min { ($0.distance, $0.handle == .bend ? 0 : 1) < ($1.distance, $1.handle == .bend ? 0 : 1) }?.handle
+    }
+
+    /// The figure with one handle moved. A bend brought back to within
+    /// `snap` (frame heights) of the straight line makes it straight again.
+    static func dragging(_ handle: Handle, of figure: Telestration.Figure, to point: CGPoint, aspect: CGFloat,
+                         snap: CGFloat = 0.012) -> Telestration.Figure {
+        guard figure.kind == .line || figure.kind == .arrow, figure.points.count == 2 else { return figure }
+        var result = figure
+        let point = clamped(point)
+        switch handle {
+        case .start: result.points[0] = point
+        case .end: result.points[1] = point
+        case .bend:
+            let near = segmentDistance(point, figure.points[0], figure.points[1], aspect: aspect) <= snap
+            result.bend = near ? nil : point
+        }
+        return result
+    }
+
+    /// Where the bend starts when a straight line or arrow is made curved: off
+    /// the middle by a fifth of its length, to the left of its direction.
+    static func defaultBend(of figure: Telestration.Figure, aspect: CGFloat) -> CGPoint? {
+        guard figure.kind == .line || figure.kind == .arrow, figure.points.count == 2,
+              aspect.isFinite, aspect > 0 else { return nil }
+        let start = figure.points[0], end = figure.points[1]
+        let dx = (end.x - start.x) * aspect, dy = end.y - start.y
+        guard hypot(dx, dy) > 0 else { return nil }
+        // Perpendicular in frame-height units, back in source units.
+        return clamped(CGPoint(x: (start.x + end.x) / 2 + dy * 0.2 / aspect,
+                               y: (start.y + end.y) / 2 - dx * 0.2))
     }
 
     static func boxCorners(for figure: Telestration.Figure) -> [CGPoint] {

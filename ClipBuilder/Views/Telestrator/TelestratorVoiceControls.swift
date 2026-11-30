@@ -50,10 +50,10 @@ struct TelestratorVoiceControls: View {
                 }
                 .disabled(!recording && (blocked != nil || !editor.ready || editor.isDragging || editor.isPlaying
                                          || library.owner != voice.owner || store.database == nil))
-                .help("Plays this clip in real time with the drawing in it and records your voice over it")
+                .help("Plays this clip in real time with the drawing in it and records your voice over it. A recording is saved as it is made, also if you cancel the drawing.")
                 LevelMeter(level: library.recorder.isRecording ? library.recorder.level : 0)
                 Text(blocked ?? (recording ? "Talk over the clip. The picture waits on the drawing until you press Stop, and the drawing stays that long in the reel."
-                                 : "The clip plays in real time and waits on the drawing while you talk. A recording is saved as it is made, also if you cancel the drawing."))
+                                 : "Plays the clip and waits on the drawing while you talk."))
                     .font(.callout).foregroundStyle(.secondary)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 if library.recorder.access == .denied {

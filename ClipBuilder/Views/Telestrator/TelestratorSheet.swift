@@ -38,34 +38,42 @@ struct TelestratorSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Draw on the picture", systemImage: "pencil.tip")
-                .font(.title2.weight(.semibold)).lineLimit(1).fixedSize()
-            HStack(alignment: .top, spacing: 12) {
-                TelestratorCanvas(editor: editor, aspect: aspect, visibleRect: visibleRect)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
-                    .overlay(alignment: .topLeading) { recordingBadge }
-                TelestratorFigureList(editor: editor).frame(width: 220)
+        VStack(alignment: .leading, spacing: Theme.spaceM) {
+            HStack(alignment: .firstTextBaseline) {
+                Label("Draw on the picture", systemImage: "pencil.tip")
+                    .font(.title2.weight(.semibold)).lineLimit(1).fixedSize()
+                Spacer(minLength: Theme.spaceM)
+                Text("\(editor.drawing.figures.count) of \(Telestration.maximumFigures) figures")
+                    .font(.callout.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+            }
+            HStack(alignment: .top, spacing: Theme.spaceM) {
+                // The picture, with the tools over it and its playback under it.
+                VStack(alignment: .leading, spacing: Theme.spaceS) {
+                    TelestratorToolbar(editor: editor)
+                    TelestratorCanvas(editor: editor, aspect: aspect, visibleRect: visibleRect)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+                        .overlay(alignment: .topLeading) { recordingBadge }
+                    transport
+                    if let voice, store != nil {
+                        TelestratorVoiceControls(editor: editor, videoURL: videoURL, voice: voice)
+                            .padding(.top, Theme.spaceXS)
+                    }
+                }
+                TelestratorInspector(editor: editor)
+                    .frame(width: Self.inspectorWidth).clipped()
             }
             .frame(maxHeight: .infinity)
-            if !lockTime { frameControls }
-            TelestratorToolbar(editor: editor)
-            Divider()
-            TelestratorTimingControls(editor: editor)
-            if let voice, store != nil {
-                Divider()
-                TelestratorVoiceControls(editor: editor, videoURL: videoURL, voice: voice)
-            }
             if let saveError {
                 Label("Not saved: \(saveError)", systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.red)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
             }
+            Divider()
             footer
         }
         .padding(20)
-        .frame(minWidth: 900, minHeight: 650)
+        .frame(minWidth: 1040, minHeight: 700)
         // Nothing is edited or closed under a save that is still landing.
         .disabled(saving)
         .interactiveDismissDisabled(saving)
@@ -74,6 +82,9 @@ struct TelestratorSheet: View {
         .task(id: editor.drawing.time) { await editor.load(url: videoURL) }
         .onDisappear { editor.stopPlayback() }
     }
+
+    /// Fits the inspector's widest row: the label column and a three-part segmented control.
+    private static let inspectorWidth: CGFloat = 348
 
     /// Over the picture while the microphone is recording.
     @ViewBuilder private var recordingBadge: some View {
@@ -88,8 +99,32 @@ struct TelestratorSheet: View {
         }
     }
 
-    private var frameControls: some View {
-        HStack(spacing: 8) {
+    /// Play, then where in the footage the drawing starts.
+    private var transport: some View {
+        VStack(alignment: .leading, spacing: Theme.spaceXS) {
+            HStack(spacing: Theme.spaceS) {
+                Button { editor.togglePlay(url: videoURL) } label: {
+                    Label(editor.playMode == .drawing ? "Stop" : "Play",
+                          systemImage: editor.playMode == .drawing ? "stop.fill" : "play.fill")
+                        .lineLimit(1).fixedSize()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(editor.drawing.figures.isEmpty || !editor.ready || editor.isDragging || editor.playMode == .voice)
+                .help(editor.drawing.motion == nil ? "Play the drawing on the paused picture"
+                      : "Play the drawing over the picture at \(TelestrationPlayback.label(editor.drawing.motion))")
+                if !lockTime { frameControls }
+            }
+            if !lockTime {
+                Text(editor.drawing.motion == nil ? "The drawing starts at this frame."
+                     : "The drawing starts at this frame. Yellow shows the footage it plays over.")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+            }
+        }
+    }
+
+    @ViewBuilder private var frameControls: some View {
+        let first = editor.firstFrameTime, last = max(editor.lastFrameTime, editor.firstFrameTime + 0.001)
+        Group {
             Button("Previous frame", systemImage: "backward.frame") { editor.step(-1) }
                 .labelStyle(.iconOnly).help("Previous frame")
                 .disabled(editor.drawing.time <= editor.firstFrameTime)
@@ -97,9 +132,18 @@ struct TelestratorSheet: View {
                 .labelStyle(.iconOnly).help("Next frame")
                 .disabled(editor.drawing.time >= editor.lastFrameTime)
             Slider(value: Binding(get: { editor.drawing.time }, set: { editor.setTime($0) }),
-                   in: editor.firstFrameTime...max(editor.lastFrameTime, editor.firstFrameTime + 0.001), onEditingChanged: editor.controlEditing)
+                   in: first...last, onEditingChanged: editor.controlEditing)
                 .accessibilityLabel("Source moment")
                 .disabled(editor.lastFrameTime <= editor.firstFrameTime)
+                // The footage a moving drawing plays over, under the track.
+                .overlay(alignment: .bottom) {
+                    if editor.drawing.motion != nil {
+                        TelestratorFootageSpan(start: (editor.drawing.time - first) / (last - first),
+                                               length: editor.drawing.sourceSpan / (last - first),
+                                               fits: editor.motionFits)
+                            .offset(y: 3)
+                    }
+                }
             Text("\(editor.drawing.time, format: .number.precision(.fractionLength(3))) s")
                 .monospacedDigit().lineLimit(1).fixedSize()
         }
@@ -108,18 +152,11 @@ struct TelestratorSheet: View {
 
     private var footer: some View {
         HStack {
-            Button { editor.togglePlay(url: videoURL) } label: {
-                Label(editor.playMode == .drawing ? "Stop" : "Play",
-                      systemImage: editor.playMode == .drawing ? "stop.fill" : "play.fill")
-                    .lineLimit(1).fixedSize()
-            }
-            .disabled(editor.drawing.figures.isEmpty || !editor.ready || editor.isDragging || editor.playMode == .voice)
-            .help(editor.drawing.motion == nil ? "Play the drawing on the paused picture"
-                  : "Play the drawing over the picture at \(TelestrationPlayback.label(editor.drawing.motion))")
             if hadDrawing {
                 Button(role: .destructive) { commit(nil) } label: {
-                    Text("Delete drawing").lineLimit(1).fixedSize()
+                    Text("Delete Drawing").lineLimit(1).fixedSize()
                 }
+                .help("Remove this drawing from the clip")
             }
             Spacer()
             Button { dismiss() } label: { Text("Cancel").lineLimit(1).fixedSize() }
@@ -142,6 +179,29 @@ struct TelestratorSheet: View {
             saving = false
             if let failure { saveError = failure } else { dismiss() }
         }
+    }
+}
+
+/// A thin bar under the scrubber: the stretch of footage a moving drawing
+/// plays over, from the knob onward. Orange when the clip is too short for it.
+private struct TelestratorFootageSpan: View {
+    let start: Double
+    let length: Double
+    let fits: Bool
+
+    var body: some View {
+        GeometryReader { geometry in
+            // The knob's centre travels inside the track, half a knob from each end.
+            let inset: CGFloat = 10, travel = max(0, geometry.size.width - inset * 2)
+            let from = inset + travel * CGFloat(min(1, max(0, start)))
+            let to = inset + travel * CGFloat(min(1, max(0, start + length)))
+            Capsule().fill(fits ? Color.yellow : Color.orange)
+                .frame(width: max(2, to - from), height: 3)
+                .offset(x: from)
+        }
+        .frame(height: 3)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

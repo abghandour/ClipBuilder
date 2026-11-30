@@ -172,6 +172,10 @@ struct RangeReviewView<Footer: View>: View {
     /// Set while Play All moves the selection, so the pause it causes is not taken as the end.
     @State private var advancingPlayAll = false
     @AppStorage("transcriptQA.listWidth") private var listWidth = 220.0
+    /// The list column as laid out: under `stackedRowWidth` a row's title goes
+    /// below its buttons, where it has the row's whole width.
+    @State private var shownListWidth: CGFloat = 220
+    private static var stackedRowWidth: CGFloat { 200 }
     @AppStorage("transcriptQA.transcriptWidth") private var transcriptWidth = 360.0
 
     private var selectedParent: RangeReviewItem? { items.first { $0.id.ownerID == selectedID?.ownerID } }
@@ -262,6 +266,7 @@ struct RangeReviewView<Footer: View>: View {
                                   - 2 * TranscriptQAColumns.dividerWidth)
             HStack(spacing: 0) {
                 itemList.frame(width: widths.list, alignment: .leading).clipped()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { shownListWidth = $0 }
                 columnDivider(.list, width: widths.list, otherWidth: widths.transcript,
                               available: geometry.size.width)
                 // The word panel is one view whether or not something is
@@ -736,7 +741,9 @@ struct RangeReviewView<Footer: View>: View {
                             .offset(y: isDragging(item) ? dragTranslation : 0)
                             .opacity(isDragging(item) ? 0.75 : 1)
                             .zIndex(isDragging(item) ? 1 : 0)
-                            .contextMenu {
+                            .telestrationContextMenu(videoID: item.video.id, videoURL: item.video.url, range: item.range,
+                                areaName: item.drawingCompanions.first?.mainAreaName,
+                                companions: item.drawingCompanions, enabled: !item.isDraft && isEnabled) {
                                 if let onDelete, !item.isDraft, item.id.cutIndex == nil {
                                     Button("Delete", role: .destructive) { onDelete(item) }
                                 }
@@ -1041,6 +1048,12 @@ struct RangeReviewView<Footer: View>: View {
 
     private func itemRow(_ item: RangeReviewItem) -> some View {
         let isChild = item.id.cutIndex != nil
+        // Room for play and the pencil, then unlink and delete. Only
+        // the title's line shares the row with those buttons: the captions
+        // and status lines under it run the row's whole width.
+        let buttonsWidth: CGFloat = (item.isDraft ? 0 : 46) + (onDelete != nil && !item.isDraft && !isChild
+            ? (onUnlink != nil && !item.children.isEmpty ? 56 : 30) : 0)
+        let stacked = !item.isDraft && shownListWidth < Self.stackedRowWidth
         return VStack(alignment: .trailing, spacing: 0) {
             ZStack(alignment: .topLeading) {
                 // Clicking the selected row clears the selection.
@@ -1075,6 +1088,8 @@ struct RangeReviewView<Footer: View>: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .help(item.titleHelp)
                         }
+                        .padding(.trailing, stacked ? 0 : buttonsWidth)
+                        .padding(.top, stacked ? 20 : 0)
                         ForEach(item.captions.indices, id: \.self) { index in
                             let caption = item.captions[index]
                             Group {
@@ -1091,9 +1106,6 @@ struct RangeReviewView<Footer: View>: View {
                     }
                     // A keep box is 18 wide at 8 in; the text starts 5 past it.
                     .padding(.leading, (isChild ? 0 : kept != nil ? 15 : 0) + (item.isDraft ? 0 : RangeReviewPalette.barWidth + Theme.spaceXS))
-                    // Room for the pencil (and its count), then unlink and delete.
-                    .padding(.trailing, (item.isDraft ? 0 : 58) + (onDelete != nil && !item.isDraft && !isChild
-                             ? (onUnlink != nil && !item.children.isEmpty ? 56 : 30) : 0))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, Theme.spaceS)
                     .padding(.horizontal, Theme.spaceS)

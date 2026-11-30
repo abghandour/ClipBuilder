@@ -222,7 +222,10 @@ struct WizardPreviewList: View {
                         .opacity(isDragging ? 0.75 : 1)
                         .zIndex(isDragging ? 1 : 0)
                         .help(canReorder ? "Double-click to expand or collapse; drag to reorder" : "Double-click to expand or collapse")
-                        .contextMenu {
+                        .telestrationContextMenu(videoID: row.videoID, videoURL: row.videoURL,
+                            range: row.start...max(row.start, row.end),
+                            areaName: clips.first { $0.id == row.id }?.drawingCompanions.first?.mainAreaName,
+                            companions: clips.first { $0.id == row.id }?.drawingCompanions ?? []) {
                             if !row.text.isEmpty {
                                 Button(expanded.contains(row.id) ? "Collapse" : "Expand") { toggleExpanded(row) }
                             }

@@ -115,18 +115,20 @@ nonisolated enum TelestrationPainter {
         context.translateBy(x: box.midX, y: box.midY)
         context.scaleBy(x: state.scale, y: state.scale)
         context.setAlpha(state.opacity)
+        // The symbol alone, no box round it. What a stroke gets from its dark
+        // edge or its glow, the symbol gets from a shadow of the same kind.
+        let neon = item.figure.style == .neon
+        context.setShadow(offset: .zero, blur: side * (neon ? 0.12 : 0.05),
+                          color: neon ? color(of: item.figure) : CGColor(gray: 0, alpha: 0.75))
         context.beginTransparencyLayer(auxiliaryInfo: nil)
         defer { context.endTransparencyLayer() }
-        let bounds = CGRect(x: -box.width / 2, y: -box.height / 2, width: box.width, height: box.height)
-        let path = CGPath(roundedRect: bounds, cornerWidth: side * 0.15, cornerHeight: side * 0.15, transform: nil)
-        context.addPath(path)
-        context.setFillColor(CGColor(gray: 0, alpha: 0.35))
-        context.fillPath()
-        stroke(path, figure: item.figure, width: item.figure.width * rect.height, in: context)
-        drawSymbol(item.figure.symbol ?? Telestration.Figure.symbols[0], size: side * 0.6,
-                   color: item.figure.style == .neon ? CGColor(gray: 1, alpha: 1) : color(of: item.figure),
+        drawSymbol(item.figure.symbol ?? Telestration.Figure.symbols[0], size: side * Self.stampSymbolShare,
+                   color: neon ? CGColor(gray: 1, alpha: 1) : color(of: item.figure),
                    in: context, topLeftOrigin: topLeftOrigin)
     }
+
+    /// The symbol's share of the box the user dragged; the rest is room for its shadow.
+    static let stampSymbolShare: CGFloat = 0.9
 
     private static func drawSymbol(_ name: String, size: CGFloat, color: CGColor,
                                    in context: CGContext, topLeftOrigin: Bool) {

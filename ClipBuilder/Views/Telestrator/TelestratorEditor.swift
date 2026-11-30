@@ -6,17 +6,54 @@ import Observation
 @MainActor @Observable
 final class TelestratorEditor {
     nonisolated enum Tool: String, CaseIterable {
-        case select, arrow, oval, line, free, rectangle, cross, stamp
+        case select, arrow, line, free, oval, rectangle, cross, stamp
 
         var kind: Telestration.Figure.Kind? { Telestration.Figure.Kind(rawValue: rawValue) }
         var label: String { kind?.label ?? "Select" }
+        var symbol: String {
+            switch self {
+            case .select: "cursorarrow"
+            case .arrow: "arrow.up.right"
+            case .line: "line.diagonal"
+            case .free: "scribble"
+            case .oval: "oval"
+            case .rectangle: "rectangle"
+            case .cross: "xmark"
+            case .stamp: "seal"
+            }
+        }
+        var help: String {
+            switch self {
+            case .select: "Select a figure to move or change it. Drag a line's or arrow's ends, or its middle to bend it."
+            case .arrow: "Drag to draw an arrow"
+            case .line: "Drag to draw a line"
+            case .free: "Drag to draw freehand"
+            case .oval: "Drag to draw an oval"
+            case .rectangle: "Drag to draw a rectangle"
+            case .cross: "Drag to draw an X"
+            case .stamp: "Drag to place an icon"
+            }
+        }
     }
 
-    var drawing: Telestration
+    var drawing: Telestration {
+        didSet {
+            // Figures added or dropped at the end; `delete` and the moves keep the ids in step themselves.
+            let count = drawing.figures.count
+            if rowIDs.count > count { rowIDs.removeLast(rowIDs.count - count) }
+            while rowIDs.count < count { rowIDs.append(UUID()) }
+        }
+    }
+    /// One id per figure, in order, that stays with its figure when the order
+    /// changes: the Figures list tells a moved row from a changed one by it.
+    private(set) var rowIDs: [UUID] = []
+    var selectedRowID: UUID? { selected.flatMap { rowIDs.indices.contains($0) ? rowIDs[$0] : nil } }
     var tool: Tool = .arrow
     var color: Telestration.Figure.Color = .yellow
     var width: CGFloat = 0.010
     var head = false
+    /// New lines and arrows start curved; the selected one is curved.
+    var curved = false
     var style: Telestration.Figure.Style = .flat
     var symbol = Telestration.Figure.symbols[0]
     private(set) var selected: Int?
@@ -47,6 +84,10 @@ final class TelestratorEditor {
     private var dragOriginal: Telestration?
     @ObservationIgnored private var dragStart: CGPoint?
     @ObservationIgnored private var dragPoints: [CGPoint] = []
+    /// The end or bend of the selected line or arrow being dragged, when not the whole figure.
+    @ObservationIgnored private var dragHandle: TelestrationRules.Handle?
+    /// Where that handle was when the drag began: it moves by the drag, not to the pointer.
+    @ObservationIgnored private var dragHandleStart: CGPoint?
     @ObservationIgnored private var controlOriginal: Telestration?
 
     init(initialTime: Double, duration: Double, aspect: CGFloat, existing: Telestration?,
@@ -59,6 +100,7 @@ final class TelestratorEditor {
         sourceDuration = duration
         self.aspect = aspect.isFinite && aspect > 0 ? aspect : 1
         drawing = existing ?? Telestration(time: initialTime)
+        rowIDs = drawing.figures.map { _ in UUID() }
         if !allowsMotion { drawing.motion = nil }
         // A saved drawing keeps its moment: the frame rate is not known yet,
         // and clamping to an assumed 30 fps would move one near the file's end.
@@ -79,8 +121,37 @@ final class TelestratorEditor {
         guard let selected, drawing.figures.indices.contains(selected) else { return nil }
         return drawing.figures[selected].kind
     }
-    var canSetHead: Bool { selectedKind == .free || tool == .free }
-    var showsSymbols: Bool { selectedKind == .stamp || tool == .stamp }
+    /// A free line can carry a head; a line with a head is an arrow.
+    var canSetHead: Bool {
+        if let kind = selectedKind { return kind == .free || kind == .line || kind == .arrow }
+        return tool == .free
+    }
+    var canCurve: Bool {
+        if let kind = selectedKind { return kind == .line || kind == .arrow }
+        return tool == .line || tool == .arrow
+    }
+    /// What the Arrow head switch shows: the selected figure's, else the next free line's.
+    var showsHead: Bool {
+        switch selectedFigure?.kind {
+        case .arrow?: true
+        case .line?: false
+        default: head
+        }
+    }
+    /// What the Shape control shows: the selected line's or arrow's, else the next one's.
+    var showsCurved: Bool {
+        if let figure = selectedFigure, figure.kind == .line || figure.kind == .arrow { return figure.isCurved }
+        return curved
+    }
+    /// The figure the property controls change, when one is selected.
+    var selectedFigure: Telestration.Figure? {
+        guard let selected, drawing.figures.indices.contains(selected) else { return nil }
+        return drawing.figures[selected]
+    }
+    var showsSymbols: Bool {
+        if let kind = selectedKind { return kind == .stamp }
+        return tool == .stamp
+    }
     var firstFrameTime: Double { max(0, range?.lowerBound ?? 0) }
     var lastFrameTime: Double {
         max(firstFrameTime, min(range?.upperBound ?? sourceDuration,
@@ -113,13 +184,25 @@ final class TelestratorEditor {
         }
     }
 
+    /// Picking a drawing tool leaves the selection: the property controls
+    /// then describe the next figure, not the one drawn before.
+    func choose(_ tool: Tool) {
+        self.tool = tool
+        if tool != .select { selected = nil }
+    }
+
+    func selectRow(_ id: UUID?) { select(id.flatMap { rowIDs.firstIndex(of: $0) }) }
+
     func select(_ index: Int?) {
         selected = index
-        tool = .select
+        // Clearing the selection (a click on the list's empty space) keeps the drawing tool.
+        if index != nil { tool = .select }
         if let index, drawing.figures.indices.contains(index) {
             color = drawing.figures[index].color
             width = drawing.figures[index].width
-            head = drawing.figures[index].head ?? false
+            // A line's or arrow's head and curve are read from the figure
+            // (`showsHead`, `showsCurved`), so they never become the next figure's.
+            if drawing.figures[index].kind == .free { head = drawing.figures[index].head ?? false }
             style = drawing.figures[index].style ?? .flat
             symbol = drawing.figures[index].symbol ?? Telestration.Figure.symbols[0]
         }
@@ -140,10 +223,39 @@ final class TelestratorEditor {
     }
 
     func setHead(_ value: Bool) {
-        head = value
-        guard let selected, selectedKind == .free, (drawing.figures[selected].head ?? false) != value else { return }
+        guard let selected, let kind = selectedKind else { head = value; return }
+        switch kind {
+        case .free:
+            head = value
+            guard (drawing.figures[selected].head ?? false) != value else { return }
+            remember()
+            drawing.figures[selected].head = value
+        case .line, .arrow:
+            // A line with a head is an arrow, and the reverse.
+            guard (kind == .arrow) != value else { return }
+            remember()
+            drawing.figures[selected].kind = value ? .arrow : .line
+        default: break
+        }
+    }
+
+    func setCurved(_ value: Bool) {
+        guard let selected, let figure = selectedFigure, figure.kind == .line || figure.kind == .arrow else {
+            curved = value
+            return
+        }
+        let bend = value ? TelestrationRules.defaultBend(of: figure, aspect: aspect) : nil
+        guard bend != figure.bend else { return }
         remember()
-        drawing.figures[selected].head = value
+        drawing.figures[selected].bend = bend
+    }
+
+    func delete(_ index: Int) {
+        guard !isDragging, drawing.figures.indices.contains(index) else { return }
+        remember()
+        rowIDs.remove(at: index)
+        drawing.figures.remove(at: index)
+        if selected == index { selected = nil } else if let selected, selected > index { self.selected = selected - 1 }
     }
 
     func setStyle(_ value: Telestration.Figure.Style) {
@@ -302,8 +414,16 @@ final class TelestratorEditor {
 
     func beginDrag(at point: CGPoint) {
         guard ready, !isPlaying, !isDragging else { return }
-        if tool == .select { select(TelestrationRules.figure(at: point, in: drawing.figures, aspect: aspect)) }
-        else if atLimit { return }
+        if tool == .select {
+            // A handle of the selected line or arrow comes before picking another figure under it.
+            if let figure = selectedFigure,
+               let handle = TelestrationRules.handle(at: point, of: figure, aspect: aspect) {
+                dragHandle = handle
+                dragHandleStart = TelestrationRules.handles(of: figure).first { $0.handle == handle }?.point
+            } else {
+                select(TelestrationRules.figure(at: point, in: drawing.figures, aspect: aspect))
+            }
+        } else if atLimit { return }
         dragOriginal = drawing
         dragStart = point
         dragPoints = [point]
@@ -313,8 +433,15 @@ final class TelestratorEditor {
         guard let original = dragOriginal, let start = dragStart else { return }
         if tool == .select {
             if let selected, original.figures.indices.contains(selected) {
-                drawing.figures[selected] = TelestrationRules.moved(original.figures[selected],
-                    by: TelestrationRules.translation(from: start, to: point))
+                if let dragHandle, let from = dragHandleStart {
+                    // A click on a handle that does not move leaves the figure as it was.
+                    let target = CGPoint(x: from.x + point.x - start.x, y: from.y + point.y - start.y)
+                    drawing.figures[selected] = point == start ? original.figures[selected]
+                        : TelestrationRules.dragging(dragHandle, of: original.figures[selected], to: target, aspect: aspect)
+                } else {
+                    drawing.figures[selected] = TelestrationRules.moved(original.figures[selected],
+                        by: TelestrationRules.translation(from: start, to: point))
+                }
             }
         } else if let kind = tool.kind {
             if kind == .free {
@@ -327,9 +454,11 @@ final class TelestratorEditor {
                 let end = kind == .stamp ? TelestrationRules.squareEnd(from: start, to: point, aspect: aspect) : point
                 dragPoints = [start, end]
             }
-            draft = Telestration.Figure(kind: kind, points: dragPoints, color: color, width: width,
+            var figure = Telestration.Figure(kind: kind, points: dragPoints, color: color, width: width,
                 head: kind == .free && head ? true : nil, style: style == .flat ? nil : style,
                 symbol: kind == .stamp ? symbol : nil)
+            if curved { figure.bend = TelestrationRules.defaultBend(of: figure, aspect: aspect) }
+            draft = figure
         }
     }
 
@@ -357,7 +486,7 @@ final class TelestratorEditor {
         resetDrag()
     }
 
-    private func resetDrag() { dragOriginal = nil; dragStart = nil; dragPoints = []; draft = nil }
+    private func resetDrag() { dragOriginal = nil; dragStart = nil; dragPoints = []; draft = nil; dragHandle = nil; dragHandleStart = nil }
 
     func deleteSelected() {
         guard !isDragging, let selected, drawing.figures.indices.contains(selected) else { return }
@@ -381,8 +510,25 @@ final class TelestratorEditor {
         guard drawing.figures.indices.contains(index), drawing.figures.indices.contains(target) else { return }
         remember()
         drawing.figures.swapAt(index, target)
+        rowIDs.swapAt(index, target)
         if selected == index { selected = target }
         else if selected == target { selected = index }
+    }
+
+    /// A drag in the figures list: `offsets` go before the row now at `destination`.
+    func move(from offsets: IndexSet, to destination: Int) {
+        guard !isDragging, offsets.allSatisfy(drawing.figures.indices.contains),
+              (0...drawing.figures.count).contains(destination) else { return }
+        // The moved rows, in their order, go in before the row at `destination`.
+        let all = Array(drawing.figures.indices)
+        let order = all[..<destination].filter { !offsets.contains($0) } + all.filter(offsets.contains)
+            + all[destination...].filter { !offsets.contains($0) }
+        guard order != Array(drawing.figures.indices) else { return }
+        remember()
+        drawing.figures = order.map { drawing.figures[$0] }
+        rowIDs = order.map { rowIDs[$0] }
+        // The selection stays on its figure.
+        if let selected { self.selected = order.firstIndex(of: selected) }
     }
 
     func togglePlay(url: URL) {

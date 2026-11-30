@@ -99,9 +99,17 @@ nonisolated struct Telestration: Codable, Equatable, Sendable {
         var symbol: String?
         /// Screen seconds after the pause; absent in older drawings.
         var linger: Double?
+        /// A line or arrow curves through this point on its way from start to
+        /// end; nil is straight, as in older drawings.
+        var bend: CGPoint?
+
+        var isCurved: Bool { bend != nil }
+        /// What the figure list and VoiceOver call it: "Arrow, curved".
+        var label: String { isCurved ? "\(kind.label), curved" : kind.label }
 
         init(kind: Kind = .arrow, points: [CGPoint] = [], color: Color = .yellow, width: CGFloat = 0.010,
-             head: Bool? = nil, style: Style? = nil, symbol: String? = nil, linger: Double? = nil) {
+             head: Bool? = nil, style: Style? = nil, symbol: String? = nil, linger: Double? = nil,
+             bend: CGPoint? = nil) {
             self.kind = kind
             let bounded = points.map(TelestrationRules.clamped)
             self.points = kind == .free ? TelestrationRules.simplify(bounded) : Array(bounded.prefix(2))
@@ -112,13 +120,16 @@ nonisolated struct Telestration: Codable, Equatable, Sendable {
             self.style = style
             self.symbol = symbol.map { Self.symbols.contains($0) ? $0 : Self.symbols[0] }
             self.linger = linger.map { $0.isFinite ? min(3, max(0, $0)) : 0 }
+            self.bend = (kind == .line || kind == .arrow) && self.points.count == 2
+                ? bend.flatMap { $0.x.isFinite && $0.y.isFinite ? TelestrationRules.clamped($0) : nil } : nil
         }
 
         var normalized: Self {
-            Self(kind: kind, points: points, color: color, width: width, head: head, style: style, symbol: symbol, linger: linger)
+            Self(kind: kind, points: points, color: color, width: width, head: head, style: style, symbol: symbol, linger: linger,
+                 bend: bend)
         }
 
-        private nonisolated enum CodingKeys: String, CodingKey { case kind, points, color, width, head, style, symbol, linger }
+        private nonisolated enum CodingKeys: String, CodingKey { case kind, points, color, width, head, style, symbol, linger, bend }
 
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -129,7 +140,8 @@ nonisolated struct Telestration: Codable, Equatable, Sendable {
                       head: try values.decodeIfPresent(Bool.self, forKey: .head),
                       style: (try values.decodeIfPresent(String.self, forKey: .style)).flatMap(Style.init(rawValue:)),
                       symbol: try values.decodeIfPresent(String.self, forKey: .symbol),
-                      linger: try values.decodeIfPresent(Double.self, forKey: .linger))
+                      linger: try values.decodeIfPresent(Double.self, forKey: .linger),
+                      bend: try? values.decodeIfPresent(CGPoint.self, forKey: .bend))
         }
     }
 }
@@ -228,11 +240,14 @@ nonisolated enum TelestrationRules {
 
     static func moved(_ figure: Telestration.Figure, by delta: CGSize) -> Telestration.Figure {
         guard !figure.points.isEmpty else { return figure }
-        let xs = figure.points.map(\.x), ys = figure.points.map(\.y)
+        // A curve's bend travels with it and keeps it inside the frame too.
+        let all = figure.points + (figure.bend.map { [$0] } ?? [])
+        let xs = all.map(\.x), ys = all.map(\.y)
         let dx = min(1 - (xs.max() ?? 1), max(-(xs.min() ?? 0), delta.width.isFinite ? delta.width : 0))
         let dy = min(1 - (ys.max() ?? 1), max(-(ys.min() ?? 0), delta.height.isFinite ? delta.height : 0))
         var result = figure
         result.points = figure.points.map { clamped(CGPoint(x: $0.x + dx, y: $0.y + dy)) }
+        result.bend = figure.bend.map { clamped(CGPoint(x: $0.x + dx, y: $0.y + dy)) }
         return result
     }
 

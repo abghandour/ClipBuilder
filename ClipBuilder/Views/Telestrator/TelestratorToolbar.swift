@@ -1,122 +1,64 @@
-import CoreGraphics
-import Foundation
 import SwiftUI
 
+/// The drawing tools, over the picture: one strip, the tool in hand filled.
+/// What a figure looks like is set in the inspector beside the picture.
 struct TelestratorToolbar: View {
     let editor: TelestratorEditor
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            FlowLayout(spacing: 8) {
-                ForEach(TelestratorEditor.Tool.allCases, id: \.self) { tool in
-                    Button { editor.tool = tool } label: {
-                        Text(tool.label).lineLimit(1).fixedSize()
-                    }
-                    .tint(editor.tool == tool ? .accentColor : .secondary)
-                    .accessibilityValue(editor.tool == tool ? "Selected" : "")
-                    .disabled(tool != .select && editor.atLimit)
-                    .help(tool != .select && editor.atLimit ? "A drawing can contain at most 12 figures. Delete one to draw another." : tool.label)
-                }
+        // Names beside the icons where they fit; icons alone in a narrow sheet.
+        ViewThatFits(in: .horizontal) {
+            strip(titles: true)
+            strip(titles: false)
+        }
+        .padding(3)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: Theme.cardRadius))
+        .disabled(editor.isDragging || editor.isPlaying)
+    }
 
-                ForEach(Telestration.Figure.Color.allCases, id: \.self) { color in
-                    Button { editor.setColor(color) } label: {
-                        let rgb = color.components
-                        Circle()
-                            .fill(Color(red: Double(rgb.red), green: Double(rgb.green), blue: Double(rgb.blue)))
-                            .overlay { Circle().strokeBorder(.black.opacity(0.4)) }
-                            .overlay {
-                                if editor.color == color {
-                                    Image(systemName: "checkmark").foregroundStyle(.black)
-                                }
-                            }
-                            .frame(width: 22, height: 22)
-                    }
-                    .accessibilityLabel(color.rawValue.capitalized)
-                    .accessibilityValue(editor.color == color ? "Selected" : "")
-                    .help("\(color.rawValue.capitalized) stroke")
+    private func strip(titles: Bool) -> some View {
+        HStack(spacing: 2) {
+            ForEach(TelestratorEditor.Tool.allCases, id: \.self) { tool in
+                let full = tool != .select && editor.atLimit
+                TelestratorToolButton(tool: tool, selected: editor.tool == tool, showsTitle: titles) {
+                    editor.choose(tool)
                 }
-
-                ForEach(Telestration.Figure.widths.enumerated(), id: \.offset) { index, width in
-                    Button { editor.setWidth(width) } label: {
-                        Text(["Thin", "Medium", "Thick"][index]).lineLimit(1).fixedSize()
-                    }
-                    .tint(editor.width == width ? .accentColor : .secondary)
-                    .accessibilityValue(editor.width == width ? "Selected" : "")
-                }
-
-                Button(action: editor.undo) {
-                    Label("Undo", systemImage: "arrow.uturn.backward").lineLimit(1).fixedSize()
-                }
-                .keyboardShortcut("z", modifiers: .command)
-                .disabled(editor.undoDrawing == nil)
-                Button(action: editor.deleteSelected) {
-                    Label("Delete", systemImage: "trash").lineLimit(1).fixedSize()
-                }
-                .disabled(editor.selected == nil)
-                Button(action: editor.clear) { Text("Clear").lineLimit(1).fixedSize() }
-                    .disabled(editor.drawing.figures.isEmpty)
-            }
-            .buttonStyle(.bordered)
-            .disabled(editor.isDragging || editor.isPlaying)
-            FlowLayout(spacing: 8) {
-                Toggle(isOn: Binding(get: { editor.head }, set: { editor.setHead($0) })) {
-                    Text("Head").lineLimit(1).fixedSize()
-                }
-                .toggleStyle(.button)
-                .disabled(!editor.canSetHead)
-                .help("Add an arrow head to a free line")
-                ForEach(Telestration.Figure.Style.allCases, id: \.self) { style in
-                    Button { editor.setStyle(style) } label: {
-                        Text(style.rawValue.capitalized).lineLimit(1).fixedSize()
-                    }
-                    .tint(editor.style == style ? .accentColor : .secondary)
-                    .accessibilityValue(editor.style == style ? "Selected" : "")
-                }
-                if editor.showsSymbols {
-                    ForEach(Telestration.Figure.symbols, id: \.self) { symbol in
-                        Button { editor.setSymbol(symbol) } label: {
-                            Image(systemName: symbol).frame(width: 22, height: 22)
-                        }
-                        .tint(editor.symbol == symbol ? .accentColor : .secondary)
-                        .accessibilityLabel(symbolLabel(symbol))
-                        .accessibilityValue(editor.symbol == symbol ? "Selected" : "")
-                        .help(symbolLabel(symbol))
-                    }
-                }
-                if editor.selected != nil {
-                    HStack(spacing: 6) {
-                        Text(editor.drawing.motion == nil ? "Stays after the pause" : "Stays after the drawing")
-                            .lineLimit(1).fixedSize()
-                        Slider(value: Binding(get: { editor.selectedLinger }, set: { editor.setLinger($0) }),
-                               in: 0...3, step: 0.1, onEditingChanged: editor.controlEditing)
-                            .frame(width: 120)
-                            .accessibilityLabel("Stays after the pause")
-                            .accessibilityValue("\(editor.selectedLinger.formatted(.number.precision(.fractionLength(1)))) seconds")
-                        Text("\(editor.selectedLinger.formatted(.number.precision(.fractionLength(1)))) s")
-                            .monospacedDigit().lineLimit(1).fixedSize()
-                    }
-                    .help("Keeps this figure on screen while the picture moves again")
-                }
-            }
-            .buttonStyle(.bordered)
-            .disabled(editor.isDragging || editor.isPlaying)
-            if editor.atLimit {
-                Text("12-figure limit reached. Delete a figure to draw another.")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                .disabled(full)
+                .help(full ? "A drawing can contain at most 12 figures. Delete one to draw another." : tool.help)
+                if tool == .select { Divider().frame(height: 16).padding(.horizontal, 2) }
             }
         }
     }
+}
 
-    private func symbolLabel(_ symbol: String) -> String {
-        switch symbol {
-        case "brain": "Brain"
-        case "eye": "Eye"
-        case "exclamationmark.triangle": "Warning"
-        case "bolt.fill": "Lightning"
-        case "target": "Target"
-        case "shield": "Shield"
-        case "figure.boxing": "Boxer"
-        default: "Repeat"
+private struct TelestratorToolButton: View {
+    let tool: TelestratorEditor.Tool
+    let selected: Bool
+    let showsTitle: Bool
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: tool.symbol).frame(width: 16)
+                if showsTitle { Text(tool.label).lineLimit(1).fixedSize() }
+            }
+            .fontWeight(selected ? .semibold : .regular)
+            .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .padding(.horizontal, showsTitle ? 9 : 7)
+            .frame(maxWidth: .infinity, minHeight: 26)
+            .background(selected ? AnyShapeStyle(Color.accentColor)
+                        : hovering && enabled ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear),
+                        in: RoundedRectangle(cornerRadius: Theme.mediaRadius))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.4)
+        .onHover { hovering = $0 }
+        .accessibilityLabel(tool.label)
+        .accessibilityValue(selected ? "Selected" : "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

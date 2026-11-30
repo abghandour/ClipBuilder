@@ -119,23 +119,24 @@ nonisolated struct TelestrationPainterTests {
             TelestrationPainter.draw(Telestration(figures: [figure]), in: context, rect: frame,
                                      topLeftOrigin: topLeftOrigin)
         }
-        // A triangle's lower rim is wider than its upper rim. Locate a solid
-        // lower-right rim pixel to tolerate SF Symbol weight/raster changes,
-        // then probe that SAME x in the upper half: it must be empty of red.
-        let lowerX = try #require((270...325).last(where: { x in
-            self.pixel(pixels, x: x, y: 221)[0] > 200
+        // The symbol fills 0.9 of its 240-pixel box. A triangle's lower rim is
+        // wider than its upper rim. Locate a solid lower-right rim pixel to
+        // tolerate SF Symbol weight/raster changes, then probe that SAME x in
+        // the upper half: it must be empty of red.
+        let lowerX = try #require((277...364).last(where: { x in
+            self.pixel(pixels, x: x, y: 204)[0] > 200
         }))
-        let upperX = try #require((260...325).last(where: { x in
-            self.pixel(pixels, x: x, y: 291)[0] > 200
+        let upperX = try #require((262...364).last(where: { x in
+            self.pixel(pixels, x: x, y: 308)[0] > 200
         }))
         #expect(lowerX > upperX + 15)
-        let lower = pixel(pixels, x: lowerX, y: 221)
-        let upper = pixel(pixels, x: lowerX, y: 291)
+        let lower = pixel(pixels, x: lowerX, y: 204)
+        let upper = pixel(pixels, x: lowerX, y: 308)
         #expect(lower[0] > 200 && lower[1] == 0 && lower[2] == 0)
         #expect(upper[0] == 0 && upper[1] == 0 && upper[2] == 0)
-        let fill = pixel(pixels, x: 155, y: 256)
-        #expect(fill[0] == 0 && fill[1] == 0 && fill[2] == 0)
-        #expect(fill[3] >= 88 && fill[3] <= 90)
+        // No box: nothing is painted in the box's left margin or on its old border.
+        #expect(pixel(pixels, x: 140, y: 256) == [0, 0, 0, 0])
+        #expect(pixel(pixels, x: 136, y: 300) == [0, 0, 0, 0])
         #expect(pixel(pixels, x: 100, y: 256) == [0, 0, 0, 0])
     }
 
