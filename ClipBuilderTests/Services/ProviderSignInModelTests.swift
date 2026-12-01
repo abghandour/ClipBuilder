@@ -21,7 +21,8 @@ private nonisolated final class FakeSession: CLISignInSession, @unchecked Sendab
         continuation.finish()
     }
 
-    func submit(code: String) { lock.withLock { typed.append(code) } }
+    /// As the real session types it: the code alone on its line.
+    func submit(code: String) { lock.withLock { typed.append(AntigravitySignIn.codeLine(code)) } }
     func cancel() { continuation.finish() }
 }
 
