@@ -38,6 +38,13 @@ extension AppStore {
         guard targets.allSatisfy(\.isPresent) else { presentError(VideoRecord.notPresentReason); return }
         isAnalyzing = true
         analysisCompletion = nil
+        // The last run's final word ("stopped") must not label this one.
+        analysisStage = "starting"
+        analysisRetry = { [weak self] in
+            self?.analyze(videos: targets, provider: provider, model: model,
+                          includeFightScoring: includeFightScoring, originatingProjectName: originatingProjectName,
+                          capturedRequests: capturedRequests, duplicatePolicy: duplicatePolicy, languages: languages)
+        }
         analyzingVideoIDs = Set(targets.map(\.id))
         analysisProjectName = originatingProjectName ?? activeProject?.name
         analysisLog = []
@@ -63,6 +70,9 @@ extension AppStore {
                 refreshAll()
                 continueAnalysisStepBatch()
             }
+            // Why the last video failed, for the notice that outlives the run.
+            var failureReason: String?
+            var signInProvider: String?
             var requests = capturedRequests ?? [:]
             do {
                 for video in targets where requests[video.id] != nil {
@@ -472,14 +482,22 @@ extension AppStore {
                     let message = "\(error)"
                     logEvent("error", "Analysis of \(video.filename) failed: \(message)")
                     await updateAnalysisCheckpoint(videoID: video.id) { $0.lastError = message }
+                    failureReason = message
                     if case .quotaExhausted = error {
                         appendLog(\.analysisLog, ["Quota exhausted — stopping the run."])
+                        break
+                    }
+                    // The next video would meet the same refusal.
+                    if case .notAuthenticated(let provider, _) = error {
+                        signInProvider = provider
+                        appendLog(\.analysisLog, ["\(AICatalog.provider(provider)?.label ?? provider) needs a new sign-in — stopping the run."])
                         break
                     }
                 } catch {
                     failed += 1
                     appendLog(\.analysisLog, ["\(video.filename): \(error.userMessage)"])
                     let message = error.userMessage
+                    failureReason = message
                     await updateAnalysisCheckpoint(videoID: video.id) { $0.lastError = message }
                 }
             }
@@ -501,7 +519,8 @@ extension AppStore {
                 analysisCompletion = AnalysisCompletion(
                     summary: targets.count > 1 ? "\(analyzed) analyzed, \(skipped) skipped as up to date" + (failed > 0 ? ", \(failed) failed" : "") : failed == 0 ? "Analyzed \(names) in \(clock). Scenes and people are ready on the Scenes screen."
                         : "Analyzed \(names) in \(clock); \(failed) failed — see the App Log.",
-                    failed: failed, stopped: false)
+                    failed: failed, stopped: false,
+                    reason: failed > 0 ? failureReason : nil, signInProvider: signInProvider)
             }
             // The run's video ids belong to the profile it started in.
             guard generation == profileGeneration else { return }

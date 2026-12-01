@@ -30,6 +30,35 @@ struct ProviderAuthTests {
         #expect(!ProviderAuth.isAuthFailure(""))
     }
 
+    @Test("an error that names an expired sign-in is believed over the CLI's status check")
+    func staleSignIn() {
+        for phrase in ["Your access token could not be refreshed. Please log out and sign in again.",
+                       "OAuth token has expired", "unexpected status 401 Unauthorized", "invalid_grant",
+                       "refresh_token_reused"] {
+            #expect(ProviderAuth.isStaleSignIn(phrase) && ProviderAuth.isAuthFailure(phrase))
+        }
+        // Missing credentials are an auth failure the status check can confirm, not an expiry.
+        #expect(!ProviderAuth.isStaleSignIn("Not logged in · Please run /login"))
+        #expect(!ProviderAuth.isStaleSignIn("Rate limit exceeded, retry later"))
+    }
+
+    @Test("a failed CLI is quoted by its error lines, without a timestamp or a blocked page's markup")
+    func cliErrorSummary() {
+        let blocked = """
+            2026-11-30T23:03:09.081667Z ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden: <html>
+            <head>
+            <title>Internet Security</title>
+            body {
+            """
+        #expect(AIService.cliErrorSummary(blocked)
+            == "ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden")
+        #expect(AIService.cliErrorSummary("Not inside a trusted directory and --skip-git-repo-check was not specified.")
+            == "Not inside a trusted directory and --skip-git-repo-check was not specified.")
+        #expect(AIError.providerFailed(provider: "Codex", detail: "stream disconnected").description
+            == "Codex failed: stream disconnected")
+        #expect(AIError.providerFailed(provider: "Codex", detail: " ").description == "Codex failed without saying why")
+    }
+
     @Test("claude auth status JSON decides sign-in, prose falls back")
     func claudeStatus() {
         #expect(ProviderAuth.parseClaudeStatus(
@@ -96,6 +125,23 @@ struct ProviderAuthTests {
         let plain = AppError.failure(context: "Render failed", error: AIError.emptyResponse("Claude"))
         #expect(plain.signInProvider == nil)
         #expect(plain.message == "Render failed: Claude returned an empty response")
+    }
+
+    @Test("Node CLIs installed through nvm are found without the shell: the default version first")
+    func nodeToolDirectories() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("cb_node_\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        for version in ["v22.19.0", "v24.1.0", "v9.2.0"] {
+            try FileManager.default.createDirectory(
+                at: home.appendingPathComponent(".nvm/versions/node/\(version)/bin"), withIntermediateDirectories: true)
+        }
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".volta/bin"), withIntermediateDirectories: true)
+        let names = { ProcessRunner.nodeToolDirectories(home: home.path).map { String($0.dropFirst(home.path.count)) } }
+        #expect(names() == ["/.nvm/versions/node/v24.1.0/bin", "/.nvm/versions/node/v22.19.0/bin",
+                            "/.nvm/versions/node/v9.2.0/bin", "/.volta/bin"])
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".nvm/alias"), withIntermediateDirectories: true)
+        try Data("22\n".utf8).write(to: home.appendingPathComponent(".nvm/alias/default"))
+        #expect(names().first == "/.nvm/versions/node/v22.19.0/bin")
     }
 
     @Test("the login shell PATH goes first and nothing the app had is lost")

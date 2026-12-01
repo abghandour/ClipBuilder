@@ -8,6 +8,8 @@ struct ProviderStatusRow: View {
     var compact = false
     /// Providers the AI service is skipping, with the reason.
     @State private var problems: [String: String] = [:]
+    /// Providers whose last call failed on an expired sign-in.
+    @State private var needsSignIn: Set<String> = []
     @State private var showingList = false
 
     private var binaries: [String: String] {
@@ -18,7 +20,7 @@ struct ProviderStatusRow: View {
         })
     }
 
-    private var health: ProviderHealth { ProviderHealth(items: model.items, problems: problems) }
+    private var health: ProviderHealth { ProviderHealth(items: model.items, problems: problems, needsSignIn: needsSignIn) }
 
     var body: some View {
         // One stop light for every signed-in provider; the list is a click away.
@@ -29,6 +31,10 @@ struct ProviderStatusRow: View {
                 Circle()
                     .fill(Self.color(health.light))
                     .frame(width: 8, height: 8)
+                // A dot alone does not say what to do about it.
+                if let prompt = health.signInPrompt {
+                    Text(prompt).foregroundStyle(.orange).lineLimit(1).fixedSize()
+                }
             }
             .contentShape(.rect)
         }
@@ -44,16 +50,27 @@ struct ProviderStatusRow: View {
         .task(id: binaries) {
             await model.refresh(binaries: binaries, force: true)
             problems = await store.ai.providerProblems()
+            needsSignIn = await store.ai.providersNeedingSignIn()
         }
         .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
             Task {
                 await model.refresh(binaries: binaries)
                 problems = await store.ai.providerProblems()
+                needsSignIn = await store.ai.providersNeedingSignIn()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await model.refresh(binaries: binaries, force: true) }
         }
+    }
+
+    private func signIn(_ key: String) {
+        showingList = false
+        store.openProviderSignIn(key)
+        // Opening the sign-in clears the service's record; the next call proves it.
+        needsSignIn.remove(key)
+        model.didOpenSignIn()
+        Task { await model.refresh(binaries: binaries) }
     }
 
     static func color(_ light: ProviderHealth.Light) -> Color {
@@ -80,6 +97,10 @@ struct ProviderStatusRow: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                    if entry.needsSignIn {
+                        Spacer(minLength: Theme.spaceM)
+                        Button("Sign In…") { signIn(entry.id) }.controlSize(.small)
+                    }
                 }
             }
             if !health.ignored.isEmpty {
@@ -90,13 +111,7 @@ struct ProviderStatusRow: View {
                         Circle().fill(Color.gray).frame(width: 7, height: 7)
                         Text("\(item.label): \(item.statusLabel)").lineLimit(1)
                         Spacer(minLength: Theme.spaceM)
-                        Button("Sign In…") {
-                            showingList = false
-                            store.openProviderSignIn(item.id)
-                            model.didOpenSignIn()
-                            Task { await model.refresh(binaries: binaries) }
-                        }
-                        .controlSize(.small)
+                        Button("Sign In…") { signIn(item.id) }.controlSize(.small)
                     }
                 }
             }

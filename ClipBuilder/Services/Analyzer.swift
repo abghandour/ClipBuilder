@@ -924,7 +924,7 @@ actor Analyzer {
     /// resume from its checkpoint.
     nonisolated static func isSkippableWindowError(_ error: Error) -> Bool {
         switch error as? AIError {
-        case .emptyResponse, .unusableResponse, .promptTooLong: true
+        case .emptyResponse, .providerFailed, .unusableResponse, .promptTooLong: true
         default: false
         }
     }

@@ -248,6 +248,11 @@ nonisolated enum ProcessRunner {
         if let loginPATH = loginShellPATH {
             environment["PATH"] = mergedPATH(login: loginPATH, current: environment["PATH"])
         }
+        // Last, so the login shell's own choice of node still wins.
+        let nodeDirectories = nodeToolDirectories().joined(separator: ":")
+        if !nodeDirectories.isEmpty {
+            environment["PATH"] = mergedPATH(login: environment["PATH"] ?? "", current: nodeDirectories)
+        }
         if let overrides {
             environment.merge(overrides) { _, new in new }
         }
@@ -264,6 +269,35 @@ nonisolated enum ProcessRunner {
             parts.append(part)
         }
         return parts.joined(separator: ":")
+    }
+
+    /// Where Node version managers put `node` and the CLIs npm installs.
+    /// Most of them (nvm above all) are set up in `.zshrc`, which only an
+    /// interactive shell reads, so the login-shell lookups never see them.
+    /// nvm's default version leads, then its others, newest first.
+    static func nodeToolDirectories(home: String = NSHomeDirectory()) -> [String] {
+        let files = FileManager.default
+        let versions = home + "/.nvm/versions/node"
+        var installed = ((try? files.contentsOfDirectory(atPath: versions)) ?? [])
+            .filter { $0.hasPrefix("v") }
+            .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+        let alias = (try? String(contentsOfFile: home + "/.nvm/alias/default", encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !alias.isEmpty {
+            let wanted = alias.hasPrefix("v") ? alias : "v" + alias
+            if let index = installed.firstIndex(where: { $0 == wanted || $0.hasPrefix(wanted + ".") }) {
+                installed.insert(installed.remove(at: index), at: 0)
+            }
+        }
+        let candidates = installed.map { "\(versions)/\($0)/bin" } + [
+            home + "/.local/share/fnm/aliases/default/bin",
+            home + "/.volta/bin", home + "/.asdf/shims", home + "/.npm-global/bin",
+            home + "/Library/pnpm", home + "/.bun/bin", home + "/.yarn/bin",
+        ]
+        return candidates.filter { path in
+            var isDirectory: ObjCBool = false
+            return files.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+        }
     }
 
     /// PATH as the user's Terminal sees it, read once from a login shell
@@ -378,10 +412,14 @@ nonisolated enum ProcessRunner {
         DispatchQueue.global().asyncAfter(deadline: .now() + 10) { ProcessRunner.terminate(process) }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        guard process.terminationStatus == 0,
-              let path = String(data: data, encoding: .utf8)?
-                  .trimmingCharacters(in: .whitespacesAndNewlines),
-              !path.isEmpty else { return nil }
-        return URL(fileURLWithPath: path)
+        if process.terminationStatus == 0,
+           let path = String(data: data, encoding: .utf8)?
+               .trimmingCharacters(in: .whitespacesAndNewlines),
+           !path.isEmpty {
+            return URL(fileURLWithPath: path)
+        }
+        return nodeToolDirectories().lazy.map { "\($0)/\(tool)" }
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+            .map { URL(fileURLWithPath: $0) }
     }
 }

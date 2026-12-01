@@ -29,6 +29,18 @@ struct ProviderHealthTests {
         #expect(ProviderHealth(items: [], problems: [:]).light == .off)
     }
 
+    @Test("A provider whose sign-in expired fails, says so, and names itself beside the light")
+    func expiredSignIn() {
+        let items = [item("claude", .signedIn), item("codex", .signedIn), item("gemini", .signedIn)]
+        let one = ProviderHealth(items: items, problems: ["codex": "cooling"], needsSignIn: ["codex"])
+        #expect(one.light == .yellow && one.needingSignIn.map(\.id) == ["codex"])
+        #expect(one.failing.first?.problem == "Sign-in expired. Sign in again to use it.")
+        #expect(one.signInPrompt == "Codex CLI: sign in again")
+        let two = ProviderHealth(items: items, problems: [:], needsSignIn: ["codex", "gemini"])
+        #expect(two.signInPrompt == "2 AI providers: sign in again")
+        #expect(ProviderHealth(items: items, problems: ["codex": "quota"]).signInPrompt == nil)
+    }
+
     @Test("The hover text names who works, who fails and why, and who is not counted")
     func tooltip() {
         let items = [item("claude", .signedIn), item("codex", .signedIn), item("antigravity", .signedOut)]

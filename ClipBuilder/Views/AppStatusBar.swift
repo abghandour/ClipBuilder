@@ -446,12 +446,31 @@ private struct AnalysisCompletionNotice: View {
                   systemImage: completion.stopped ? "stop.circle.fill" : completion.failed > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(completion.stopped ? Color.secondary : completion.failed > 0 ? .orange : .green)
-            Text(completion.summary)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(completion.summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                // Why, not only that: the log is a click further than most people go.
+                if let reason = completion.reason {
+                    Text(reason)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                        .help(reason)
+                }
+            }
             Spacer(minLength: Theme.spaceS)
-            if !completion.stopped {
+            if let provider = completion.signInProvider {
+                Button("Sign In to \(AICatalog.provider(provider)?.label ?? provider)…") {
+                    let again = store.analysisRetry
+                    store.analysisCompletion = nil
+                    store.openProviderSignIn(provider, retry: again.map { .init(title: "Analyze Again", run: $0) })
+                }
+                .controlSize(.small)
+                .lineLimit(1).fixedSize()
+                .help("Signs in, checks that the provider answers, then offers to run this analysis again")
+            } else if !completion.stopped {
                 Button("Open Scenes") {
                     store.selectedSection = .scenes
                     store.analysisCompletion = nil

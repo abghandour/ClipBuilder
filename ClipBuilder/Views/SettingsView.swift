@@ -43,6 +43,7 @@ struct SettingsView: View {
         }
         .sheet(item: $languageProject) { project in ProjectLanguagesSheet(project: project) }
         .sheet(item: Bindable(store).settingsAntigravitySignIn) { model in AntigravitySignInSheet(model: model) }
+        .sheet(item: Bindable(store).settingsProviderSignIn) { model in ProviderSignInSheet(model: model) }
         .frame(minWidth: 700, idealWidth: 760, minHeight: 520, idealHeight: 640)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Label((selectedTab == "googleDrive" || selectedTab == "team") ? "Your connection is saved securely on this Mac" : "Changes save automatically", systemImage: "checkmark")
@@ -1178,8 +1179,26 @@ private struct AvailabilityRow: View {
     let providerKey: String
     @State private var available: Bool?
     @State private var signIn: ProviderAuth.State?
+    @State private var confirmingSignOut = false
+    @State private var signingOut = false
+    @State private var signOutError: String?
 
     private var isInstalling: Bool { store.installingProviderCLIs.contains(providerKey) }
+    private var label: String { AICatalog.provider(providerKey)?.label ?? providerKey }
+
+    private func signOut() {
+        let key = providerKey
+        signingOut = true
+        Task {
+            do {
+                try await ProviderAuth.signOut(provider: key, binary: await store.ai.binaryURL(forProvider: key))
+            } catch {
+                signOutError = error.localizedDescription
+            }
+            signingOut = false
+            if key == providerKey { await refresh() }
+        }
+    }
 
     var body: some View {
         LabeledContent("Status") {
@@ -1204,8 +1223,31 @@ private struct AvailabilityRow: View {
                             .controlSize(.small)
                             .help(providerKey == "antigravity"
                                   ? "Opens the Google sign-in page and a place to paste the code it shows."
-                                  : "Opens this CLI's sign-in in Terminal. Come back here once it finishes.")
+                                  : CLISignInPlan.plan(provider: providerKey) != nil
+                                  ? "Opens the sign-in page in your browser, then checks that the provider answers."
+                                  : "Opens this CLI's sign-in in Terminal, then checks that it answers.")
                     }
+                    if signIn == .signedIn, ProviderAuth.canSignOut(provider: providerKey) {
+                        if signingOut {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Button("Sign Out…") { confirmingSignOut = true }
+                                .controlSize(.small)
+                                .help("Signs \(label) out on this Mac, in Clip Builder and in Terminal")
+                        }
+                    }
+                }
+                .confirmationDialog("Sign out of \(label)?", isPresented: $confirmingSignOut) {
+                    Button("Sign Out", role: .destructive) { signOut() }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This signs \(label) out on this Mac, in Terminal too. Clip Builder cannot use it until you sign in again.")
+                }
+                .alert("Could not sign out of \(label)", isPresented: Binding(
+                    get: { signOutError != nil }, set: { if !$0 { signOutError = nil } })) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text(signOutError ?? "")
                 }
             case .some(false):
                 HStack(spacing: 8) {
@@ -1233,6 +1275,10 @@ private struct AvailabilityRow: View {
         // The sign-in sheet closed: whatever it achieved shows here.
         .onChange(of: store.settingsAntigravitySignIn == nil) { _, closed in
             guard closed, providerKey == "antigravity" else { return }
+            Task { await refresh() }
+        }
+        .onChange(of: store.settingsProviderSignIn == nil) { _, closed in
+            guard closed else { return }
             Task { await refresh() }
         }
     }

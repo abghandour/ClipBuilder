@@ -24,6 +24,8 @@ nonisolated struct ProviderHealth: Sendable {
         var label: String
         /// Why it is failing; nil while it works.
         var problem: String?
+        /// Its last call failed on an expired or missing sign-in.
+        var needsSignIn = false
     }
 
     /// Signed-in providers, in catalog order.
@@ -33,6 +35,18 @@ nonisolated struct ProviderHealth: Sendable {
 
     var working: [Entry] { counted.filter { $0.problem == nil } }
     var failing: [Entry] { counted.filter { $0.problem != nil } }
+    /// Signed-in on paper, refused in practice: these need the user.
+    var needingSignIn: [Entry] { counted.filter(\.needsSignIn) }
+
+    /// What the status bar says beside the light; nil while nobody needs a sign-in.
+    var signInPrompt: String? {
+        let entries = needingSignIn
+        switch entries.count {
+        case 0: return nil
+        case 1: return "\(entries[0].label): sign in again"
+        default: return "\(entries.count) AI providers: sign in again"
+        }
+    }
 
     var light: Light {
         if counted.isEmpty { return .off }
@@ -41,10 +55,15 @@ nonisolated struct ProviderHealth: Sendable {
     }
 
     /// `problems` are the providers the AI service is skipping, with the reason.
-    init(items: [ProviderStatusItem], problems: [String: String]) {
+    /// `needsSignIn` are those whose last call failed on their sign-in.
+    init(items: [ProviderStatusItem], problems: [String: String], needsSignIn: Set<String> = []) {
         for item in items {
             if item.state == .signedIn {
-                counted.append(Entry(id: item.id, label: item.label, problem: problems[item.id]))
+                let expired = needsSignIn.contains(item.id)
+                counted.append(Entry(id: item.id, label: item.label,
+                                     problem: expired ? "Sign-in expired. Sign in again to use it."
+                                         : problems[item.id],
+                                     needsSignIn: expired))
             } else {
                 ignored.append(item)
             }

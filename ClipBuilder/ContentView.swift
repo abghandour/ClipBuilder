@@ -429,12 +429,14 @@ struct MainWindowView: View {
             get: { store.currentError != nil },
             set: { if !$0 { store.dismissCurrentError() } }
         ), presenting: store.currentError) { error in
-            Button("OK", role: .cancel) {}
+            // Signing in is the fix, so it leads and takes Return.
             if let provider = error.signInProvider {
                 Button("Sign In to \(AICatalog.provider(provider)?.label ?? provider)…") {
                     store.openProviderSignIn(provider)
                 }
+                .keyboardShortcut(.defaultAction)
             }
+            Button("OK", role: .cancel) {}
             Button("Copy Details") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(error.message, forType: .string)
@@ -447,6 +449,9 @@ struct MainWindowView: View {
         }
         .sheet(item: $store.antigravitySignIn) { model in
             AntigravitySignInSheet(model: model)
+        }
+        .sheet(item: $store.providerSignIn) { model in
+            ProviderSignInSheet(model: model)
         }
         .sheet(isPresented: $store.showTrainingGuide) {
             HelpSheet()
@@ -531,7 +536,7 @@ struct MainWindowView: View {
             || store.pendingPeopleReview != nil || store.pendingRenameReview != nil || store.pendingAnalysisDuplicate != nil
             || store.showTrainingGuide || store.showResourceExport || store.resourceImportURL != nil
             || store.currentError != nil || store.currentNotice != nil || store.isLoadingProject
-            || store.antigravitySignIn != nil
+            || store.antigravitySignIn != nil || store.providerSignIn != nil
     }
 
     private func checkForCrashesWhenReady() {

@@ -28,8 +28,12 @@ final class AntigravitySignInModel: Identifiable {
     /// Counts starts and stops: an answer that comes back for an older one is dropped.
     @ObservationIgnored private var run = 0
 
-    init(binary: URL, signedIn: @escaping @MainActor () -> Void) {
+    /// What to run again once signed in: the action that failed.
+    let retry: ProviderSignInModel.Retry?
+
+    init(binary: URL, retry: ProviderSignInModel.Retry? = nil, signedIn: @escaping @MainActor () -> Void) {
         self.binary = binary
+        self.retry = retry
         self.signedIn = signedIn
     }
 
@@ -190,6 +194,13 @@ struct AntigravitySignInSheet: View {
                     Button("Sign In") { model.submit() }
                         .keyboardShortcut(.defaultAction)
                         .disabled(!model.canSubmit)
+                } else if let retry = model.retry {
+                    Button(retry.title) {
+                        dismiss()
+                        retry.run()
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .help("Runs again what failed before the sign-in")
                 }
             }
         }
@@ -215,7 +226,7 @@ struct AntigravitySignInSheet: View {
         case .checking:
             line { ProgressView().controlSize(.small) } text: { Text("Checking the code with Google…") }
         case .signedIn:
-            line { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) } text: { Text("Signed in.") }
+            line { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) } text: { Text("Signed in and answering.") }
         case .failed(let message):
             Text(message).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
         }

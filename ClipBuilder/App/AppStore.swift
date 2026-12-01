@@ -392,6 +392,16 @@ final class AppStore {
     var settingsAntigravitySignIn: AntigravitySignInModel? {
         didSet { if oldValue !== settingsAntigravitySignIn { oldValue?.stop() } }
     }
+    /// The sign-in to any other provider's CLI, with the test that follows
+    /// it: from the root view, or from the Settings window when asked there.
+    var providerSignIn: ProviderSignInModel? {
+        didSet { if oldValue !== providerSignIn { oldValue?.stop() } }
+    }
+    var settingsProviderSignIn: ProviderSignInModel? {
+        didSet { if oldValue !== settingsProviderSignIn { oldValue?.stop() } }
+    }
+    /// Starts the last analysis run again; offered after a sign-in fixed what stopped it.
+    @ObservationIgnored var analysisRetry: (@MainActor () -> Void)?
     var comparisonQueue: [ComparisonBatch] = []
     /// AI Lessons teaching queue: the reels and pairs where the models, the
     /// critic and human judgments disagree most (AppStore+TeachingQueue).
@@ -608,6 +618,10 @@ final class AppStore {
         var summary: String
         var failed: Int
         var stopped: Bool
+        /// Why the run failed or stopped itself, in the provider's words.
+        var reason: String? = nil
+        /// Set when that reason was a CLI's sign-in: the notice offers it.
+        var signInProvider: String? = nil
     }
     var analysisCompletion: AnalysisCompletion?
     /// The Sources "N files · Analyze N steps" run in progress; nil when idle.
@@ -1164,14 +1178,14 @@ final class AppStore {
     /// Open the provider CLI's sign-in in Terminal (from the error alert
     /// or Settings → AI). The CLI runs its own browser flow; the app just
     /// gets the user there.
-    func openProviderSignIn(_ key: String, fromSettings: Bool = false) {
+    func openProviderSignIn(_ key: String, fromSettings: Bool = false, retry: ProviderSignInModel.Retry? = nil) {
         let label = AICatalog.provider(key)?.label ?? key
         Task {
             let binary = await ai.binaryURL(forProvider: key)
             // Antigravity's sign-in ends with a code to type back to the CLI:
             // the app runs it and takes the code in a sheet of its own.
             if key == "antigravity", let binary {
-                let model = AntigravitySignInModel(binary: binary) { [weak self] in
+                let model = AntigravitySignInModel(binary: binary, retry: retry) { [weak self] in
                     guard let self else { return }
                     appendLog(\.analysisLog, ["Signed in to \(label)"])
                     Task { await self.ai.clearCooldown(provider: key) }
@@ -1182,15 +1196,22 @@ final class AppStore {
                 model.start()
                 return
             }
-            do {
-                try ProviderAuth.openSignInTerminal(provider: key, binary: binary)
-                // Signing in is the fix for the failure that started the
-                // cooldown; the next call may try the provider again.
-                await ai.clearCooldown(provider: key)
-                appendLog(\.analysisLog, ["Opened \(label) sign-in in Terminal — finish there, then retry"])
-            } catch {
-                presentError("Couldn't open \(label) sign-in", error)
-            }
+            // Every other CLI: sign in (in the browser alone where the CLI
+            // can, else in Terminal), then a one-word prompt proves it answers.
+            let ai = ai
+            let model = ProviderSignInModel(
+                provider: key, label: label, binary: binary, retry: retry,
+                afterLogin: { if key == "gemini" { ProviderAuth.selectGeminiGoogleSignIn() } },
+                test: { try await ai.testProvider(key) },
+                openTerminal: { try ProviderAuth.openSignInTerminal(provider: key, binary: binary) },
+                ready: { [weak self] in self?.appendLog(\.analysisLog, ["\(label) is signed in and answering"]) })
+            providerSignIn = nil
+            settingsProviderSignIn = nil
+            if fromSettings { settingsProviderSignIn = model } else { providerSignIn = model }
+            // Signing in is the fix for the failure that started the
+            // cooldown; the test call must reach the provider.
+            await ai.clearCooldown(provider: key)
+            model.start()
         }
     }
 

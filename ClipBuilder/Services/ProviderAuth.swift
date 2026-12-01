@@ -29,6 +29,8 @@ nonisolated enum ProviderAuth {
         "unauthorized",
         "failed to authenticate", "session expired", "error authenticating", "could not be refreshed",
         "oauth token", "token has expired", "token expired", "invalid_grant",
+        "token_expired", "token is expired", "session has expired", "refresh token", "refresh_token",
+        "sign in again", "log in again", "login again", "reauthenticate", "re-authenticate",
         "credentials not found", "no credentials", "login required",
     ]
 
@@ -36,6 +38,21 @@ nonisolated enum ProviderAuth {
     static func isAuthFailure(_ text: String) -> Bool {
         let lowered = text.lowercased()
         return authFailureMarkers.contains { lowered.contains($0) }
+    }
+
+    /// Phrases that say the saved sign-in itself is no longer good. The
+    /// CLIs' status checks cannot see this: they only find the saved file.
+    private static let staleSignInMarkers = [
+        "token has expired", "token expired", "token_expired", "token is expired",
+        "session expired", "session has expired", "could not be refreshed", "invalid_grant",
+        "refresh token", "refresh_token", "sign in again", "log in again", "login again",
+        "401 unauthorized", "status 401", "reauthenticate", "re-authenticate",
+    ]
+
+    /// True when a CLI's error text says its saved sign-in has expired.
+    static func isStaleSignIn(_ text: String) -> Bool {
+        let lowered = text.lowercased()
+        return staleSignInMarkers.contains { lowered.contains($0) }
     }
 
     // MARK: - Status
@@ -115,7 +132,80 @@ nonisolated enum ProviderAuth {
         return FileManager.default.fileExists(atPath: path) ? .signedIn : .signedOut
     }
 
+    // MARK: - Signing out
+
+    /// The CLI's own command that forgets its sign-in.
+    static func signOutArguments(provider key: String) -> [String]? {
+        switch key {
+        case "claude": ["auth", "logout"]
+        case "codex": ["logout"]
+        default: nil
+        }
+    }
+
+    /// The saved sign-in of a CLI that has no sign-out command: the same
+    /// file `status` looks for. Antigravity and Kimi keep theirs where
+    /// only their own screens can remove it.
+    static func signOutFile(provider key: String, home: String = NSHomeDirectory()) -> URL? {
+        switch key {
+        case "gemini": URL(fileURLWithPath: home).appendingPathComponent(".gemini/oauth_creds.json")
+        case "qwen": URL(fileURLWithPath: home).appendingPathComponent(".qwen/oauth_creds.json")
+        default: nil
+        }
+    }
+
+    /// Whether the app can sign this CLI out. A key in the environment
+    /// (Gemini) is not a sign-in the app can take back.
+    static func canSignOut(provider key: String, home: String = NSHomeDirectory()) -> Bool {
+        if signOutArguments(provider: key) != nil { return true }
+        guard let file = signOutFile(provider: key, home: home) else { return false }
+        return FileManager.default.fileExists(atPath: file.path)
+    }
+
+    /// Sign the CLI out on this Mac: in the app and in Terminal alike.
+    static func signOut(provider key: String, binary: URL?, home: String = NSHomeDirectory(),
+                        timeout: TimeInterval = 30) async throws {
+        let label = AICatalog.provider(key)?.label ?? key
+        if let arguments = signOutArguments(provider: key) {
+            guard let binary else { throw AIError.notConfigured("\(label) is not installed.") }
+            let result = try await ProcessRunner.run(executable: binary, arguments: arguments,
+                                                     stdin: Data(), timeout: timeout)
+            guard result.exitCode == 0 else {
+                throw AIError.providerFailed(
+                    provider: label,
+                    detail: AIService.cliErrorSummary(result.stderrText + "\n" + result.stdoutText))
+            }
+        } else if let file = signOutFile(provider: key, home: home) {
+            guard FileManager.default.fileExists(atPath: file.path) else { return }
+            try FileManager.default.removeItem(at: file)
+        } else {
+            throw AIError.notConfigured("\(label) can only be signed out from its own screen in Terminal.")
+        }
+    }
+
     // MARK: - Signing in
+
+    /// After a Google sign-in run from the app: the Gemini CLI only uses
+    /// it when its settings name an auth method, which its own first-run
+    /// screen would have written. A method already chosen is left alone.
+    static func selectGeminiGoogleSignIn(home: String = NSHomeDirectory()) {
+        let file = URL(fileURLWithPath: home).appendingPathComponent(".gemini/settings.json")
+        var settings: [String: Any] = [:]
+        if let data = try? Data(contentsOf: file) {
+            // Settings that cannot be read are the user's to fix, not to overwrite.
+            guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+            settings = object
+        }
+        var security = settings["security"] as? [String: Any] ?? [:]
+        var auth = security["auth"] as? [String: Any] ?? [:]
+        if let chosen = auth["selectedType"] as? String, !chosen.isEmpty { return }
+        auth["selectedType"] = "oauth-personal"
+        security["auth"] = auth
+        settings["security"] = security
+        guard let data = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys]) else { return }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: file, options: .atomic)
+    }
 
     /// The command that starts each CLI's sign-in flow.
     static func loginCommand(provider key: String) -> String? {
@@ -138,6 +228,8 @@ nonisolated enum ProviderAuth {
         guard let command = loginCommand(provider: key) else { return nil }
         // Prefer the exact binary the app found so the same install signs in.
         let resolved: String
+        // A Node CLI's own folder holds its `node`; Terminal's login shell may not list it.
+        let path = binary.map { "export PATH=\"$PATH\":" + shellQuoted($0.deletingLastPathComponent().path) + "\n" } ?? ""
         if let binary {
             let rest = command.split(separator: " ").dropFirst().joined(separator: " ")
             resolved = shellQuoted(binary.path) + (rest.isEmpty ? "" : " " + rest)
@@ -150,7 +242,7 @@ nonisolated enum ProviderAuth {
         echo "Signing in to \(label) for Clip Builder…"
         echo "Follow the prompts below (a browser window may open)."
         echo
-        \(resolved)
+        \(path)\(resolved)
         result=$?
         echo
         if [ $result -eq 0 ]; then

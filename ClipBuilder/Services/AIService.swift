@@ -14,6 +14,9 @@ nonisolated enum AIError: Error, CustomStringConvertible {
     /// so the alert can offer to open that CLI's login; `detail` is what
     /// the CLI actually said.
     case notAuthenticated(provider: String, detail: String)
+    /// The CLI ran and failed for a reason of its own. `provider` is the
+    /// label to show; `detail` is the CLI's own error line.
+    case providerFailed(provider: String, detail: String)
 
     var description: String {
         switch self {
@@ -21,8 +24,11 @@ nonisolated enum AIError: Error, CustomStringConvertible {
         case .notAuthenticated(let provider, let detail):
             let label = AICatalog.provider(provider)?.label ?? provider
             let said = detail.trimmingCharacters(in: .whitespacesAndNewlines)
-            return "\(label) is not signed in. Use Sign In to open its login in Terminal."
+            return "\(label) needs you to sign in again: its sign-in is missing or has expired. Use Sign In to open its login."
                 + (said.isEmpty ? "" : " The CLI said: \(said)")
+        case .providerFailed(let provider, let detail):
+            let said = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            return said.isEmpty ? "\(provider) failed without saying why" : "\(provider) failed: \(said)"
         case .quotaExhausted(let message): return "Quota exhausted: \(message)"
         case .emptyResponse(let provider): return "\(provider) returned an empty response"
         case .promptTooLong(let provider): return "\(provider): the prompt is too long for the model"
@@ -57,6 +63,12 @@ actor AIService {
         var reason: String
     }
     private var cooldowns: [String: Cooldown] = [:]
+    /// Providers whose last call failed on their sign-in; cleared when one
+    /// answers again or the user signs in.
+    private var signInNeeded = Set<String>()
+
+    /// Providers that need the user to sign in again before they can answer.
+    func providersNeedingSignIn() -> Set<String> { signInNeeded }
 
     init(config: AIConfig, executeProcess: @escaping ProcessExecutor = { executable, arguments, stdin, timeout, environment, currentDirectory in
         try await ProcessRunner.run(executable: executable, arguments: arguments,
@@ -74,6 +86,7 @@ actor AIService {
         // Changing providers, models or binaries is the user acting on the
         // failure; start fresh rather than keep skipping the fixed provider.
         cooldowns.removeAll()
+        signInNeeded.removeAll()
     }
 
     /// Active cooldowns by provider key (expired entries are dropped).
@@ -93,9 +106,23 @@ actor AIService {
         return problems
     }
 
+    /// Proof that a provider answers: one short prompt sent to it alone,
+    /// past any cooldown. Throws what a real call would have thrown.
+    func testProvider(_ key: String, timeout: TimeInterval = 90) async throws {
+        clearCooldown(provider: key)
+        let response = try await call(prompt: "Reply with the single word: ready", taskKey: AITask.naming.rawValue,
+                                      provider: key, timeout: timeout, maximumAttempts: 1)
+        // An automatic chain that left the provider out answered for it.
+        guard response.provider == key else {
+            throw AIError.notConfigured(
+                "\(AICatalog.provider(key)?.label ?? key) could not be tried: Clip Builder is not using it. Check Settings → AI.")
+        }
+    }
+
     /// Ends a provider's cooldown, e.g. after the user signs in again.
     func clearCooldown(provider: String) {
         cooldowns[provider] = nil
+        signInNeeded.remove(provider)
         unavailableProviders.remove(provider)
     }
 
@@ -110,7 +137,7 @@ actor AIService {
         if let error = error as? AIError {
             switch error {
             case .promptTooLong, .unusableResponse: return false
-            case .notConfigured, .notAuthenticated, .quotaExhausted, .emptyResponse: return true
+            case .notConfigured, .notAuthenticated, .quotaExhausted, .emptyResponse, .providerFailed: return true
             }
         }
         // Timeouts scale with the request (Analyzer thins frames and retries
@@ -147,6 +174,23 @@ actor AIService {
             .first { !$0.isEmpty && !$0.hasPrefix("at ") } ?? "Unknown CLI error"
     }
 
+    /// What a failed CLI said, short enough for an alert: its lines that
+    /// name an error (without markup or stack frames), else its first line.
+    static func cliErrorSummary(_ text: String, limit: Int = 200) -> String {
+        let lines = text.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("at ") && !$0.hasPrefix("<") }
+        let errors = lines.filter { $0.range(of: "error", options: .caseInsensitive) != nil }
+        let chosen = errors.isEmpty ? Array(lines.prefix(1)) : Array(errors.prefix(3))
+        // Drop a log line's timestamp and a trailing start of markup.
+        let cleaned = chosen.map { line -> String in
+            var line = line.replacingOccurrences(of: #"^\d{4}-\d\d-\d\dT[\d:.]+Z\s+"#, with: "", options: .regularExpression)
+            if let markup = line.range(of: "<") { line = String(line[..<markup.lowerBound]) }
+            return line.trimmingCharacters(in: CharacterSet(charactersIn: " :"))
+        }.filter { !$0.isEmpty }
+        return String(cleaned.joined(separator: " · ").prefix(limit))
+    }
+
     /// The provider rejected the request as exceeding its input limit —
     /// retrying verbatim can never succeed; callers thin the frames instead.
     private static func isPromptTooLong(_ text: String) -> Bool {
@@ -157,8 +201,8 @@ actor AIService {
             || lowered.contains("exceeds the maximum")
     }
 
-    /// An auth-looking CLI failure becomes `.notAuthenticated` only when the
-    /// CLI's own status check agrees (or can't answer). A CLI that says it
+    /// An auth-looking CLI failure becomes `.notAuthenticated` when it names
+    /// an expired sign-in, or when the CLI's own status check agrees (or can't answer). A CLI that says it
     /// is signed in had some other problem, which the caller logs and
     /// handles like any other error. The raw text is always logged so a
     /// bug report shows what the CLI really said.
@@ -168,7 +212,11 @@ actor AIService {
         let label = AICatalog.provider(key)?.label ?? key
         let detail = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))
         log("\(label) CLI error: \(detail)")
-        if await ProviderAuth.status(provider: key, binary: binary) == .signedIn {
+        // A status command only looks for saved credentials: it still says
+        // "signed in" when the saved token has expired, so an error that
+        // says so outright is believed over it.
+        if !ProviderAuth.isStaleSignIn(raw),
+           await ProviderAuth.status(provider: key, binary: binary) == .signedIn {
             log("\(label) says it is signed in — treating this as a request failure, not a sign-in problem")
             return nil
         }
@@ -403,6 +451,7 @@ actor AIService {
                 // prediction made before the call would misattribute
                 // anything produced after a failover.
                 cooldowns[candidate.provider] = nil
+                signInNeeded.remove(candidate.provider)
                 let response = AIResponse(text: text, provider: candidate.provider,
                                   model: candidate.model.map { resolvedModels[$0] ?? $0 }
                                       ?? AICatalog.provider(candidate.provider)?.defaultModel,
@@ -415,6 +464,7 @@ actor AIService {
                 if case .promptTooLong = error { tooLongError = error }
                 let label = AICatalog.provider(candidate.provider)?.label ?? candidate.provider
                 emit("\(label) failed: \(error)")
+                if case .notAuthenticated(let provider, _) = error { signInNeeded.insert(provider) }
                 if Self.deservesCooldown(error) { startCooldown(provider: candidate.provider, reason: String(describing: error).prefix(120).description) }
             } catch {
                 if Self.deservesCooldown(error) { startCooldown(provider: candidate.provider, reason: String(describing: error).prefix(120).description) }
@@ -574,7 +624,7 @@ actor AIService {
                     try await Task.sleep(for: .seconds(5))
                     continue
                 }
-                throw AIError.emptyResponse("Claude")
+                throw AIError.providerFailed(provider: "Claude", detail: Self.cliErrorSummary(stderr))
             }
 
             // stream-json: one JSON object per line; keep the last assistant text.
@@ -727,7 +777,7 @@ actor AIService {
             return failure
         }
         log("Gemini CLI error: \(error)")
-        return .emptyResponse(label)
+        return .providerFailed(provider: label, detail: Self.cliErrorSummary(rawError))
     }
 
     func generateImage(_ request: ImageGeneration.Request, timeout: TimeInterval = 180,
@@ -851,7 +901,9 @@ actor AIService {
                            timeout: TimeInterval,
                            log: @Sendable (String) -> Void) async throws -> String {
         let preparation = PerfSignpost.begin("AIInput", metadata: "codex")
-        var arguments = ["exec"]
+        // The app's own working folder is not one Codex trusts, and it
+        // refuses to run there: the prompt needs no folder, so say so.
+        var arguments = ["exec", "--skip-git-repo-check"]
         if let model { arguments += ["--model", model] }
         var fullPrompt = prompt
         var temporaryDirectory: URL?
@@ -880,13 +932,15 @@ actor AIService {
         let result = try await runRequest(executable: binary, arguments: arguments,
                                                  stdin: stdin, timeout: timeout)
         if result.exitCode != 0 {
-            let error = String(result.stderrText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(400))
+            // Codex writes its banner, and a blocked request's whole HTML
+            // page, to stderr: only its error lines say what went wrong.
+            let error = Self.cliErrorSummary(result.stderrText, limit: 400)
             if Self.isQuotaError(error) { throw AIError.quotaExhausted(String(error.prefix(200))) }
             if let failure = await Self.authFailure(provider: "codex", binary: binary, raw: error, log: log) {
                 throw failure
             }
             log("Codex CLI error: \(error)")
-            throw AIError.emptyResponse("Codex")
+            throw AIError.providerFailed(provider: "Codex", detail: String(error.prefix(200)))
         }
         let text = result.stdoutText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw AIError.emptyResponse("Codex") }
@@ -915,7 +969,7 @@ actor AIService {
                 throw failure
             }
             log("Qwen Code CLI error: \(error)")
-            throw AIError.emptyResponse("Qwen")
+            throw AIError.providerFailed(provider: "Qwen", detail: Self.cliErrorSummary(result.stderrText))
         }
         var text = result.stdoutText.trimmingCharacters(in: .whitespacesAndNewlines)
         // Strip "Loaded cached credentials." style noise (same as Gemini).
@@ -947,7 +1001,7 @@ actor AIService {
                 throw failure
             }
             log("Kimi CLI error: \(error)")
-            throw AIError.emptyResponse("Kimi")
+            throw AIError.providerFailed(provider: "Kimi", detail: Self.cliErrorSummary(result.stderrText))
         }
         let text = result.stdoutText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw AIError.emptyResponse("Kimi") }
