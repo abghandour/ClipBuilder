@@ -117,7 +117,7 @@ struct ProviderAuthTests {
         let error = AIError.notAuthenticated(provider: "claude", detail: "Not logged in · Please run /login")
         let alert = AppError.failure(context: "People detection failed", error: error)
         #expect(alert.signInProvider == "claude")
-        #expect(alert.message.hasPrefix("People detection failed: Claude Code is not signed in."))
+        #expect(alert.message.hasPrefix("People detection failed: Claude Code needs you to sign in again"))
         #expect(alert.message.contains("Not logged in · Please run /login"))
         // Details never repeat the message when reflection adds nothing.
         #expect(alert.details == error.description)
