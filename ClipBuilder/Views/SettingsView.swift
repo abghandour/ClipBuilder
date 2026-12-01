@@ -1251,7 +1251,7 @@ private struct AvailabilityRow: View {
                 }
             case .some(false):
                 HStack(spacing: 8) {
-                    Text("Not found").foregroundStyle(.red)
+                    Text("Not installed").foregroundStyle(.red)
                     if isInstalling {
                         ProgressView().controlSize(.small)
                         Text("Installing…").foregroundStyle(.secondary)
@@ -1260,7 +1260,7 @@ private struct AvailabilityRow: View {
                             store.installProviderCLI(providerKey)
                         }
                         .controlSize(.small)
-                        .help("Downloads and installs this CLI (progress in the Analyze screen's activity log). You'll still need to sign in once by running it in Terminal.")
+                        .help("Downloads and installs \(label) on this Mac. It can take a few minutes; then sign in here.")
                     }
                 }
             }

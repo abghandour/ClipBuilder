@@ -142,6 +142,24 @@ struct ProviderSignInModelTests {
         }
     }
 
+    @Test("Every provider has an Install; only Gemini and Qwen need Node or Homebrew")
+    func installCommands() {
+        func command(_ key: String, npm: Bool = false, brew: Bool = false) -> String? {
+            ProviderCLIInstaller.command(for: key, hasNPM: npm, hasBrew: brew, managedBin: "/Users/x/App Support/bin").command
+        }
+        for key in ["claude", "codex", "gemini", "antigravity", "qwen", "kimi"] {
+            #expect(ProviderCLIInstaller.canInstall(key))
+            #expect(command(key, npm: true, brew: true) != nil)
+        }
+        for key in ["claude", "codex", "antigravity", "kimi"] { #expect(command(key) != nil) }
+        #expect(command("codex")?.contains("d='/Users/x/App Support/bin'") == true)
+        #expect(command("codex", brew: true) == "brew install codex")
+        #expect(command("gemini") == nil && command("qwen") == nil)
+        #expect(ProviderCLIInstaller.command(for: "gemini", hasNPM: false, hasBrew: false, managedBin: "").missing.contains("nodejs.org"))
+        #expect(command("gemini", brew: true) == "brew install gemini-cli")
+        #expect(!ProviderCLIInstaller.canInstall("nope"))
+    }
+
     @Test("A CLI without a sign-in of its own opens in Terminal and waits to be tested")
     func terminalProviders() async {
         var terminalOpened = false

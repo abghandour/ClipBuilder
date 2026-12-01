@@ -166,35 +166,63 @@ nonisolated enum ToolInstaller {
     }
 }
 
-/// Optional AI-provider CLIs (Qwen Code, Kimi Code) installable on demand
-/// from Settings → AI. Deliberately separate from the required tools above:
-/// nothing installs these automatically — the AI dispatcher just routes
-/// around providers that aren't there.
+/// The AI-provider CLIs, installable on demand from Settings → AI.
+/// Deliberately separate from the required tools above: nothing installs
+/// these automatically — the AI dispatcher just routes around providers
+/// that aren't there.
 nonisolated enum ProviderCLIInstaller {
-    /// Provider keys this can install; the rest of the catalog (claude,
-    /// gemini, codex) have their own installers/sign-in flows.
-    static func canInstall(_ key: String) -> Bool { key == "qwen" || key == "kimi" }
+    static func canInstall(_ key: String) -> Bool {
+        ["claude", "codex", "gemini", "antigravity", "qwen", "kimi"].contains(key)
+    }
+
+    /// The shell command that installs a provider's CLI, or nil when this
+    /// Mac lacks what it needs (`missing` then says what). Installers that
+    /// need neither Node nor Homebrew come first: most people have neither.
+    static func command(for key: String, hasNPM: Bool, hasBrew: Bool,
+                        managedBin: String) -> (command: String?, missing: String) {
+        let needsNode = "it needs Node.js. Install Node.js from nodejs.org, then press Install again"
+        switch key {
+        case "claude":
+            // Anthropic's installer: a standalone build in ~/.local/bin.
+            return ("curl -fsSL https://claude.ai/install.sh | bash", "")
+        case "antigravity":
+            // Google's installer: a standalone build in ~/.local/bin.
+            return ("curl -fsSL https://antigravity.google/cli/install.sh | bash", "")
+        case "kimi":
+            // Moonshot's official installer: a standalone binary, no Node.
+            return ("curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash", "")
+        case "codex":
+            if hasBrew { return ("brew install codex", "") }
+            if hasNPM { return ("npm install -g @openai/codex@latest", "") }
+            // OpenAI's own standalone build, into the app's tools folder.
+            let bin = "'" + managedBin.replacingOccurrences(of: "'", with: "'\\''") + "'"
+            return ("""
+                set -e; d=\(bin); mkdir -p "$d"; t=$(mktemp -d); a=$(uname -m | sed 's/arm64/aarch64/'); \
+                curl -fsSL "https://github.com/openai/codex/releases/latest/download/codex-$a-apple-darwin.tar.gz" | tar -xz -C "$t"; \
+                mv "$t/codex-$a-apple-darwin" "$d/codex"; chmod +x "$d/codex"; rm -rf "$t"
+                """, "")
+        case "gemini":
+            if hasNPM { return ("npm install -g @google/gemini-cli@latest", "") }
+            if hasBrew { return ("brew install gemini-cli", "") }
+            return (nil, needsNode)
+        case "qwen":
+            // Qwen Code ships as an npm package (and a Homebrew formula).
+            if hasNPM { return ("npm install -g @qwen-code/qwen-code@latest", "") }
+            if hasBrew { return ("brew install qwen-code", "") }
+            return (nil, needsNode)
+        default:
+            return (nil, "no installer for this provider")
+        }
+    }
 
     static func install(_ key: String, log: @escaping @Sendable (String) -> Void) async throws {
         let binary = AICatalog.provider(key)?.bin ?? key
-        let command: String
-        switch key {
-        case "qwen":
-            // Qwen Code ships as an npm package (and a Homebrew formula).
-            if ProcessRunner.locate("npm") != nil {
-                command = "npm install -g @qwen-code/qwen-code@latest"
-            } else if ProcessRunner.locate("brew") != nil {
-                command = "brew install qwen-code"
-            } else {
-                throw ToolInstallError.noInstaller(
-                    tool: "Qwen Code",
-                    reason: "it needs npm (Node.js) or Homebrew — install one of those first")
-            }
-        case "kimi":
-            // Moonshot's official installer: a standalone binary, no Node.
-            command = "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"
-        default:
-            throw ToolInstallError.noInstaller(tool: key, reason: "no installer for this provider")
+        let label = AICatalog.provider(key)?.label ?? key
+        let plan = command(for: key, hasNPM: ProcessRunner.locate("npm") != nil,
+                           hasBrew: ProcessRunner.locate("brew") != nil,
+                           managedBin: ProcessRunner.managedBinDirectory.path)
+        guard let command = plan.command else {
+            throw ToolInstallError.noInstaller(tool: label, reason: plan.missing)
         }
         log("Running: \(command)")
         // A login shell, so npm/brew living in nvm/Homebrew-on-ARM paths
@@ -211,6 +239,6 @@ nonisolated enum ProviderCLIInstaller {
         guard ProcessRunner.locate(binary) != nil else {
             throw ToolInstallError.notInstalledAfterInstall(tools: [binary])
         }
-        log("\(binary) installed — sign in by running '\(binary)' once in Terminal")
+        log("\(label) installed. Sign in from Settings > AI.")
     }
 }
