@@ -1204,7 +1204,7 @@ actor MultitrackRenderer {
         let statVideos = document.textOverlays.contains { $0.stat != nil } ? try await database.fetchVideos() : []
         let boundText = document.textOverlays.flatMap {
             StrikeStatSourceBinding.mapped($0, clips: document.videoTrack, scenes: scenes, videos: statVideos)
-        }
+        } + TelestrationCaptions.overlays(in: document) // The text of drawn pauses, for as long as each lasts.
         for item in boundText.map({ $0.keptClear(of: safeArea) })
         where item.stat != nil || !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let (start, end) = clampWindow(start: item.startTime, end: item.endTime)

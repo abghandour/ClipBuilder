@@ -33,6 +33,18 @@ nonisolated enum ProjectLanguageResolver {
         return spoken.count == 1 ? spoken[0] : ""
     }
 
+    /// The recognizers a transcription of this video can reach. A language
+    /// the user chose for the video is the only one tried, so it is the only
+    /// one needed; otherwise the file is sampled in every spoken language of
+    /// the project, and each of those must be on this Mac.
+    static func recognizerLanguages(for video: VideoRecord?, languages: ProjectLanguages) -> [String] {
+        if let video, video.languageSource == VideoLanguage.Source.user.rawValue,
+           let own = video.language, !own.isEmpty {
+            return unique([own])
+        }
+        return unique(languages.spoken)
+    }
+
     static func unique(_ values: [String]) -> [String] {
         var seen = Set<String>()
         return values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "_", with: "-") }

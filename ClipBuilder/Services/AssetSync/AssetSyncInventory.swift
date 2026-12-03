@@ -7,7 +7,9 @@ nonisolated enum AssetSyncInventory {
     }
 
     /// Keep the entire enumerator walk synchronous; hashing is deferred until comparison.
-    static func local(roots: AssetSyncRoots) throws -> [String: AssetSyncEntry] {
+    /// `avatarFolder` is the one folder under `avatars` that belongs to this
+    /// profile; the others are not read at all.
+    static func local(roots: AssetSyncRoots, avatarFolder: String? = nil) throws -> [String: AssetSyncEntry] {
         var result: [String: AssetSyncEntry] = [:]
         let keys: Set<URLResourceKey> = [
             .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey,
@@ -44,6 +46,10 @@ nonisolated enum AssetSyncInventory {
                 let relative = String(resolved.dropFirst(root.path.count + 1))
                 let path = kind.folderName + "/" + relative
                 let folder = values.isDirectory == true
+                if kind == .avatars, !relative.contains("/"), relative != avatarFolder {
+                    if folder { walk.skipDescendants() }
+                    continue
+                }
                 guard AssetSyncKind.accepts(path, isFolder: folder) else {
                     if folder { walk.skipDescendants() }
                     continue
@@ -71,7 +77,7 @@ nonisolated enum AssetSyncInventory {
         return result
     }
 
-    static func remote(client: GoogleDriveClient, homeID: String) async throws -> Remote {
+    static func remote(client: GoogleDriveClient, homeID: String, avatarFolder: String? = nil) async throws -> Remote {
         var result = Remote()
         var queue: [(id: String, path: String)] = [(homeID, "")]
         var visited: Set<String> = []
@@ -94,6 +100,8 @@ nonisolated enum AssetSyncInventory {
                     }
                     let path = parent.path.isEmpty ? file.name : parent.path + "/" + file.name
                     if parent.path.isEmpty { return file.isFolder && AssetSyncKind(rawValue: file.name) != nil }
+                    // Another profile's faces: not listed, not walked, not reported on.
+                    if parent.path == AssetSyncKind.avatars.folderName, file.name != avatarFolder { return false }
                     return AssetSyncKind.accepts(path, isFolder: file.isFolder)
                         && (file.isFolder || !file.mimeType.hasPrefix("application/vnd.google-apps."))
                 }, by: { $0.name })

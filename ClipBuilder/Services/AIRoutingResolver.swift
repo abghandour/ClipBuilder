@@ -35,8 +35,7 @@ nonisolated enum AIRoutingResolver {
         let config = effectiveConfig(local: local, team: team)
         let provider = config.tasks[task].flatMap { AICatalog.provider($0) == nil ? nil : $0 }
             ?? AICatalog.taskDefaults[task] ?? "claude"
-        let routeModel = task == "route"
-            ? AICatalog.recommendedChains[task]?.first(where: { $0.provider == provider })?.model : nil
+        let routeModel = AICatalog.unsetModel(task: task, provider: provider)
         let model = config.taskModels[task].flatMap { $0.isEmpty ? nil : $0 }
             ?? routeModel
             ?? config.providers[provider]?.model.flatMap { $0.isEmpty ? nil : $0 }

@@ -21,6 +21,10 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
     case wordTimingModel
     /// Express voice over: the preview's sound mix and caption translation.
     case voiceOver
+    /// AI breakdown of fight footage into drawings with commentary.
+    case techniqueAnalysis
+    /// Crops and saves every person's avatar, for files not on this Mac and for Asset Sync.
+    case saveAvatars
 
     var postsNotice: Bool { self == .overlayTemplate || self == .criticBrief || self == .generateImage }
     /// Routine cycles finish quietly; the outcome goes to the activity log only.
@@ -57,6 +61,7 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
         case .detectLanguage: "Detect Languages"
         case .personResearch: "Person Research"
         case .gaze: "Measure Gaze"
+        case .saveAvatars: "Save Avatars"
         case .criticBrief: "Critic Brief"
         case .evaluateCritic: "Evaluate Critic"
         case .postText: "Post Text"
@@ -68,6 +73,7 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
         case .builderAssistant: "Builder Wizard"
         case .hookVariants: "Hook Variants"
         case .fightStory: "Fight Story"
+        case .techniqueAnalysis: "Technique Analysis"
         case .openInEditor: "Open in Editor"
         case .roughCut: "Rough Cut"
         case .voiceClone: "Voice Clone"
@@ -141,6 +147,8 @@ nonisolated enum AppJobResult: Equatable, Sendable {
     case fightStory(FightStoryReview)
     /// Small plain renders of the kept reel(s), for a framing check.
     case roughCut(RoughCutReview)
+    /// Moments of a fight video as drawings with commentary; nothing saved yet.
+    case techniqueAnalysis(TechniqueReview)
 
     var committedOnCancellation: Bool {
         switch self {

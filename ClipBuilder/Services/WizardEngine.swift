@@ -1108,6 +1108,7 @@ actor WizardEngine {
                             cleanupCuts: [EditProposal] = [],
                             podcastTranscripts: [Int64: String] = [:],
                             editingInsights: EditingPerformanceInsights? = nil,
+                            gaze: [Int64: GazeAvoidance.Source] = [:],
                             options: WizardOptions,
                             learnedContributors: [LearnedPreferences]? = nil,
                             localLearning: LearnedPreferences? = nil) -> String {
@@ -1184,7 +1185,7 @@ actor WizardEngine {
         return legacyPlanPrompt(profile: promptProfile, research: research, scenes: scenes, musicNames: musicNames,
             signals: visibleSignals, people: people, outcomes: outcomes, fightResearch: fightResearch,
             videoTypes: videoTypes, topics: topics, cleanupCuts: cleanupCuts,
-            podcastTranscripts: podcastTranscripts, editingInsights: editingInsights,
+            podcastTranscripts: podcastTranscripts, editingInsights: editingInsights, gaze: gaze,
             options: promptOptions, learnedBenchmarks: benchmarkText) + localVocabulary + shared
     }
 
@@ -1201,6 +1202,7 @@ actor WizardEngine {
                             cleanupCuts: [EditProposal] = [],
                             podcastTranscripts: [Int64: String] = [:],
                             editingInsights: EditingPerformanceInsights? = nil,
+                            gaze: [Int64: GazeAvoidance.Source] = [:],
                             options: WizardOptions, learnedBenchmarks: String? = nil) -> String {
         // Fight results the analyzer extracted — the ground truth behind
         // "headline" and recap storytelling.
@@ -1458,7 +1460,12 @@ actor WizardEngine {
 
         let notes = containmentNotes(scenes)
         let sceneList = scenes.map { scene in
-            var line = sceneLine(scene, type: videoTypes[scene.videoID], note: notes[scene.id])
+            // Where the person looks away, for recordings whose gaze was measured.
+            let away = scene.endTime > scene.startTime
+                ? gaze[scene.videoID].flatMap { GazeAvoidance.sceneNote(range: scene.startTime...scene.endTime, source: $0) } : nil
+            let sceneNotes = [notes[scene.id], away].compactMap { $0 }
+            var line = sceneLine(scene, type: videoTypes[scene.videoID],
+                                 note: sceneNotes.isEmpty ? nil : sceneNotes.joined(separator: " "))
             if options.formatPreset == "podcast", let transcript = podcastTranscripts[scene.id], !transcript.isEmpty {
                 line += "\n    transcript (source seconds):\n" + transcript
             }
@@ -1975,6 +1982,8 @@ actor WizardEngine {
         var podcastTranscripts: [Int64: String] = [:]
         /// Trait/Instagram correlations used for hook, layout, cadence, and subject choices.
         var editingInsights: EditingPerformanceInsights?
+        /// Stored gaze measurements of the recordings in play, by video.
+        var gaze: [Int64: GazeAvoidance.Source] = [:]
     }
 
     /// Rank the candidate pool (entertainment score, crowd excitement,
@@ -2221,7 +2230,29 @@ actor WizardEngine {
                               podcastSentenceEnds: podcastSentenceEnds,
                               podcastSpeakerTurns: podcastSpeakerTurns,
                               podcastTranscripts: podcastTranscripts,
-                              editingInsights: editingInsights)
+                              editingInsights: editingInsights,
+                              gaze: await gazeSources(videoIDs: Set(scenes.map(\.videoID)), database: database, emit: emit))
+    }
+
+    /// The stored gaze measurement of each recording that has a current one.
+    /// A failure here only means the planner is not told; it never stops a reel.
+    private func gazeSources(videoIDs: Set<Int64>, database: Database,
+                             emit: @escaping @Sendable (String) -> Void) async -> [Int64: GazeAvoidance.Source] {
+        var sources: [Int64: GazeAvoidance.Source] = [:]
+        do {
+            for videoID in videoIDs.sorted() {
+                guard try await database.gazeMeasured(videoID: videoID, meterVersion: GazeMeter.meterVersion),
+                      let video = try await database.gazeRecording(videoID: videoID),
+                      GazeAnalysis.supports(video) else { continue }
+                let spans = try await database.fetchGazeSpans(videoID: videoID)
+                guard !spans.isEmpty else { continue }
+                sources[videoID] = .init(spans: spans, separateFeeds: GazeAnalysis.usesSeparateFeeds(video))
+            }
+        } catch {
+            emit("Gaze: stored measurement unavailable for planning (\(error.localizedDescription))")
+        }
+        if !sources.isEmpty { emit("Gaze: avoiding moments where the person looks away, in \(sources.count) measured recording(s)") }
+        return sources
     }
 
     /// Narrow test seam for verifying project boundaries without making an
@@ -2294,9 +2325,14 @@ actor WizardEngine {
                                 videoTypes: inputs.videoTypes, topics: inputs.topics,
                                 cleanupCuts: inputs.cleanupCuts,
                                 podcastTranscripts: inputs.podcastTranscripts,
-                                editingInsights: inputs.editingInsights,
+                                editingInsights: inputs.editingInsights, gaze: inputs.gaze,
                                 options: options, localLearning: inputs.localLearning)
         if !inputs.vipNames.isEmpty { prompt += "\nVIP people: " + inputs.vipNames.joined(separator: ", ") }
+        if !inputs.gaze.isEmpty, prompt.contains("LOOKS-AWAY ") { prompt += "\n" + GazeAvoidance.rule }
+        let sceneVideo = inputs.sceneMap.mapValues(\.videoID)
+        func gazeFindings(_ plan: WizardPlan) -> [String] {
+            GazeAvoidance.findings(clips: plan.clips.map { ($0.sceneID, $0.start, $0.end) }, sceneVideo: sceneVideo, sources: inputs.gaze)
+        }
         let modelConfig = await ai.config
         let models = ReelModelStore(databasePath: database.path,
             reports: database.path.deletingLastPathComponent().appendingPathComponent("on-device-agreement"))
@@ -2378,7 +2414,10 @@ actor WizardEngine {
             var findings = report.failures + report.warnings
             let templateFindings = WizardPlanRules.templateAdherenceFindings(validated, options: options)
             findings += templateFindings
-            if report.verdict != .publishable || !templateFindings.isEmpty {
+            let awayFindings = gazeFindings(validated)
+            findings += awayFindings
+            if !awayFindings.isEmpty { emit("Gaze: \(awayFindings.count) planned clip(s) have the person looking away") }
+            if report.verdict != .publishable || !templateFindings.isEmpty || !awayFindings.isEmpty {
                 emit("Plan quality check: \(report.summary) — asking the planner to fix:")
                 findings.forEach { emit("  • \($0)") }
                 let retryPrompt = prompt + """
@@ -2396,8 +2435,14 @@ actor WizardEngine {
                     let retryReport = ReelQualityGate.evaluatePlan(retryPlan, scenes: inputs.sceneMap,
                                                                   options: selectionOptions)
                     let retryFindings = WizardPlanRules.templateAdherenceFindings(retryPlan, options: options)
-                    if retryReport.score + (retryFindings.isEmpty ? 0 : -10)
-                        >= report.score + (templateFindings.isEmpty ? 0 : -10) {
+                    // Each clip the person looks away through counts against a plan,
+                    // but fixing gaze never buys a plan that lost its publishable
+                    // verdict or picked up a template finding the first one did not have.
+                    let regresses = (report.verdict == .publishable && retryReport.verdict != .publishable)
+                        || (templateFindings.isEmpty && !retryFindings.isEmpty)
+                    if !regresses,
+                       retryReport.score + (retryFindings.isEmpty ? 0 : -10) - 5 * gazeFindings(retryPlan).count
+                        >= report.score + (templateFindings.isEmpty ? 0 : -10) - 5 * awayFindings.count {
                         emit("Re-plan accepted: \(retryReport.summary)")
                         plan = retryPlan
                         response = retry.response
@@ -2583,7 +2628,9 @@ actor WizardEngine {
             people: inputs.people, outcomes: inputs.outcomes, fightResearch: inputs.fightResearch,
             videoTypes: inputs.videoTypes, topics: inputs.topics, cleanupCuts: inputs.cleanupCuts,
             podcastTranscripts: inputs.podcastTranscripts, editingInsights: inputs.editingInsights,
+            gaze: inputs.gaze,
             options: options, localLearning: inputs.localLearning)
+            + (inputs.gaze.isEmpty ? "" : "\n" + GazeAvoidance.rule)
             + (inputs.vipNames.isEmpty ? "" : "\nVIP people: " + inputs.vipNames.joined(separator: ", ")))
         let frames = tasteExemplarFrames(profile: profile, options: options)
         var recorder = LastPlanRecorder(profile: profile.profileName)
@@ -4822,7 +4869,8 @@ actor WizardEngine {
                 let voiced = scratch.appendingPathComponent("voiced.mp4")
                 try await VoiceOverMixer.mix(video: assembled, lines: voice.placed.map {
                     VoiceOverMixer.Line(url: database.voiceTakeURL($0.take), start: reelClock.map($0.start),
-                                        duration: $0.take.duration)
+                                        duration: $0.take.duration,
+                                        bed: TelestrationVoice.isGenerated($0.take) ? 0 : nil)
                 }, level: level, output: voiced)
                 try FileManager.default.copyItemReplacing(at: voiced, to: assembled)
                 try? FileManager.default.removeItem(at: voiced)
@@ -4952,6 +5000,11 @@ actor WizardEngine {
         let videoIDs = Array(Set(prepared.jobs.map(\.scene.videoID))).sorted()
         guard var takes = try? await database.fetchVoiceTakes(projectID: projectID, videoIDs: videoIDs),
               !takes.isEmpty else { return nil }
+        // A teammate's recordings: their audio comes from the team's Drive folder.
+        let fetched = await VoiceTakeDrive.shared.fetchMissing(takes, database: database)
+        if fetched > 0 { emit("Fetched \(fetched) shared voice recording\(fetched == 1 ? "" : "s")") }
+        let silent = takes.filter { !FileManager.default.fileExists(atPath: database.voiceTakeURL($0).path) }.count
+        if silent > 0 { emit("\(silent) voice recording\(silent == 1 ? " has" : "s have") no audio on this Mac and will be left out") }
         // The cuts' places on the timeline: the same slots and joins the assembly uses.
         let cards = (prepared.introCard != nil ? 1 : 0) + (prepared.outroCard != nil ? 1 : 0)
         let placeholders = (0..<(prepared.jobs.count + cards)).map { URL(fileURLWithPath: "/voice-slot-\($0)") }

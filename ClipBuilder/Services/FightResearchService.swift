@@ -70,7 +70,7 @@ actor FightResearchService {
     /// Full pass: model plans the queries → code crawls → model summarizes →
     /// result saved on the video. Throws with actionable messages.
     func run(video: VideoRecord, identity: Identity, profile: BrandProfile,
-             database: Database, modelOverride: String? = nil,
+             database: Database, providerOverride: String? = nil, modelOverride: String? = nil,
              emit: @escaping @Sendable (String) -> Void, useLocal: Bool = false) async throws -> FightResearchRecord {
         var identity = identity
         let records = useLocal ? (try await database.fetchFightResearch()) : []
@@ -96,7 +96,7 @@ actor FightResearchService {
             emit("Fight queries reused from saved research")
         } else {
             emit(useLocal ? "Fighter names resolved locally — asking the model for queries" : "Fight query planning — asking the model")
-            plan = await planQueries(identity: identity, profile: profile, modelOverride: modelOverride, emit: emit)
+            plan = await planQueries(identity: identity, profile: profile, providerOverride: providerOverride, modelOverride: modelOverride, emit: emit)
         }
 
         emit("Crawling the web (plain HTTP — no login-walled sources)…")
@@ -110,7 +110,7 @@ actor FightResearchService {
 
         emit("Summarizing fan reactions into a story…")
         let summary = try await summarize(identity: identity, corpus: corpus,
-                                          profile: profile, modelOverride: modelOverride,
+                                          profile: profile, providerOverride: providerOverride, modelOverride: modelOverride,
                                           emit: emit)
         var summaryObject = AIResponseParser.jsonObject(from: summary.value) ?? [:]
         if useLocal { summaryObject["technique"] = "fighter-name-resolution" }
@@ -143,7 +143,7 @@ actor FightResearchService {
     }
 
     private func planQueries(identity: Identity, profile: BrandProfile,
-                             modelOverride: String?,
+                             providerOverride: String? = nil, modelOverride: String?,
                              emit: @escaping @Sendable (String) -> Void) async -> QueryPlan {
         let fallback = QueryPlan(
             queries: [identity.fighters,
@@ -163,7 +163,7 @@ actor FightResearchService {
         """
         do {
             let response = try await ai.call(prompt: prompt, task: .fightResearch,
-                                             model: modelOverride, timeout: 120, log: emit)
+                                             model: modelOverride, provider: providerOverride, timeout: 120, log: emit)
             guard let object = AIResponseParser.jsonObject(from: response.text) else { return fallback }
             let queries = (object["queries"] as? [String] ?? []).prefix(4)
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -591,7 +591,7 @@ actor FightResearchService {
     // MARK: - Summarization
 
     private func summarize(identity: Identity, corpus: [CorpusEntry], profile: BrandProfile,
-                           modelOverride: String?,
+                           providerOverride: String? = nil, modelOverride: String?,
                            emit: @escaping @Sendable (String) -> Void) async throws -> AIOutcome<String> {
         let excerpts = corpus.map { "=== SOURCE: \($0.source) ===\n\($0.text)" }
             .joined(separator: "\n\n")
@@ -627,7 +627,7 @@ actor FightResearchService {
         \(excerpts)
         """
         let response = try await ai.call(prompt: prompt, task: .fightResearch,
-                                         model: modelOverride, timeout: 300, log: emit)
+                                         model: modelOverride, provider: providerOverride, timeout: 300, log: emit)
         guard let data = AIResponseParser.jsonData(from: response.text),
               let json = String(data: data, encoding: .utf8),
               AIResponseParser.jsonObject(from: json) != nil else {

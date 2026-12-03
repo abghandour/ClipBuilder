@@ -124,9 +124,40 @@ final class VoiceOverLibrary {
             let loaded = (try? await database.fetchVoiceTakes(projectID: owner.projectID, videoIDs: owner.videoIDs)) ?? []
             guard self.owner == owner else { return }
             takes = loaded
-            for take in loaded where take.state == .pending {
+            // A teammate's recording is captioned on their Mac, where its audio is.
+            for take in loaded where take.state == .pending && Self.hasAudio(take, database: database) {
                 transcribe(take, language: language, captionLanguage: nil, ai: ai, database: database)
             }
+            exchange(loaded, owner: owner, database: database)
+        }.value
+    }
+
+    private static func hasAudio(_ take: VoiceTake, database: Database) -> Bool {
+        FileManager.default.fileExists(atPath: database.voiceTakeURL(take).path)
+    }
+
+    /// Shares audio that is only here and fetches audio that is only in the
+    /// team's Drive folder, off the queue; a preview mix is redone when
+    /// something arrived.
+    private func exchange(_ takes: [VoiceTake], owner asked: Owner, database: Database) {
+        guard !takes.isEmpty else { return }
+        Task { [weak self] in
+            for take in takes where take.driveFileID == nil { await VoiceTakeDrive.shared.enqueue(take, database: database) }
+            let fetched = await VoiceTakeDrive.shared.fetchMissing(takes, database: database)
+            if fetched > 0, let self, self.owner == asked { self.mixRevision += 1 }
+        }
+    }
+
+    /// A team sync changed the recordings: show them as stored now.
+    func refreshAfterSync(database: Database) async {
+        await queued { [self] in
+            guard let owner, shows(database),
+                  let loaded = try? await database.fetchVoiceTakes(projectID: owner.projectID, videoIDs: owner.videoIDs),
+                  self.owner == owner else { return }
+            if let auditioning, !loaded.contains(where: { $0.id == auditioning }) { stopAudition() }
+            takes = loaded
+            mixRevision += 1
+            exchange(loaded, owner: owner, database: database)
         }.value
     }
 
@@ -171,6 +202,7 @@ final class VoiceOverLibrary {
             }
             if self.owner == owner, !takes.contains(where: { $0.id == take.id }) { insert(take) }
             transcribe(take, language: language, captionLanguage: captionLanguage, ai: ai, database: database)
+            await VoiceTakeDrive.shared.enqueue(take, database: database)
         }
     }
 
@@ -217,6 +249,34 @@ final class VoiceOverLibrary {
     private func showStored(_ id: String, database: Database) async {
         guard let stored = (try? await database.fetchVoiceTake(id: id)) ?? nil, shows(database) else { return }
         replace(stored)
+    }
+
+    // MARK: Generated voice
+
+    /// Replaces the generated takes of one moment (the drawing at `time` on
+    /// `videoID`) with `takes`, whose audio is already in the takes folder. Their captions are written: nothing is transcribed.
+    /// Returns what went wrong, or nil.
+    func replaceGenerated(videoID: Int64, time: Double, with takes: [VoiceTake], owner asked: Owner,
+                          database: Database) async -> String? {
+        await queued { [self] () -> String? in
+            do {
+                let stored = try await database.fetchVoiceTakes(projectID: asked.projectID, videoIDs: asked.videoIDs)
+                for old in stored where TelestrationVoice.belongs(old, videoID: videoID, time: time) {
+                    if auditioning == old.id { stopAudition() }
+                    if try await database.deleteVoiceTake(id: old.id), !takes.contains(where: { $0.file == old.file }) {
+                        try? await database.discardVoiceTakeAudio(old)
+                    }
+                }
+                for take in takes { try await database.saveVoiceTake(take) }
+                for take in takes { await VoiceTakeDrive.shared.enqueue(take, database: database) }
+                if owner == asked, shows(database) {
+                    self.takes = try await database.fetchVoiceTakes(projectID: asked.projectID, videoIDs: asked.videoIDs)
+                }
+                return nil
+            } catch {
+                return error.localizedDescription
+            }
+        }.value
     }
 
     /// Stops a recording without keeping it (the sheet closed mid-hold).
@@ -332,7 +392,9 @@ final class VoiceOverLibrary {
         if auditioning == take.id { stopAudition(); return }
         stopAudition()
         guard let player = try? AVAudioPlayer(contentsOf: database.voiceTakeURL(take)), player.play() else {
-            message = "The recording's audio file is missing."
+            message = take.driveFileID == nil
+                ? "The recording's audio file is missing."
+                : "This recording's audio is still coming from the team's Drive folder. Check that Google Drive is connected."
             return
         }
         audition = player

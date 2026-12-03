@@ -392,6 +392,9 @@ final class TeamSyncState {
                 store.people = people
             }
             if changed.contains("library_asset_metadata") { assetMetadataRevision += 1 }
+            // A teammate's drawings: lists and reel plans read them again.
+            if changed.contains("telestrations") { store.telestrationRevision += 1 }
+            if changed.contains("voice_takes") { await store.voiceOver.refreshAfterSync(database: db) }
             if changed.contains("voice_profiles") {
                 store.noteVoiceFingerprintsChanged()
                 await store.refreshVoiceFingerprints()

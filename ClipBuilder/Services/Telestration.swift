@@ -15,18 +15,29 @@ nonisolated struct Telestration: Codable, Equatable, Sendable {
     /// The picture's speed while the figures are drawn (0.25...1 of the
     /// clip's own speed). Nil: the picture is paused, as in older drawings.
     var motion: Double?
+    /// The text shown over the picture for the length of the pause. Nil in
+    /// drawings without one.
+    var caption: Caption?
+    /// The spoken sentence after the last figure, said while the finished
+    /// drawing stays. Part of the script in `TelestrationScript`.
+    var summary: String?
 
     static let motionRates: [Double] = [0.25, 0.5, 1]
     /// The slider's longest stay, and the longest a voice over may stretch it to.
     static let sliderStay = 10.0
     static let maximumStay = 120.0
 
-    var duration: Double { Double(figures.count) * drawSpeed + stay + fade }
+    /// Seconds the figures wait on their spoken sentences; 0 without a script.
+    var waits: Double { figures.reduce(0) { $0 + $1.waited } }
+    var duration: Double { waits + Double(figures.count) * drawSpeed + stay + fade }
     /// Source seconds the picture advances under the drawing; 0 when paused.
     var sourceSpan: Double { duration * (motion ?? 0) }
 
     init(time: Double = 0, figures: [Figure] = [], stay: Double = 2,
-         drawSpeed: Double = 0.5, fade: Double = 0.3, offset: Double? = nil, motion: Double? = nil) {
+         drawSpeed: Double = 0.5, fade: Double = 0.3, offset: Double? = nil, motion: Double? = nil,
+         caption: Caption? = nil, summary: String? = nil) {
+        self.caption = caption.flatMap { $0.isEmpty ? nil : $0 }
+        self.summary = Self.spoken(summary)
         self.offset = offset.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         self.motion = motion.flatMap { $0.isFinite && $0 > 0 ? min(1, max(0.25, $0)) : nil }
         self.time = time.isFinite ? max(0, time) : 0
@@ -36,7 +47,23 @@ nonisolated struct Telestration: Codable, Equatable, Sendable {
         self.fade = fade.isFinite ? max(0, fade) : 0.3
     }
 
-    private nonisolated enum CodingKeys: String, CodingKey { case time, figures, stay, drawSpeed, fade, offset, motion }
+    /// A script sentence as stored: trimmed, nil when empty.
+    static func spoken(_ text: String?) -> String? {
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// The overlay text of a pause: a short kicker over one line.
+    nonisolated struct Caption: Codable, Equatable, Sendable {
+        var kicker: String?
+        var line: String?
+
+        var isEmpty: Bool { Telestration.spoken(kicker) == nil && Telestration.spoken(line) == nil }
+    }
+
+    private nonisolated enum CodingKeys: String, CodingKey {
+        case time, figures, stay, drawSpeed, fade, offset, motion, caption, summary
+    }
 
     private nonisolated struct DecodedFigure: Decodable {
         let value: Figure?
@@ -51,7 +78,9 @@ nonisolated struct Telestration: Codable, Equatable, Sendable {
                   drawSpeed: try values.decodeIfPresent(Double.self, forKey: .drawSpeed) ?? 0.5,
                   fade: try values.decodeIfPresent(Double.self, forKey: .fade) ?? 0.3,
                   offset: try values.decodeIfPresent(Double.self, forKey: .offset),
-                  motion: try values.decodeIfPresent(Double.self, forKey: .motion))
+                  motion: try values.decodeIfPresent(Double.self, forKey: .motion),
+                  caption: try? values.decodeIfPresent(Caption.self, forKey: .caption),
+                  summary: try? values.decodeIfPresent(String.self, forKey: .summary))
     }
 
     nonisolated struct Figure: Codable, Equatable, Sendable {
@@ -102,6 +131,18 @@ nonisolated struct Telestration: Codable, Equatable, Sendable {
         /// A line or arrow curves through this point on its way from start to
         /// end; nil is straight, as in older drawings.
         var bend: CGPoint?
+        /// The spoken sentence that goes with this figure; nil without a script.
+        var say: String?
+        /// Seconds the drawing waits before this figure starts, so it begins
+        /// with its sentence. Nil: it follows the figure before it at once.
+        var wait: Double?
+
+        static let maximumWait = 20.0
+        /// `wait` as the clock uses it.
+        var waited: Double {
+            guard let wait, wait.isFinite else { return 0 }
+            return min(Self.maximumWait, max(0, wait))
+        }
 
         var isCurved: Bool { bend != nil }
         /// What the figure list and VoiceOver call it: "Arrow, curved".
@@ -109,7 +150,9 @@ nonisolated struct Telestration: Codable, Equatable, Sendable {
 
         init(kind: Kind = .arrow, points: [CGPoint] = [], color: Color = .yellow, width: CGFloat = 0.010,
              head: Bool? = nil, style: Style? = nil, symbol: String? = nil, linger: Double? = nil,
-             bend: CGPoint? = nil) {
+             bend: CGPoint? = nil, say: String? = nil, wait: Double? = nil) {
+            self.say = Telestration.spoken(say)
+            self.wait = wait.flatMap { $0.isFinite && $0 > 0 ? min(Self.maximumWait, $0) : nil }
             self.kind = kind
             let bounded = points.map(TelestrationRules.clamped)
             self.points = kind == .free ? TelestrationRules.simplify(bounded) : Array(bounded.prefix(2))
@@ -126,10 +169,12 @@ nonisolated struct Telestration: Codable, Equatable, Sendable {
 
         var normalized: Self {
             Self(kind: kind, points: points, color: color, width: width, head: head, style: style, symbol: symbol, linger: linger,
-                 bend: bend)
+                 bend: bend, say: say, wait: wait)
         }
 
-        private nonisolated enum CodingKeys: String, CodingKey { case kind, points, color, width, head, style, symbol, linger, bend }
+        private nonisolated enum CodingKeys: String, CodingKey {
+            case kind, points, color, width, head, style, symbol, linger, bend, say, wait
+        }
 
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -141,7 +186,9 @@ nonisolated struct Telestration: Codable, Equatable, Sendable {
                       style: (try values.decodeIfPresent(String.self, forKey: .style)).flatMap(Style.init(rawValue:)),
                       symbol: try values.decodeIfPresent(String.self, forKey: .symbol),
                       linger: try values.decodeIfPresent(Double.self, forKey: .linger),
-                      bend: try? values.decodeIfPresent(CGPoint.self, forKey: .bend))
+                      bend: try? values.decodeIfPresent(CGPoint.self, forKey: .bend),
+                      say: try? values.decodeIfPresent(String.self, forKey: .say),
+                      wait: try? values.decodeIfPresent(Double.self, forKey: .wait))
         }
     }
 }
@@ -167,16 +214,27 @@ nonisolated enum TelestrationRules {
         guard elapsed.isFinite, elapsed >= 0, elapsed < drawing.duration, !drawing.figures.isEmpty else {
             return State(figures: [], opacity: 0)
         }
-        let fadeStart = Double(drawing.figures.count) * drawing.drawSpeed + drawing.stay
+        let fadeStart = drawing.waits + Double(drawing.figures.count) * drawing.drawSpeed + drawing.stay
+        let starts = TelestrationRules.starts(of: drawing)
         let opacity = elapsed <= fadeStart ? 1 : max(0, 1 - (elapsed - fadeStart) / max(drawing.fade, .leastNonzeroMagnitude))
         let hasLinger = lingerDuration(of: drawing) > 0
         let figures = drawing.figures.enumerated().compactMap { index, figure -> FigureState? in
-            let linear = min(1, max(0, (elapsed - Double(index) * drawing.drawSpeed) / drawing.drawSpeed))
+            let linear = min(1, max(0, (elapsed - starts[index]) / drawing.drawSpeed))
             guard linear > 0 else { return nil }
             return FigureState(figure: figure, progress: 1 - pow(1 - linear, 3),
                                opacity: hasLinger && linger(of: figure) <= 0 ? opacity : 1)
         }
         return State(figures: figures, opacity: hasLinger ? 1 : opacity)
+    }
+
+    /// The second inside the pause at which each figure starts to draw: its
+    /// slot after the figures before it, plus every wait up to its own.
+    static func starts(of drawing: Telestration) -> [Double] {
+        var waited = 0.0
+        return drawing.figures.enumerated().map { index, figure in
+            waited += figure.waited
+            return Double(index) * drawing.drawSpeed + waited
+        }
     }
 
     static func lingerDuration(of drawing: Telestration) -> Double {

@@ -78,6 +78,27 @@ nonisolated enum TranscriptionLanguageRules {
         return !shouldRetryInOtherLanguages(coverage: coverage, duration: video.duration)
     }
 
+    /// Whether a pass that needs the transcript takes the saved one as it
+    /// is, and so never starts a recognizer. `requiredLanguage` is the
+    /// language the user chose for the video, empty when they chose none.
+    static func storedTranscriptStands(language: String?, spokenSeconds: Double, video: VideoRecord,
+                                       requiredLanguage: String) -> Bool {
+        guard transcriptUsable(language: language, spokenSeconds: spokenSeconds, video: video) else { return false }
+        if !requiredLanguage.isEmpty, let stored = language, !stored.isEmpty,
+           Locale(identifier: stored).language.languageCode != Locale(identifier: requiredLanguage).language.languageCode {
+            return false
+        }
+        return true
+    }
+
+    static func storedTranscriptStands(rows: [TranscriptRow], video: VideoRecord, requiredLanguage: String) -> Bool {
+        let originals = rows.filter { !$0.isTranslation }
+        guard !originals.isEmpty else { return false }
+        return storedTranscriptStands(language: originals.first?.language,
+                                      spokenSeconds: originals.reduce(0) { $0 + max(0, $1.endTime - $1.startTime) },
+                                      video: video, requiredLanguage: requiredLanguage)
+    }
+
     static func transcriptUsable(rows: [TranscriptRow], video: VideoRecord) -> Bool {
         let originals = rows.filter { !$0.isTranslation }
         guard !originals.isEmpty else { return false }

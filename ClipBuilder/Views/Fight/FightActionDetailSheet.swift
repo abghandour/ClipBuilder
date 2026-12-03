@@ -2,6 +2,8 @@ import SwiftUI
 
 struct FightActionDetailSheet: View {
     let video: VideoRecord
+    /// Shown as the Fight tab of File Details: no title or Done of its own.
+    var embedded = false
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var playback = FightActionPlayback()
@@ -107,9 +109,9 @@ struct FightActionDetailSheet: View {
                 }.padding(.horizontal, 4)
             }
         }
-        .padding(20)
-        .frame(minWidth: 1100, idealWidth: 1180, maxWidth: .infinity,
-               minHeight: 820, idealHeight: 900, maxHeight: .infinity)
+        .padding(embedded ? 0 : 20)
+        .frame(minWidth: embedded ? 1060 : 1100, idealWidth: 1180, maxWidth: .infinity,
+               minHeight: embedded ? 520 : 820, idealHeight: embedded ? 760 : 900, maxHeight: .infinity)
         .task { await playback.open(video: video) }
         .task(id: input) { await rebuild() }
         .task(id: store.strikeHighlightRevision) { await loadHighlights() }
@@ -120,18 +122,25 @@ struct FightActionDetailSheet: View {
 
     private var header: some View {
         HStack {
-            Text("Fight Action").font(.title2.bold())
+            if !embedded { Text("Fight Action").font(.title2.bold()) }
             Text(store.fightResearch[video.id]?.fightLabel ?? video.filename).foregroundStyle(.secondary)
             Text("\(video.duration.timecode) · scored v\(input.events.compactMap(\.scoringVersion).min() ?? 1)")
                 .font(.caption).foregroundStyle(.secondary)
             Spacer()
-            Text("\(corrections.count) corrections").font(.caption)
+            Text("\(corrections.count) correction\(corrections.count == 1 ? "" : "s")").font(.caption)
             Picker("Scope", selection: $round) {
                 Text("Whole fight").tag(Int?.none)
                 ForEach(Array(Set(rounds.map(\.round))).sorted(), id: \.self) { value in
                     Text("R\(value)").tag(Optional(value))
                 }
             }.frame(width: 170)
+            TechniqueAnalyzeButton(video: video, range: playback.selected?.loopRange)
+            if !input.events.isEmpty {
+                Button("Mark Strikes") { store.markStrikes(video: video) }
+                    .lineLimit(1).fixedSize()
+                    .disabled(store.fightScoringInFlight.contains(video.id))
+                    .help("Find the limb and impact of the scored strikes that have none saved yet, without scoring the fight again. Clips with Highlight strikes on draw these in the final video.")
+            }
             Button("Retry…") { showingRetry = true }
                 .lineLimit(1).fixedSize()
                 .disabled(store.fightScoringInFlight.contains(video.id))
@@ -152,7 +161,7 @@ struct FightActionDetailSheet: View {
                             .disabled(store.fightScoringInFlight.contains(video.id))
                     }.padding().frame(width: 380)
                 }
-            Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            if !embedded { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
         }.lineLimit(1).fixedSize(horizontal: false, vertical: true)
     }
 

@@ -340,6 +340,7 @@ nonisolated enum AICatalog {
         "story_card": "Fight story card",
         "distill": "Lesson distillation",
         "fight_lessons": "Fight scoring lessons",
+        "technique": "Technique analysis",
         "overlay": "Overlay extraction",
         "naming": "File naming",
         "curate": "AI favorites",
@@ -378,6 +379,7 @@ nonisolated enum AICatalog {
         "story_card": "claude",
         "distill": "claude",
         "fight_lessons": "claude",
+        "technique": "claude",
         "overlay": "claude",
         "naming": "claude",
         "curate": "claude",
@@ -459,6 +461,10 @@ nonisolated enum AICatalog {
         // Post-render critique: a multimodal judge that watches the rendered
         // frames. Deliberately leads with a DIFFERENT model than planning so
         // the planner isn't grading its own work.
+        "technique": [("claude", "claude-sonnet-5-5"),
+                      ("antigravity", "gemini-3.1-pro-high"),
+                      ("claude", "claude-fable-5-1"),
+                      ("gemini", "gemini-3.1-pro-preview")],
         "critique": [("claude", "claude-sonnet-5-5"),
                      ("antigravity", "gemini-3.1-pro-high"),
                      ("claude", "claude-fable-5-1"),
@@ -602,6 +608,18 @@ nonisolated enum AICatalog {
                     ("codex", "gpt-6-astra"),
                     ("gemini", "gemini-3.1-pro-preview")],
     ]
+
+    /// Tasks that take the catalog's model for their provider when the user
+    /// (or the team) has chosen none, instead of the provider's own default:
+    /// a small default model fails at these outright. A chosen model still wins.
+    static let recommendedWhenUnset: Set<String> = ["route", "technique"]
+
+    /// The model a task runs on with `provider` when none is chosen for the
+    /// task; nil means the provider's own model applies.
+    static func unsetModel(task: String, provider: String) -> String? {
+        guard recommendedWhenUnset.contains(task) else { return nil }
+        return recommendedChains[task]?.first(where: { $0.provider == provider })?.model
+    }
 
     /// The catalog's top pick, regardless of which providers are installed.
     static func topRecommended(task: String) -> (provider: String, model: String) {

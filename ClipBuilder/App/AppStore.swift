@@ -1275,6 +1275,9 @@ final class AppStore {
         SettingsStore.saveActiveProfileName(name)
         scriptPrerequisites?.cancelAll()
         profileGeneration &+= 1
+        // Person ids are per profile database.
+        personPortraitVersions = [:]
+        personPortraitSavedVersions = [:]
         wizardStrikeMarkingInFlight = []
         // The word timing model belongs to the Mac, not the profile, but its
         // download is a job and every job stops here: start it again.
@@ -1500,6 +1503,14 @@ final class AppStore {
     var previousPeopleMerge: PeopleMergeSnapshot?
     /// Person avatars keep their crops in view state; bump only affected identities.
     var personPortraitVersions: [Int64: Int] = [:]
+    /// The portrait version each person's saved avatar file was written at:
+    /// a merge forces one new crop, not one on every later load.
+    var personPortraitSavedVersions: [Int64: Int] = [:]
+
+    /// The person's faces changed (merge, reassign) and the saved avatar has not caught up.
+    func portraitChangedSinceSave(_ personID: Int64) -> Bool {
+        personPortraitVersions[personID, default: 0] != personPortraitSavedVersions[personID, default: 0]
+    }
 
     func invalidatePersonReferences(videoID: Int64) {
         transcriptEdited(videoID: videoID)

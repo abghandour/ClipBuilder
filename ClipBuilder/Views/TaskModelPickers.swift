@@ -45,7 +45,7 @@ struct TaskModelPickers: View {
             ?? AICatalog.taskDefaults[task] ?? "claude"
         let taskModel = config.taskModels[task].flatMap { $0.isEmpty ? nil : $0 }
         let providerModel = (config.providers[provider]?.model).flatMap { $0.isEmpty ? nil : $0 }
-        let model = taskModel ?? providerModel ?? AICatalog.provider(provider)?.defaultModel ?? "Automatic"
+        let model = taskModel ?? AICatalog.unsetModel(task: task, provider: provider) ?? providerModel ?? AICatalog.provider(provider)?.defaultModel ?? "Automatic"
         return "\(AICatalog.provider(provider)?.label ?? provider) · \(AICatalog.modelDisplayName(model))"
     }
 
@@ -63,6 +63,7 @@ struct TaskModelPickers: View {
                 let config = store.effectiveAIConfig
                 let provider = config.tasks[task] ?? AICatalog.taskDefaults[task] ?? "claude"
                 let model = config.taskModels[task]
+                    ?? AICatalog.unsetModel(task: task, provider: provider)
                     ?? config.providers[provider]?.model
                     ?? AICatalog.provider(provider)?.defaultModel ?? ""
                 return ModelPicker.tag(provider: provider, model: model)

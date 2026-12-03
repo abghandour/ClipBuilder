@@ -18,7 +18,8 @@ nonisolated struct AssetSyncRoots: Sendable {
             uniqueKeysWithValues: AssetSyncKind.allCases.map { kind in
                 let root =
                     kind.assetKind?.rootURL
-                    ?? (kind == .overlays ? OverlayTemplateStore.directory : ScreenCropStore.directory)
+                    ?? (kind == .overlays ? OverlayTemplateStore.directory
+                        : kind == .avatars ? PersonAvatarStore.directory : ScreenCropStore.directory)
                 return (kind, root)
             })
         usesSharedCatalog = true

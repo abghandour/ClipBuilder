@@ -8,7 +8,8 @@ nonisolated struct TelestrationRecord: Identifiable, Equatable, Sendable {
 }
 
 extension Database {
-    /// Local source annotations, independent of scoring and Team Sync.
+    /// Source annotations, independent of scoring. Shared with the team
+    /// since schema 55 (`SyncTable` "telestrations").
     nonisolated static let telestrationsSchema = """
     CREATE TABLE IF NOT EXISTS telestrations (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

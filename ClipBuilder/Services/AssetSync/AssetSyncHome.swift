@@ -55,7 +55,7 @@ final class AssetSyncHome {
 
     func refresh(
         client: GoogleDriveClient, database: Database, transfers: GoogleDriveTransfers,
-        profile: String, roots: AssetSyncRoots = AssetSyncRoots(),
+        profile: String, avatarFolder: String? = nil, roots: AssetSyncRoots = AssetSyncRoots(),
         learnedStep: ((AssetSyncExecutor) async throws -> Void)? = nil, log: @escaping (String) -> Void
     ) {
         guard canRefresh else { return }
@@ -76,9 +76,9 @@ final class AssetSyncHome {
                     return
                 }
                 let journal = try await AssetSyncJournal.load(database: database, homeID: selection.id)
-                let remote = try await AssetSyncInventory.remote(client: client, homeID: selection.id)
-                let prepared = try await Self.prepare(roots: roots, remote: remote.entries, journal: journal)
-                var plan = AssetSyncPlanner.plan(local: prepared.local, remote: remote.entries)
+                let remote = try await AssetSyncInventory.remote(client: client, homeID: selection.id, avatarFolder: avatarFolder)
+                let prepared = try await Self.prepare(roots: roots, remote: remote.entries, journal: journal, avatarFolder: avatarFolder)
+                var plan = AssetSyncPlanner.plan(local: prepared.local, remote: remote.entries, avatarFolder: avatarFolder)
                 plan.reports = remote.reports
                 let runner = AssetSyncExecutor(
                     roots: roots, client: client, transfers: transfers,
@@ -116,12 +116,12 @@ final class AssetSyncHome {
 
     @concurrent nonisolated private static func prepare(
         roots: AssetSyncRoots, remote: [String: AssetSyncEntry],
-        journal: AssetSyncJournal
+        journal: AssetSyncJournal, avatarFolder: String? = nil
     ) async throws
         -> (local: [String: AssetSyncEntry], journal: AssetSyncJournal)
     {
         var journal = journal
-        let local = try AssetSyncInventory.local(roots: roots)
+        let local = try AssetSyncInventory.local(roots: roots, avatarFolder: avatarFolder)
         let hashed = try AssetSyncInventory.hashingMatches(
             local: local, remote: remote, roots: roots, journal: &journal)
         return (hashed, journal)

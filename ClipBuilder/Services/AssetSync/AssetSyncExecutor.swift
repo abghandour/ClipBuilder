@@ -184,6 +184,7 @@ final class AssetSyncExecutor {
             if let assetKind = kind.assetKind { AssetStore.invalidateCatalog(assetKind) }
             if kind == .overlays { OverlayTemplateStore.invalidateCache() }
             if kind == .screenCrops { ScreenCropStore.invalidateListing() }
+            if kind == .avatars { NotificationCenter.default.post(name: PersonAvatarStore.arrived, object: nil) }
         }
     }
 

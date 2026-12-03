@@ -41,6 +41,8 @@ struct AppJobReviewSheet: View {
                 FightStoryReviewSheet(jobID: job.id, review: review)
             case .roughCut(let review):
                 RoughCutReviewSheet(jobID: job.id, review: review)
+            case .techniqueAnalysis(let review):
+                TechniqueReviewSheet(jobID: job.id, generation: job.profileGeneration, review: review)
             default:
                 simple
             }

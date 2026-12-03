@@ -9,6 +9,14 @@ struct FightResearchSheet: View {
 
     let video: VideoRecord
     var reviewJobID: UUID? = nil
+    /// Inside File Details: no title row, no window chrome, and nothing
+    /// closes the host. The host asks before unsaved edits are left.
+    var embedded = false
+    /// Embedded: tells the host the story has unsaved edits.
+    var unsaved: Binding<Bool> = .constant(false)
+    /// Embedded: the host bumps this to have the edits saved, then hears `onSaved`.
+    var saveRequest = 0
+    var onSaved: () -> Void = {}
 
     // Identity (user-confirmable before crawling).
     @State private var fighters = ""
@@ -26,7 +34,18 @@ struct FightResearchSheet: View {
     @State private var researchedAt: Date?
     @State private var provenance: AIProvenance?
 
-    private var running: Bool { store.jobs.running.contains { $0.kind == .fightResearch && $0.subjectID == String(video.id) } }
+    private var running: Bool {
+        store.fightResearchInFlight.contains(video.id)
+            || store.jobs.running.contains { $0.kind == .fightResearch && $0.subjectID == String(video.id) }
+    }
+    /// Why the last run stopped, when it failed.
+    private var failure: String? {
+        guard !running, let job = store.jobs.latest(.fightResearch, subjectID: String(video.id)),
+              case .failed(let message) = job.status else { return nil }
+        return message
+    }
+    /// Embedded: research landed while the story had unsaved edits.
+    @State private var newerAvailable = false
     private var progress: [String] {
         guard let job = store.jobs.latest(.fightResearch, subjectID: String(video.id)), job.status == .running,
               !job.statusLine.isEmpty else { return [] }
@@ -36,6 +55,8 @@ struct FightResearchSheet: View {
     @State private var loadedRecord = false
     @State private var didLoadInitialValues = false
     @State private var savedFingerprint = ""
+    /// A save is being written; a second one waits for it.
+    @State private var saving = false
     @State private var confirmDiscard = false
 
     private var hasResearch: Bool { loadedRecord }
@@ -52,16 +73,18 @@ struct FightResearchSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Label("Fight Research", systemImage: "text.magnifyingglass")
-                    .font(.headline)
-                Spacer()
-                Text(video.filename)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            if !embedded {
+                HStack {
+                    Label("Fight Research", systemImage: "text.magnifyingglass")
+                        .font(.headline)
+                    Spacer()
+                    Text(video.filename)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .padding(16)
+                Divider()
             }
-            .padding(16)
-            Divider()
 
             Form {
                 Section("Fight") {
@@ -101,10 +124,22 @@ struct FightResearchSheet: View {
                             }
                         }
                     }
-                    if let errorMessage {
-                        Label(errorMessage, systemImage: "xmark.octagon")
+                    if let message = errorMessage ?? failure {
+                        Label(message, systemImage: "xmark.octagon")
                             .foregroundStyle(.red)
                             .textSelection(.enabled)
+                    }
+                    if newerAvailable {
+                        HStack {
+                            Label("New research has landed. Your edits are still here, unsaved.", systemImage: "arrow.down.circle")
+                                .font(.caption)
+                            Spacer(minLength: 0)
+                            Button("Load New Research") {
+                                if let record = store.fightResearch[video.id] { apply(record) }
+                            }
+                            .lineLimit(1).fixedSize()
+                            .help("Replaces your unsaved edits with the new research")
+                        }
                     }
                 }
 
@@ -140,22 +175,65 @@ struct FightResearchSheet: View {
             }
             .formStyle(.grouped)
 
-            Divider()
-            HStack {
-                Spacer()
-                Button("Cancel") { requestDismissal() }
+            if embedded {
                 if hasResearch {
-                    Button("Save Changes", action: saveEdits)
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(running)
+                    HStack(spacing: Theme.spaceS) {
+                        Text(hasUnsavedChanges ? "Edited, not saved yet." : "The wizards use this story as written.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Button("Revert") {
+                            if let record = store.fightResearch[video.id] { apply(record) }
+                        }
+                        .lineLimit(1).fixedSize()
+                        .disabled(!hasUnsavedChanges)
+                        .help("Put back the saved story")
+                        Button("Save Changes") { saveEdits() }
+                            .lineLimit(1).fixedSize()
+                            .buttonStyle(.borderedProminent)
+                            .keyboardShortcut("s", modifiers: .command)
+                            .disabled(running || !hasUnsavedChanges)
+                            .help(running ? "Research is running; save when it finishes" : "Save the edited story (Command-S)")
+                    }
+                    .padding(.top, Theme.spaceS)
+                }
+            } else {
+                Divider()
+                HStack {
+                    Spacer()
+                    Button("Cancel") { requestDismissal() }
+                    if hasResearch {
+                        Button("Save Changes") { saveEdits() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(running)
+                    }
+                }
+                .padding(16)
+            }
+        }
+        .frame(width: embedded ? nil : 640, height: embedded ? nil : 640)
+        .frame(maxWidth: embedded ? 760 : nil, maxHeight: embedded ? .infinity : nil)
+        .modifier(WindowChrome(active: !embedded, close: requestDismissal))
+        // Embedded, the view outlives a run: load again when new research lands.
+        .task(id: embedded ? store.fightResearch[video.id]?.researchedAt : nil) {
+            if embedded, didLoadInitialValues {
+                if hasUnsavedChanges {
+                    newerAvailable = true
+                    return
                 }
             }
-            .padding(16)
+            await load()
         }
-        .frame(width: 640, height: 640)
-        .modalCloseButton { requestDismissal() }
-        .task { await load() }
+        .onChange(of: hasUnsavedChanges, initial: true) { _, changed in unsaved.wrappedValue = changed }
+        // Embedded, the result is on screen here: no second review sheet for it.
+        .onChange(of: store.jobs.latest(.fightResearch, subjectID: String(video.id))?.status, initial: true) { _, status in
+            if embedded, status == .done, let job = store.jobs.latest(.fightResearch, subjectID: String(video.id)) {
+                store.jobs.markReviewed(job.id)
+            }
+        }
+        .onChange(of: saveRequest) { saveEdits(then: onSaved) }
+        .onDisappear { unsaved.wrappedValue = false }
         .appJobSetupPresentation()
         .confirmationDialog("Discard unsaved fight research edits?", isPresented: $confirmDiscard) {
             Button("Discard", role: .destructive) { dismiss() }
@@ -171,9 +249,11 @@ struct FightResearchSheet: View {
             Text(title)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            TextEditor(text: text)
-                .font(.body)
-                .frame(height: height)
+            // Grows with its text: a fixed-height editor cut lines in half
+            // and scrolled inside the scrolling form.
+            TextField(title, text: text, axis: .vertical)
+                .labelsHidden()
+                .lineLimit(max(2, Int(height / 20))...12)
         }
     }
 
@@ -192,6 +272,7 @@ struct FightResearchSheet: View {
 
     private func apply(_ record: FightResearchRecord) {
         loadedRecord = true
+        newerAvailable = false
         fighters = record.fightLabel
         event = record.event
         fightDate = record.fightDate
@@ -225,15 +306,25 @@ struct FightResearchSheet: View {
         }
     }
 
-    private func saveEdits() {
-        store.saveFightResearchEdits(videoID: video.id,
-                                     fightLabel: fighters,
-                                     event: event,
-                                     fightDate: fightDate,
-                                     summaryJSON: rebuiltSummaryJSON())
-        savedFingerprint = draftFingerprint
-        if let reviewJobID { store.jobs.markReviewed(reviewJobID) }
-        dismiss()
+    /// Saves, and only once the write has landed counts the draft as saved,
+    /// tells the host and closes: a failed write leaves the edits on screen.
+    private func saveEdits(then done: @escaping () -> Void = {}) {
+        guard !saving else { return }
+        saving = true
+        let fingerprint = draftFingerprint
+        let (label, event, date, summary) = (fighters, event, fightDate, rebuiltSummaryJSON())
+        Task {
+            let saved = await store.saveFightResearchEdits(videoID: video.id, fightLabel: label, event: event,
+                                                           fightDate: date, summaryJSON: summary)
+            saving = false
+            guard saved else { return }
+            savedFingerprint = fingerprint
+            // Saved over newer research on purpose: the notice has been answered.
+            newerAvailable = false
+            if let reviewJobID { store.jobs.markReviewed(reviewJobID) }
+            done()
+            if !embedded { dismiss() }
+        }
     }
 
     /// The edited fields back into the summary JSON shape the wizards read.
@@ -277,6 +368,20 @@ struct FightResearchSheet: View {
             _ = try await store.runFightResearch(video: video, identity: identity, log: log)
             return .fightResearch(video: video)
         }
-        dismiss()
+        if !embedded { dismiss() }
+    }
+}
+
+/// The sheet's close button, absent when the view sits inside another window.
+private struct WindowChrome: ViewModifier {
+    let active: Bool
+    let close: () -> Void
+
+    func body(content: Content) -> some View {
+        if active {
+            content.modalCloseButton(action: close)
+        } else {
+            content
+        }
     }
 }

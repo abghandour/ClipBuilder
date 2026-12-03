@@ -11,6 +11,7 @@ struct TelestratorInspector: View {
                 TelestratorCard { TelestratorFigureList(editor: editor) }
                 TelestratorCard { TelestratorFigureControls(editor: editor) }
                 TelestratorCard { TelestratorTimingControls(editor: editor) }
+                TelestratorCard { TelestratorCommentaryControls(editor: editor) }
             }
         }
         .scrollBounceBehavior(.basedOnSize)

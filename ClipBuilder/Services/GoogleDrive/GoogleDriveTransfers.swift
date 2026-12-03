@@ -89,6 +89,8 @@ final class GoogleDriveTransfers {
                 teamFolderID: profile.teamDriveFolder?.id, transfers: self)
             await LipSyncTakeDrive.shared.register(database: database, client: context.client,
                 teamFolderID: profile.teamDriveFolder?.id, transfers: self)
+            await VoiceTakeDrive.shared.register(database: database, client: context.client,
+                teamFolderID: profile.teamDriveFolder?.id, transfers: self)
             return
         }
         let client = suppliedClient ?? GoogleDriveClient(auth: auth, profile: name)
@@ -97,6 +99,8 @@ final class GoogleDriveTransfers {
         await DubTakeDrive.shared.register(database: database, client: client,
             teamFolderID: profile.teamDriveFolder?.id, transfers: self)
         await LipSyncTakeDrive.shared.register(database: database, client: client,
+            teamFolderID: profile.teamDriveFolder?.id, transfers: self)
+        await VoiceTakeDrive.shared.register(database: database, client: client,
             teamFolderID: profile.teamDriveFolder?.id, transfers: self)
         await DriveMediaResolver.shared.register(database: database, profile: name)
         await refreshState(profile: name)
@@ -569,7 +573,11 @@ final class GoogleDriveTransfers {
         guard let context = contexts[profile], let home = assetHomes[profile],
             !assetHomes.values.contains(where: { $0.isRefreshing })
         else { return }
+        // The attached profile stands in when its file cannot be read: a team
+        // profile must never fall back to a local folder name.
+        let brand = ProfileStore.load(name: profile) ?? context.profile
         home.refresh(client: context.client, database: context.database, transfers: self, profile: profile,
+            avatarFolder: PersonAvatarStore.folder(profileID: brand.profileID, name: profile),
             learnedStep: { runner in
                 let current = ProfileStore.load(name: profile) ?? context.profile
                 // No nickname yet: others' lessons still come down; publishing needs the user-entered identity.

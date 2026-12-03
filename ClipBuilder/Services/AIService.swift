@@ -250,8 +250,8 @@ actor AIService {
            let taskModel = config.taskModels[task], !taskModel.isEmpty {
             return (key, taskModel)
         }
-        if task == "route", let recommended = AICatalog.recommendedChains[task]?.first(where: { $0.provider == key }) {
-            return (key, recommended.model)
+        if let recommended = AICatalog.unsetModel(task: task, provider: key) {
+            return (key, recommended)
         }
         let configured = config.providers[key]?.model
         let fallback = AICatalog.provider(key)?.defaultModel

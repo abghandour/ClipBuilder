@@ -35,6 +35,8 @@ nonisolated struct VoiceTake: Identifiable, Sendable, Equatable {
     var translations: [String: VoiceTakeTranslation] = [:]
     var state = TranscriptState.pending
     var createdAt = ""
+    /// The audio's file in the team's Drive folder, once it has been shared.
+    var driveFileID: String? = nil
 
     var end: Double { reelTime + duration }
 }
@@ -46,7 +48,8 @@ nonisolated struct VoiceTakeTranslation: Codable, Sendable, Hashable {
 }
 
 extension Database {
-    /// Local only: not in any `SyncTable` list.
+    /// Shared with the team since schema 56 (`SyncTable` "voice_takes"); the
+    /// audio travels through the team's Drive folder (`VoiceTakeDrive`).
     nonisolated static let voiceTakesSchema = """
     CREATE TABLE IF NOT EXISTS voice_takes (
         id TEXT PRIMARY KEY NOT NULL,
@@ -57,7 +60,8 @@ extension Database {
         words TEXT, translations TEXT, state TEXT NOT NULL DEFAULT 'pending',
         created_at TEXT NOT NULL,
         hold_offset REAL,
-        occurrence INTEGER
+        occurrence INTEGER,
+        drive_file_id TEXT
     );
     CREATE INDEX IF NOT EXISTS voice_takes_owner ON voice_takes(project_id, video_id);
     """
@@ -83,7 +87,7 @@ extension Database {
             translations: row["translations"]?.stringValue
                 .flatMap { try? JSONDecoder().decode([String: VoiceTakeTranslation].self, from: Data($0.utf8)) } ?? [:],
             state: VoiceTake.TranscriptState(rawValue: row["state"]?.stringValue ?? "") ?? .pending,
-            createdAt: row["created_at"]?.stringValue ?? "")
+            createdAt: row["created_at"]?.stringValue ?? "", driveFileID: row["drive_file_id"]?.stringValue)
     }
 
     /// The recordings of one Express reel, in reel order.
@@ -114,17 +118,29 @@ extension Database {
             ? Date().ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true)) : take.createdAt
         try connection.execute("""
             INSERT INTO voice_takes (id, project_id, video_id, source_time, reel_time, duration, audio_file,
-                language, text, words, translations, state, created_at, hold_offset, occurrence)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                language, text, words, translations, state, created_at, hold_offset, occurrence, drive_file_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET source_time=excluded.source_time, reel_time=excluded.reel_time,
                 hold_offset=excluded.hold_offset, occurrence=excluded.occurrence,
                 duration=excluded.duration, audio_file=excluded.audio_file, language=excluded.language,
-                text=excluded.text, words=excluded.words, translations=excluded.translations, state=excluded.state
+                text=excluded.text, words=excluded.words, translations=excluded.translations, state=excluded.state,
+                -- The stored Drive file stays with its audio: a copy of the row read before
+                -- the upload finished must not clear it.
+                drive_file_id=CASE WHEN excluded.audio_file = voice_takes.audio_file
+                    THEN voice_takes.drive_file_id ELSE excluded.drive_file_id END
             """, [.text(take.id), .integer(take.projectID), .integer(take.videoID), .real(take.sourceTime),
                   .real(take.reelTime), .real(take.duration), .text(take.file), .text(take.language),
                   .text(take.text), words.map(SQLValue.text) ?? .null, translations.map(SQLValue.text) ?? .null,
                   .text(take.state.rawValue), .text(created), take.holdOffset.map(SQLValue.real) ?? .null,
-                  take.occurrence.map { SQLValue.integer(Int64($0)) } ?? .null])
+                  take.occurrence.map { SQLValue.integer(Int64($0)) } ?? .null,
+                  take.driveFileID.map(SQLValue.text) ?? .null])
+    }
+
+    /// Records where the audio was shared, only while the row still has
+    /// that audio and no file yet.
+    func setVoiceTakeDriveFile(_ fileID: String, id: String, audioFile: String) throws {
+        try connection.execute("UPDATE voice_takes SET drive_file_id = ? WHERE id = ? AND audio_file = ? AND drive_file_id IS NULL",
+                               [.text(fileID), .text(id), .text(audioFile)])
     }
 
     // Each conditional write below reads the row and writes it inside one

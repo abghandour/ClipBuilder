@@ -19,6 +19,7 @@ extension AppStore {
     /// Run (or re-run) the crawl + summarize for one video, then refresh the
     /// cached dictionary. Throws with actionable messages.
     func runFightResearch(video: VideoRecord, identity: FightResearchService.Identity,
+                          provider: String? = nil, model: String? = nil,
                           log: @escaping @Sendable (String) -> Void) async throws -> FightResearchRecord {
         guard let database else {
             throw AIError.notConfigured("No profile database is open")
@@ -32,7 +33,8 @@ extension AppStore {
         defer { fightResearchInFlight.remove(video.id) }
         let record = try await fightResearchService.run(video: video, identity: identity,
                                                         profile: activeProfile,
-                                                        database: database, emit: log,
+                                                        database: database, providerOverride: provider,
+                                                        modelOverride: model, emit: log,
                                                         useLocal: OnDevicePolicy.isEnabled(item: "fight-queries", config: settings.ai))
         try Task.checkCancellation()
         guard generation == profileGeneration else { throw CancellationError() }
@@ -40,46 +42,44 @@ extension AppStore {
         return record
     }
 
-    /// Column-level refresh: re-crawl with the saved identity, logging into
-    /// the analysis log panel.
-    func refreshFightResearch(video: VideoRecord) {
+    /// Refresh: crawl again with the saved identity, as a job with a
+    /// status-bar row and Stop, like a run from the research form.
+    func refreshFightResearch(video: VideoRecord, provider: String? = nil, model: String? = nil) {
         guard let existing = fightResearch[video.id],
               !fightResearchInFlight.contains(video.id) else { return }
         let identity = FightResearchService.Identity(fighters: existing.fightLabel,
                                                      event: existing.event,
                                                      date: existing.fightDate)
-        Task {
-            do {
-                let sink = logSink(\.analysisLog)
-                _ = try await runFightResearch(video: video, identity: identity) { message in
-                    sink("Fight research: \(message)")
-                }
-            } catch {
-                presentError("Fight research failed for \(video.filename)", error)
-            }
+        jobs.start(.fightResearch, title: "Fight Research — \(video.filename)",
+                   project: activeProject, profileGeneration: profileGeneration,
+                   subjectID: String(video.id)) { [self] log in
+            _ = try await runFightResearch(video: video, identity: identity, provider: provider, model: model, log: log)
+            return .fightResearch(video: video)
         }
     }
 
     /// User edits from the research sheet — identity + story only; the
     /// crawled sources and timestamp stay.
+    /// True once the edits are in the database; the caller keeps its draft until then.
     func saveFightResearchEdits(videoID: Int64, fightLabel: String, event: String,
-                                fightDate: String, summaryJSON: String) {
-        guard let database else { return }
-        Task {
-            do {
-                try await database.updateFightResearch(videoID: videoID, fightLabel: fightLabel,
-                                                       event: event, fightDate: fightDate,
-                                                       summaryJSON: summaryJSON)
-                if var record = fightResearch[videoID] {
-                    record.fightLabel = fightLabel
-                    record.event = event
-                    record.fightDate = fightDate
-                    record.summaryJSON = summaryJSON
-                    fightResearch[videoID] = record
-                }
-            } catch {
-                presentError("Could not save the fight research edits", error)
+                                fightDate: String, summaryJSON: String) async -> Bool {
+        guard let database else { return false }
+        let generation = profileGeneration
+        do {
+            try await database.updateFightResearch(videoID: videoID, fightLabel: fightLabel,
+                                                   event: event, fightDate: fightDate,
+                                                   summaryJSON: summaryJSON)
+            if generation == profileGeneration, var record = fightResearch[videoID] {
+                record.fightLabel = fightLabel
+                record.event = event
+                record.fightDate = fightDate
+                record.summaryJSON = summaryJSON
+                fightResearch[videoID] = record
             }
+            return true
+        } catch {
+            presentError("Could not save the fight research edits", error)
+            return false
         }
     }
 
@@ -171,7 +171,7 @@ extension AppStore {
         }
     }
 
-    func scoreFightAction(video: VideoRecord) {
+    func scoreFightAction(video: VideoRecord, provider: String? = nil, model: String? = nil) {
         guard let database, !fightScoringInFlight.contains(video.id) else { return }
         fightScoringJobsInFlight.insert(video.id)
         let profile = activeProfile
@@ -187,7 +187,7 @@ extension AppStore {
             let log: @Sendable (String) -> Void = { line in jobLog(line); fileLog(line) }
             do {
                 _ = try await analyzer.scoreFightAction(video: video, profile: profile,
-                                                        database: database, log: log)
+                                                        database: database, provider: provider, model: model, log: log)
             } catch {
                 if generation == profileGeneration {
                     analysisPasses = (try? await database.fetchAnalysisPasses()) ?? []

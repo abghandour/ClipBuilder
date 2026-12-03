@@ -148,6 +148,19 @@ nonisolated struct SyncTable: Sendable, Equatable {
             columns: ["video_id", "tile", "person_key", "start_time", "end_time", "kind", "meter_version"],
             integers: ["video_id", "tile", "meter_version"], reals: ["start_time", "end_time"],
             naturalKey: ["video_id", "tile", "start_time", "kind"], references: ["video_id": "videos"]),
+        // A saved technique analysis: one row per run, its moments and
+        // drawings as JSON. focus_key is the portable people.key.
+        SyncTable(name: "technique_analyses",
+            columns: ["video_id", "analysis_key", "range_start", "range_end", "depth", "focus_key", "review_json",
+                      "provider", "model", "created_at", "updated_at"],
+            integers: ["video_id"], reals: ["range_start", "range_end", "created_at", "updated_at"],
+            naturalKey: ["video_id", "analysis_key"], references: ["video_id": "videos"]),
+        // Drawings on the source (the telestrator). No natural key: each
+        // keeps its random identity, like video_notes.
+        SyncTable(name: "telestrations",
+            columns: ["video_id", "at_time", "drawing_json", "updated_at"],
+            integers: ["video_id"], reals: ["at_time", "updated_at"],
+            naturalKey: [], references: ["video_id": "videos"]),
         SyncTable(name: "transcript_features",
             columns: ["video_id", "start_time", "end_time", "text", "speaker_key", "energy", "kind", "transcription_key"],
             integers: ["video_id"], reals: ["start_time", "end_time", "energy"],
@@ -230,6 +243,14 @@ nonisolated struct SyncTable: Sendable, Equatable {
             columns: ["video_id", "project_id", "position", "start_time", "end_time", "original_start", "original_end", "scene_id", "event_ids"],
             integers: ["video_id", "project_id", "position", "scene_id"], reals: ["start_time", "end_time", "original_start", "original_end"],
             naturalKey: [], references: ["video_id": "videos", "project_id": "projects", "scene_id": "scenes"]),
+        // Voice over recordings and generated commentary of a project's reels.
+        // The audio is not on the wire: drive_file_id names it in the team's
+        // Drive folder. `id` is the take's own portable id.
+        SyncTable(name: "voice_takes",
+            columns: ["id", "project_id", "video_id", "source_time", "reel_time", "duration", "audio_file", "language",
+                      "text", "words", "translations", "state", "created_at", "hold_offset", "occurrence", "drive_file_id"],
+            integers: ["project_id", "video_id", "occurrence"], reals: ["source_time", "reel_time", "duration", "hold_offset"],
+            naturalKey: ["id"], references: ["project_id": "projects", "video_id": "videos"]),
         SyncTable(name: "qa_picks",
             columns: ["project_id", "video_id", "scene_id", "position"],
             integers: ["project_id", "video_id", "scene_id", "position"], reals: [],

@@ -122,10 +122,8 @@ actor TranscriptionService {
             log("Stored transcript for \(video.filename) is in another language or too thin; transcribing again")
             return nil
         }
-        if !languageCode.isEmpty, let stored = rows.first?.language, !stored.isEmpty,
-           Locale(identifier: stored).language.languageCode != Locale(identifier: languageCode).language.languageCode {
-            return nil
-        }
+        // The same rule the callers use to decide whether a recognizer is needed at all.
+        guard TranscriptionLanguageRules.storedTranscriptStands(rows: rows, video: video, requiredLanguage: languageCode) else { return nil }
         log("Using stored transcript for \(video.filename)")
         let segments = rows.map { TranscriptSegment(start: $0.startTime, end: $0.endTime, text: $0.text, words: $0.words) }
         do { try await enrich(segments, transcriptionKey: key, video: video, database: database) }

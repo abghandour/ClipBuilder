@@ -1603,13 +1603,13 @@ struct VideoPersonAvatar: View {
         }
         .overlay(alignment: .topTrailing) {
             if record.isVIP {
-                // Hangs partly outside the circle, like a badge.
+                // A small badge mostly outside the circle, so the face stays clear.
                 Image(systemName: "star.fill")
-                    .font(.system(size: max(9, size * 0.24)))
+                    .font(.system(size: max(7, size * 0.18)))
                     .foregroundStyle(.yellow)
-                    .padding(2)
+                    .padding(1)
                     .background(.background, in: Circle())
-                    .offset(x: size * 0.1, y: -size * 0.1)
+                    .offset(x: size * 0.3, y: -size * 0.08)
                     .accessibilityLabel("VIP")
             }
         }

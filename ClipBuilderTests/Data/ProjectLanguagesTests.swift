@@ -3,6 +3,23 @@ import Testing
 @testable import Clip_Builder
 
 struct ProjectLanguagesTests {
+    @Test func recognizersNeededForAVideo() {
+        let project = ProjectLanguages(spoken: ["en_US", "pt_BR"])
+        var video = Fixtures.video()
+        // Language left to the app: the file is sampled in each project language.
+        video.language = "en"
+        video.languageSource = "transcript"
+        #expect(ProjectLanguageResolver.recognizerLanguages(for: video, languages: project) == ["en-US", "pt-BR"])
+        #expect(ProjectLanguageResolver.recognizerLanguages(for: nil, languages: project) == ["en-US", "pt-BR"])
+        // Chosen by the user: only that recognizer is ever started.
+        video.language = "en_US"
+        video.languageSource = VideoLanguage.Source.user.rawValue
+        #expect(ProjectLanguageResolver.recognizerLanguages(for: video, languages: project) == ["en-US"])
+        // Chosen, and not one of the project's: still just the chosen one.
+        video.language = "ja_JP"
+        #expect(ProjectLanguageResolver.recognizerLanguages(for: video, languages: project) == ["ja-JP"])
+    }
+
     @Test func inheritsEachEmptyListAndDeduplicates() {
         var profile = Fixtures.brand()
         profile.editing = ProfileEditingDefaults()

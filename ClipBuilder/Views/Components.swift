@@ -202,6 +202,8 @@ struct PersonFaceAvatar: View {
     /// different person (e.g. the People detail header on selection change),
     /// and the same person can get a new hand-picked avatar.
     @State private var loadedKey: String?
+    /// Bumped when a Refresh brings avatars down, so the saved file is read again.
+    @State private var arrivals = 0
 
     /// Finished avatars shared by every instance, so the same person in the
     /// roster, a picker and the detail header is found once, not per view.
@@ -219,7 +221,8 @@ struct PersonFaceAvatar: View {
     /// Reload key: person plus their avatar override, so a fresh pick
     /// re-renders in place.
     private var avatarKey: String {
-        "\(person.id)|\(person.avatarVideoID ?? -1)|\(person.avatarTime ?? -1)|\(person.avatarBoxJSON ?? "")|\(store.personPortraitVersions[person.id, default: 0])"
+        // The profile comes first: person ids repeat across profile databases.
+        "\(store.profileGeneration)|\(person.id)|\(person.avatarVideoID ?? -1)|\(person.avatarTime ?? -1)|\(person.avatarBoxJSON ?? "")|\(store.personPortraitVersions[person.id, default: 0])"
     }
 
     var body: some View {
@@ -247,59 +250,131 @@ struct PersonFaceAvatar: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
-        .task(id: avatarKey) {
-            guard loadedKey != avatarKey else { return }
-            loadedKey = avatarKey
+        .onReceive(NotificationCenter.default.publisher(for: PersonAvatarStore.arrived)) { _ in
+            Self.sharedImages.removeAllObjects()
+            arrivals += 1
+        }
+        .task(id: "\(avatarKey)|\(arrivals)") {
+            let loadKey = "\(avatarKey)|\(arrivals)"
+            guard loadedKey != loadKey else { return }
+            let generation = store.profileGeneration
+            // Another person's face never stands in while this one loads.
+            if loadedKey?.hasPrefix("\(generation)|\(person.id)|") != true { image = nil }
             // Person ids are per profile database.
             let cacheKey = "\(store.activeProfile.profileName)|\(avatarKey)" as NSString
             if let cached = Self.sharedImages.object(forKey: cacheKey) {
                 image = cached
+                loadedKey = loadKey
                 return
             }
-            image = nil
-            defer {
-                if let image, !Task.isCancelled { Self.sharedImages.setObject(image, forKey: cacheKey) }
+            // The picture saved on disk: it shows a face for a file that is
+            // not on this Mac, and it is what Asset Sync carries to teammates.
+            let profile = store.activeProfile
+            let fileURL = PersonAvatarStore.url(folder: PersonAvatarStore.folder(profileID: profile.profileID, name: profile.profileName),
+                                                key: person.key)
+            let signature = PersonAvatarStore.signature(avatarVideoID: person.avatarVideoID, avatarTime: person.avatarTime,
+                                                        avatarBoxJSON: person.avatarBoxJSON)
+            var saved: PersonAvatarStore.Saved?
+            if let fileURL { saved = await PersonAvatarStore.read(fileURL) }
+            // A cancelled load, or one that outlived a profile switch, belongs to someone else.
+            guard !Task.isCancelled, generation == store.profileGeneration else { return }
+            let version = store.personPortraitVersions[person.id, default: 0]
+            let keep = PersonAvatarStore.choice(onDisk: saved != nil, stored: saved?.signature, signature: signature,
+                                                changedThisSession: store.portraitChangedSinceSave(person.id))
+            let onDisk = saved.flatMap { NSImage(data: $0.data) }
+            if keep == .disk, let onDisk {
+                image = onDisk
+                Self.sharedImages.setObject(onDisk, forKey: cacheKey)
+                loadedKey = loadKey
+                return
             }
-            // The user's hand-picked avatar frame wins over everything.
-            if let videoID = person.avatarVideoID, let time = person.avatarTime,
-               let video = store.videos.first(where: { $0.id == videoID }),
-               let frame = await ThumbnailService.jpegFrame(url: video.url, at: time,
-                                                            maxDimension: 720) {
-                // Stored top-left normalized box → Vision's bottom-left.
-                var faceBox = person.avatarBox.map { box in
-                    CGRect(x: box.x, y: 1 - box.y - box.h, width: box.w, height: box.h)
+            let cropped = await Self.crop(person: person, store: store)
+            guard !Task.isCancelled, generation == store.profileGeneration else { return }
+            loadedKey = loadKey
+            guard let cropped, cropped.exact || onDisk == nil else {
+                // No video to crop from here, or only a stand-in for the frame
+                // a teammate picked: the saved picture beats both, and stays as it is.
+                image = onDisk ?? cropped?.image
+                return
+            }
+            image = cropped.image
+            Self.sharedImages.setObject(cropped.image, forKey: cacheKey)
+            // Cropped just now from the right video: keep it. Encoding and the write are off the main actor.
+            if cropped.exact, let fileURL, let cg = cropped.image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                store.personPortraitSavedVersions[person.id] = version
+                Task.detached(priority: .utility) {
+                    do { _ = try await PersonAvatarStore.save(cg, to: fileURL, signature: signature) }
+                    catch { ErrorLog.record("Person avatar", error.localizedDescription) }
                 }
-                if faceBox == nil { faceBox = await Self.detectFace(in: frame) }
-                guard !Task.isCancelled else { return }
-                image = Self.avatarImage(from: frame, faceBox: faceBox)
-                if image != nil { return }
             }
-            // A user-drawn marker is ground truth for who's in the box —
-            // find the face INSIDE it. Without this, two people sharing a
-            // scene both get the frame's largest face.
-            if let reference = await store.personMarkerReference(for: person.id) {
-                image = await Self.markedAvatar(url: reference.url, marker: reference.marker)
-                guard !Task.isCancelled else { return }
-                return
-            }
-            // The people pass already cropped this person out of a frame:
-            // that box is the right face even when a scene shows several
-            // people (a podcast grid), where the largest face is anyone's.
-            if let portrait = await store.personRosterPortrait(for: person.id) {
-                image = await Self.markedAvatar(url: portrait.url, marker: portrait.marker)
-                guard !Task.isCancelled else { return }
-                if image != nil { return }
-            }
-            guard let scene = store.scenes.first(where: { $0.tags.contains(person.tag) })
-            else { return }
-            let time = (scene.startTime + scene.endTime) / 2
-            guard let data = await store.thumbnails.thumbnail(for: scene.videoURL, at: time)
-            else { return }
-            // Detection runs off the main actor; the cheap crop stays here.
-            let faceBox = await Self.detectFace(in: data)
-            guard !Task.isCancelled else { return }
-            image = Self.avatarImage(from: data, faceBox: faceBox)
         }
+    }
+
+    /// A cropped face and whether it is the one the person's record asks for.
+    struct Cropped {
+        var image: NSImage
+        /// False when a frame was hand-picked but its video cannot be read
+        /// here and another video stood in. Such a face may be shown; it is
+        /// never saved, or it would replace the picked one for every teammate.
+        var exact: Bool
+    }
+
+    /// The person's face cropped from footage on this Mac, or nil when none
+    /// of it can be read. Used by the view and by the save-all-avatars job.
+    static func crop(person: PersonRecord, store: AppStore) async -> Cropped? {
+        let picked = person.avatarVideoID != nil && person.avatarTime != nil
+        if picked, let image = await pickedFace(person: person, store: store) {
+            return Cropped(image: image, exact: true)
+        }
+        guard !Task.isCancelled else { return nil }
+        return await automaticFace(person: person, store: store).map { Cropped(image: $0, exact: !picked) }
+    }
+
+    /// Decoding and cropping a frame takes the main thread long enough to notice in a roster.
+    @concurrent nonisolated private static func croppedOffMain(from data: Data, faceBox: CGRect?) async -> NSImage? {
+        avatarImage(from: data, faceBox: faceBox)
+    }
+
+    /// The user's hand-picked avatar frame wins over everything.
+    private static func pickedFace(person: PersonRecord, store: AppStore) async -> NSImage? {
+        if let videoID = person.avatarVideoID, let time = person.avatarTime,
+           let video = store.videos.first(where: { $0.id == videoID }),
+           let frame = await ThumbnailService.jpegFrame(url: video.url, at: time,
+                                                        maxDimension: 720) {
+            // Stored top-left normalized box → Vision's bottom-left.
+            var faceBox = person.avatarBox.map { box in
+                CGRect(x: box.x, y: 1 - box.y - box.h, width: box.w, height: box.h)
+            }
+            if faceBox == nil { faceBox = await Self.detectFace(in: frame) }
+            guard !Task.isCancelled else { return nil }
+            return await croppedOffMain(from: frame, faceBox: faceBox)
+        }
+        return nil
+    }
+
+    private static func automaticFace(person: PersonRecord, store: AppStore) async -> NSImage? {
+        // A user-drawn marker is ground truth for who's in the box —
+        // find the face INSIDE it. Without this, two people sharing a
+        // scene both get the frame's largest face.
+        if let reference = await store.personMarkerReference(for: person.id) {
+            return await Self.markedAvatar(url: reference.url, marker: reference.marker)
+        }
+        // The people pass already cropped this person out of a frame:
+        // that box is the right face even when a scene shows several
+        // people (a podcast grid), where the largest face is anyone's.
+        if let portrait = await store.personRosterPortrait(for: person.id) {
+            let cropped = await Self.markedAvatar(url: portrait.url, marker: portrait.marker)
+            guard !Task.isCancelled else { return nil }
+            if let cropped { return cropped }
+        }
+        guard let scene = store.scenes.first(where: { $0.tags.contains(person.tag) })
+        else { return nil }
+        let time = (scene.startTime + scene.endTime) / 2
+        guard let data = await store.thumbnails.thumbnail(for: scene.videoURL, at: time)
+        else { return nil }
+        let faceBox = await Self.detectFace(in: data)
+        guard !Task.isCancelled else { return nil }
+        return await croppedOffMain(from: data, faceBox: faceBox)
     }
 
     /// The marked person's head. Faces are looked for in the whole frame
@@ -309,7 +384,7 @@ struct PersonFaceAvatar: View {
     /// away), nearby frames are tried. Then inside the body crop itself.
     /// With no face at all, the head zone at the top of the body box is
     /// used; the old centred crop of the box gave a torso.
-    nonisolated static func markedAvatar(url: URL, marker: PersonMarker) async -> NSImage? {
+    @concurrent nonisolated static func markedAvatar(url: URL, marker: PersonMarker) async -> NSImage? {
         // The chosen moment, then nearby frames, for a face inside the box.
         if let found = await PortraitMoment.faceFrame(url: url, marker: marker,
                                                       duration: await PortraitMoment.duration(of: url)) {

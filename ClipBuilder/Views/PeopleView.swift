@@ -301,6 +301,14 @@ struct PeopleView: View {
                 }
                 .disabled(!canResearch)
                 .help("Search the web for the selected people's profile fields and role — or, with nothing selected, propose a role for everyone without one. You review every value before it is saved.")
+                Button {
+                    store.saveAllAvatars()
+                } label: {
+                    ToolbarBubbleLabel(text: "Save Avatars", systemImage: "person.crop.circle.badge.checkmark")
+                }
+                .disabled(store.people.isEmpty || store.isSavingAvatars)
+                .help(store.isSavingAvatars ? "Saving avatars now. Progress and Stop are in the status bar."
+                      : "Crop and save every person's avatar on this Mac, so faces show for files that are not here and the next Asset Sync Refresh shares them. People already saved are skipped.")
                 if selectedPeople.count > 1 {
                     Button {
                         mergeRequest = MergeRequest(people: selectedPeople)

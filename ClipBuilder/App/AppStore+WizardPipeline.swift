@@ -80,18 +80,24 @@ extension AppStore {
         pipelineTask = Task {
             // Only a video that will actually be recognized needs the model:
             // existing transcripts and finished units are reused as before.
+            // And only the recognizers those videos can reach: one whose
+            // language the user chose needs its own, not the project's others.
             var needsRecognizer = false
+            var needed: [String] = []
             for video in targets where options.transcribe || options.analyze {
                 if pipelineDone.contains("transcribe:\(video.id)") { continue }
                 let podcast = video.type?.usesPodcastPass == true || (video.type == nil && video.duration >= 300)
                 guard options.transcribe || podcast else { continue }
                 let existing = (try? await database.fetchTranscripts(videoID: video.id)) ?? []
-                if existing.isEmpty { needsRecognizer = true; break }
+                if existing.isEmpty {
+                    needsRecognizer = true
+                    needed += ProjectLanguageResolver.recognizerLanguages(for: video, languages: languages)
+                }
             }
             // Scribe runs in the cloud: no recognizer has to be on this Mac.
             if needsRecognizer, !engine.isCloud {
                 do {
-                    try await requireProjectRecognizers(languages: languages)
+                    try await requireProjectRecognizers(languages: ProjectLanguages(spoken: ProjectLanguageResolver.unique(needed)))
                     guard generation == profileGeneration, self.database === database else { throw CancellationError() }
                 } catch {
                     isPipelineRunning = false

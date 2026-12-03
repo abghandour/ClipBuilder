@@ -189,6 +189,10 @@ struct WizardPreviewList: View {
                 TelestrationRowMenu(videoID: row.videoID, videoURL: row.videoURL,
                     range: row.start...max(row.start, row.end),
                     areaName: companions.first?.mainAreaName, companions: companions, style: .toolbar)
+                // Kept in step with the Footage list's toolbar.
+                if let video = store.videos.first(where: { $0.id == row.videoID }), video.type == .fight {
+                    TechniqueAnalyzeButton(video: video, range: row.start...max(row.start, row.end), iconOnly: true)
+                }
             }
             Spacer(minLength: 0)
         }

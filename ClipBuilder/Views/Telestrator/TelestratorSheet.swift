@@ -162,7 +162,7 @@ struct TelestratorSheet: View {
             Button { dismiss() } label: { Text("Cancel").lineLimit(1).fixedSize() }
                 .keyboardShortcut(.cancelAction)
             if saving { ProgressView().controlSize(.small) }
-            Button { commit(editor.drawing) } label: { Text("Save").lineLimit(1).fixedSize() }
+            Button { commit(TelestrationScript.tidied(editor.drawing)) } label: { Text("Save").lineLimit(1).fixedSize() }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .disabled(editor.drawing.figures.isEmpty || editor.isDragging || saving)

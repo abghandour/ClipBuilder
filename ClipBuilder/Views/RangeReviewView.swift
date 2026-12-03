@@ -816,6 +816,8 @@ struct RangeReviewView<Footer: View>: View {
                             areaName: item.drawingCompanions.first?.mainAreaName,
                             companions: item.drawingCompanions, style: .toolbar)
                             .disabled(!isEnabled)
+                        TechniqueAnalyzeButton(video: item.video, range: item.range, iconOnly: true)
+                            .disabled(!isEnabled)
                     }
                     Spacer(minLength: 0)
                     if let onLink {

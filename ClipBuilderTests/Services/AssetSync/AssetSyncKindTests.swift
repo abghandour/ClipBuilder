@@ -6,7 +6,7 @@ struct AssetSyncKindTests {
     @Test func kindsAndFilters() {
         #expect(
             AssetSyncKind.allCases.map(\.folderName) == [
-                "music", "fonts", "images", "bumpers", "overlays", "screen_crops",
+                "music", "fonts", "images", "bumpers", "overlays", "screen_crops", "avatars",
             ])
         #expect(AssetSyncKind.accepts("music/Album/track.MP3", isFolder: false))
         #expect(AssetSyncKind.accepts("screen_crops/layout.json", isFolder: false))

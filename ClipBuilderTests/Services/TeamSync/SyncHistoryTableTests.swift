@@ -9,7 +9,7 @@ struct SyncHistoryTableTests {
         let temp = try await TempDatabase()
         let raw = try SQLiteConnection(path: temp.path.path)
         #expect(SyncTable.history.map(\.name) == ["projects", "project_videos", "wizard_highlights",
-                                                  "transcript_picks", "fight_picks", "qa_picks"])
+                                                  "transcript_picks", "fight_picks", "voice_takes", "qa_picks"])
         #expect(Array(SyncTable.all.suffix(SyncTable.history.count)) == SyncTable.history)
         for table in SyncTable.history {
             let local = try raw.columnNames(of: table.name)
@@ -31,7 +31,7 @@ struct SyncHistoryTableTests {
         #expect(keys["qa_picks"] == ["project_id", "video_id", "scene_id"])
         #expect(keys["projects"] == ["name", "created_at"])
         #expect(keys["project_videos"] == ["project_id", "video_id"])
-        #expect(SyncEngine.understoodSchemaVersion == 16)
+        #expect(SyncEngine.understoodSchemaVersion == 17)
     }
 
     @Test("Applying the same pulled project row twice updates it (profile_name is supplied on every upsert)")

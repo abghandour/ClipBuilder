@@ -64,7 +64,7 @@ struct PreviewPane: View {
                     }
                     let boundText = overlays.textOverlays.flatMap {
                         StrikeStatSourceBinding.mapped($0, clips: overlays.videoTrack, scenes: store.scenes, videos: store.videos)
-                    }
+                    } + TelestrationCaptions.overlays(in: overlays) // Shown, not dragged: the text belongs to the drawing.
                     ForEach(Array(boundText.filter {
                         $0.startTime <= time && time < $0.endTime
                     }.enumerated()), id: \.offset) { _, overlay in

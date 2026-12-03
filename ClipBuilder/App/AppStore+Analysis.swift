@@ -158,8 +158,10 @@ extension AppStore {
                 if !engine.isCloud, request.requestedPasses.contains("transcript"), request.transcriptKey == nil,
                    !TranscriptionLanguageRules.transcriptUsable(rows: (try? await database.fetchTranscripts(videoID: video.id)) ?? [], video: video) {
                     do {
+                        // A language the user chose for the file is the only recognizer it uses.
+                        let chosen = video.languageSource == VideoLanguage.Source.user.rawValue && !request.language.isEmpty
                         try await requireProjectRecognizers(languages: ProjectLanguages(
-                            spoken: ProjectLanguageResolver.unique((request.spokenLocales ?? []) + [request.language])))
+                            spoken: ProjectLanguageResolver.unique((chosen ? [] : request.spokenLocales ?? []) + [request.language])))
                     } catch is CancellationError {
                         break
                     } catch {
@@ -1065,8 +1067,10 @@ extension AppStore {
     /// Run one stage of a video's analysis again with the given model. The
     /// tagging and podcast stages land in a new analyze batch like a full
     /// run; people detection and transcription update the video in place.
+    /// `reusePeople`: an exchanges rerun keeps the people already found
+    /// instead of detecting them again (the checklist's People row redoes those).
     func rerun(_ stage: AnalysisStage, video: VideoRecord, provider: String? = nil, model: String? = nil,
-               engine: TranscriptionEngine? = nil) {
+               engine: TranscriptionEngine? = nil, reusePeople: Bool = false) {
         guard video.isPresent else { presentError(VideoRecord.notPresentReason); return }
         switch stage {
         case .people:
@@ -1107,7 +1111,15 @@ extension AppStore {
                         continueAnalysisStepBatch()
                     }
                     do {
-                        if podcast, usesRecognizer { try await requireRecognizers(for: video) }
+                        // A recognizer is needed only if the pass will transcribe.
+                        // With a transcript it reuses, a missing recognizer for
+                        // another project language is no reason to refuse.
+                        if podcast, usesRecognizer,
+                           !TranscriptionLanguageRules.storedTranscriptStands(
+                               rows: (try? await database.fetchTranscripts(videoID: video.id)) ?? [], video: video,
+                               requiredLanguage: TranscriptionService.requiredLanguage(language, video: video)) {
+                            try await requireRecognizers(for: video)
+                        }
                         let existingBatches = ((try? await database.fetchAnalysisRuns()) ?? []).count { $0.videoID == video.id }
                         let runName = Self.analysisRunName(for: video, existingBatchCount: existingBatches)
                         let progress: @Sendable (Double, String) -> Void = { fraction, stage in
@@ -1129,7 +1141,8 @@ extension AppStore {
                                 remapSpeakers: { [self] in
                                     guard generation == profileGeneration, self.database === database else { throw CancellationError() }
                                     _ = try await mapSpeakersAgain(video: video)
-                                })
+                                },
+                                reusePeople: reusePeople)
                             runID = result.runID
                         } else {
                             let knownPeople = (try? await database.fetchPeople()) ?? []

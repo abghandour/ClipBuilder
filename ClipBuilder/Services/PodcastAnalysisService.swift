@@ -30,7 +30,8 @@ actor PodcastAnalysisService {
                  progress: @escaping @Sendable (Double, String) -> Void, useLocal: Bool = false,
                  capturedSettings: PodcastSettings? = nil,
                  remapSpeakers: (@MainActor @Sendable () async throws -> Void)? = nil,
-                 checkpointing: PodcastCheckpointing? = nil) async throws -> Result {
+                 checkpointing: PodcastCheckpointing? = nil,
+                 reusePeople: Bool = false) async throws -> Result {
         try video.requirePresent()
         // An interrupted run's finished pieces: the people pass and the
         // exchange grouping are the model calls worth not repeating (the
@@ -58,7 +59,16 @@ actor PodcastAnalysisService {
         let roster: [VideoPersonRecord]
         let newPeople: [DetectedNewPerson]
         let suggestedFilename: String?
-        if state.peopleDone {
+        // A redo of the exchanges alone keeps who was found: the roster holds
+        // faces and screen time, nothing of the transcript, and everything
+        // below (tiles, turns, speaker map) is worked out again from it.
+        let kept = reusePeople && !state.peopleDone ? try await database.fetchVideoPeople(videoID: video.id) : []
+        if !kept.isEmpty {
+            log("\(video.filename): keeping the \(kept.count) \(kept.count == 1 ? "person" : "people") already found")
+            roster = kept
+            newPeople = []
+            suggestedFilename = nil
+        } else if state.peopleDone {
             log("Resuming \(video.filename): the people pass is already done — reusing its roster")
             roster = try await database.fetchVideoPeople(videoID: video.id)
             newPeople = state.newPeople

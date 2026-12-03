@@ -8,11 +8,14 @@ nonisolated struct ProfileEditingDefaults: Codable, Sendable, Hashable {
     var footage = FootageDefaults()
     var dubVoices: [String: String]?
     var clonedVoices: [String: String]?
+    /// The voice that says a drawing's script (Technique analysis commentary).
+    var commentaryVoice: String?
 
     enum CodingKeys: String, CodingKey {
         case transitions, podcast, footage
         case dubVoices = "dub_voices"
         case clonedVoices = "cloned_voices"
+        case commentaryVoice = "commentary_voice"
     }
 
     init() {}
@@ -30,5 +33,6 @@ nonisolated struct ProfileEditingDefaults: Codable, Sendable, Hashable {
         footage = try container.decodeIfPresent(FootageDefaults.self, forKey: .footage) ?? FootageDefaults()
         dubVoices = try container.decodeIfPresent([String: String].self, forKey: .dubVoices)
         clonedVoices = try container.decodeIfPresent([String: String].self, forKey: .clonedVoices)
+        commentaryVoice = try container.decodeIfPresent(String.self, forKey: .commentaryVoice)
     }
 }

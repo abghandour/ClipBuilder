@@ -548,6 +548,23 @@ actor Database {
     CREATE INDEX IF NOT EXISTS idx_gaze_spans_video_time
         ON gaze_spans(video_id, start_time);
 
+    CREATE TABLE IF NOT EXISTS technique_analyses (
+        id INTEGER PRIMARY KEY,
+        video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+        analysis_key TEXT NOT NULL,
+        range_start REAL,
+        range_end REAL,
+        depth TEXT NOT NULL,
+        focus_key TEXT,
+        review_json TEXT NOT NULL,
+        provider TEXT,
+        model TEXT,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_technique_analyses_video
+        ON technique_analyses(video_id, created_at);
+
     CREATE TABLE IF NOT EXISTS transcript_features (
         id INTEGER PRIMARY KEY,
         video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
@@ -932,6 +949,10 @@ actor Database {
         if try !connection.columnNames(of: "voice_takes").contains("occurrence") {
             try connection.execute("ALTER TABLE voice_takes ADD COLUMN occurrence INTEGER")
         }
+        // Before `migrate`, so the sync triggers it builds name the column.
+        if try !connection.columnNames(of: "voice_takes").contains("drive_file_id") {
+            try connection.execute("ALTER TABLE voice_takes ADD COLUMN drive_file_id TEXT")
+        }
         if try !connection.columnNames(of: "fight_correction_originals").contains("siblings_json") {
             try connection.execute("ALTER TABLE fight_correction_originals ADD COLUMN siblings_json TEXT")
         }
@@ -1075,6 +1096,25 @@ actor Database {
                             AND NOT EXISTS (SELECT 1 FROM sync_outbox o WHERE o."table" = 'voice_profiles' AND o.sync_id = v.sync_id)
                         """)
                 }
+                // Schema 55: drawings join team sync. An attached profile
+                // queues the ones it already has, as voice profiles did at 50.
+                if stamped < 55 {
+                    try connection.execute("""
+                        INSERT INTO sync_outbox("table", sync_id, op)
+                        SELECT 'telestrations', t.sync_id, 'upsert' FROM telestrations t
+                        WHERE EXISTS (SELECT 1 FROM sync_binding)
+                            AND NOT EXISTS (SELECT 1 FROM sync_outbox o WHERE o."table" = 'telestrations' AND o.sync_id = t.sync_id)
+                        """)
+                }
+                // Schema 56: voice takes join team sync the same way.
+                if stamped < 56 {
+                    try connection.execute("""
+                        INSERT INTO sync_outbox("table", sync_id, op)
+                        SELECT 'voice_takes', t.sync_id, 'upsert' FROM voice_takes t
+                        WHERE EXISTS (SELECT 1 FROM sync_binding)
+                            AND NOT EXISTS (SELECT 1 FROM sync_outbox o WHERE o."table" = 'voice_takes' AND o.sync_id = t.sync_id)
+                        """)
+                }
                 if stamped < 28 { try Self.seedFootageSync(connection) }
                 // Schema 45: one scene per range on videos without a run (see
                 // Database+SceneIdentity). Needs the sync triggers above.
@@ -1126,7 +1166,7 @@ actor Database {
 
     /// Bump whenever `migrate` gains a step, so existing databases run it
     /// once more; the `CREATE … IF NOT EXISTS` schema script always runs.
-    static let schemaVersion: Int64 = 53
+    static let schemaVersion: Int64 = 56
 
     /// The library was last opened by a build with a newer schema.
     nonisolated struct NewerLibrary: LocalizedError, Equatable {

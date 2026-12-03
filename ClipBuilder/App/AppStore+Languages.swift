@@ -64,8 +64,7 @@ extension AppStore {
     /// project's spoken languages plus the language chosen for the video,
     /// which the recognizer is forced to.
     func transcriptionLanguages(for video: VideoRecord?) -> ProjectLanguages {
-        let own = transcriptionLanguage(for: video)
-        return ProjectLanguages(spoken: ProjectLanguageResolver.unique(projectLanguages.spoken + [own]))
+        ProjectLanguages(spoken: ProjectLanguageResolver.recognizerLanguages(for: video, languages: projectLanguages))
     }
 
     /// Refuses a transcription of this video whose recognizer is not

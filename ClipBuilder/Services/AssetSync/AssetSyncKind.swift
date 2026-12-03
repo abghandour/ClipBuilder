@@ -3,10 +3,15 @@ import Foundation
 nonisolated enum AssetSyncKind: String, CaseIterable, Codable, Sendable {
     case music, fonts, images, bumpers, overlays
     case screenCrops = "screen_crops"
+    /// People's faces, one folder per profile. See `PersonAvatarStore`.
+    case avatars
 
     var folderName: String { rawValue }
     var assetKind: AssetKind? { AssetKind(rawValue: rawValue) }
-    var allowedExtensions: Set<String> { assetKind?.allowedExtensions ?? ["json"] }
+    var allowedExtensions: Set<String> {
+        if self == .avatars { return ["jpg"] }
+        return assetKind?.allowedExtensions ?? ["json"]
+    }
 
     static func accepts(_ path: String, isFolder: Bool) -> Bool {
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)

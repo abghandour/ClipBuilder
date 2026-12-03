@@ -664,8 +664,7 @@ extension AppStore {
         for task in AICatalog.tasks + ["translate"] {
             let provider = config.tasks[task] ?? AICatalog.taskDefaults[task] ?? "claude"
             // Match AIService's routing-task fallback before provider defaults.
-            let routeModel = task == "route"
-                ? AICatalog.recommendedChains[task]?.first(where: { $0.provider == provider })?.model : nil
+            let routeModel = AICatalog.unsetModel(task: task, provider: provider)
             let model = config.taskModels[task].flatMap { $0.isEmpty ? nil : $0 }
                 ?? routeModel
                 ?? config.providers[provider]?.model.flatMap { $0.isEmpty ? nil : $0 }

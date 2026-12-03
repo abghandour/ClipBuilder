@@ -98,10 +98,7 @@ extension AppStore {
     func transcriptionTimingOptions(for videos: [VideoRecord], force: Bool) -> [WordTiming] {
         let languages = videos.filter { wouldTranscribe($0, force: force) }.flatMap { video -> [String] in
             // A language the user chose is the one the recognizer is held to.
-            if video.languageSource == VideoLanguage.Source.user.rawValue, let own = video.language, !own.isEmpty {
-                return [own]
-            }
-            return transcriptionLanguages(for: video).spoken
+            transcriptionLanguages(for: video).spoken
         }
         return WordTimingRules.options(languages: languages, modelInstalled: WordAlignerModel.isInstalled,
                                        preferred: settings.wordTimingChoice)

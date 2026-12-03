@@ -73,6 +73,16 @@ struct AISettingsTests {
         local.providers["claude"] = AIProviderSettings(model: "mac-default")
         #expect(AIRoutingResolver.flag(task: "route", local: local, team: nil) == .recommended)
         #expect(AIRoutingResolver.flag(task: "translate", local: local, team: nil) == nil)
+        // Technique analysis ignores the provider's own model until one is
+        // chosen for the task, and a choice still wins.
+        #expect(AIRoutingResolver.flag(task: "technique", local: local, team: nil) == .recommended)
+        #expect(AIRoutingResolver.choice(task: "technique", local: local, team: nil).model
+                == AICatalog.topRecommended(task: "technique").model)
+        local.tasks["technique"] = "claude"
+        local.taskModels["technique"] = "claude-haiku-4-5-20251001"
+        #expect(AIRoutingResolver.choice(task: "technique", local: local, team: nil).model == "claude-haiku-4-5-20251001")
+        local.tasks["technique"] = nil
+        local.taskModels["technique"] = nil
         local.providers = [:]
         #expect(AIRoutingResolver.flag(task: "translate", local: local, team: nil) == .recommended)
     }

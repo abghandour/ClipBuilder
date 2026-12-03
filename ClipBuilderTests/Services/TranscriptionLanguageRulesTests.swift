@@ -48,6 +48,23 @@ struct TranscriptionLanguageRulesTests {
         #expect(!TranscriptionLanguageRules.transcriptUsable(rows: [], video: video))
     }
 
+    @Test func storedTranscriptStandsWithoutARecognizer() {
+        var video = Fixtures.video()
+        video.duration = 27
+        video.language = "en"
+        video.languageSource = "transcript"
+        // An English file with its transcript: nothing will be transcribed,
+        // whatever other languages the project lists.
+        #expect(TranscriptionLanguageRules.storedTranscriptStands(language: "en", spokenSeconds: 20, video: video, requiredLanguage: ""))
+        // The user chose Portuguese for it: the English transcript is replaced.
+        video.language = "pt-BR"
+        video.languageSource = VideoLanguage.Source.user.rawValue
+        #expect(!TranscriptionLanguageRules.storedTranscriptStands(language: "en", spokenSeconds: 20, video: video, requiredLanguage: "pt-BR"))
+        #expect(TranscriptionLanguageRules.storedTranscriptStands(language: "pt", spokenSeconds: 20, video: video, requiredLanguage: "pt-BR"))
+        // No transcript at all.
+        #expect(!TranscriptionLanguageRules.storedTranscriptStands(rows: [], video: video, requiredLanguage: ""))
+    }
+
     @Test func betterLanguageNeedsAClearWin() {
         // Portuguese follows most of the sample the English pass missed.
         #expect(TranscriptionLanguageRules.betterLanguage(baseline: 0.02, candidates: [("pt_BR", 0.9), ("ja_JP", 0.05)]) == "pt_BR")

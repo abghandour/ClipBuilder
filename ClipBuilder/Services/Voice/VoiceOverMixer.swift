@@ -9,6 +9,9 @@ nonisolated enum VoiceOverMixer {
         /// Seconds on the reel's clock.
         var start: Double
         var duration: Double
+        /// The reel's own level under this line, when it is not the reel's
+        /// setting: a generated commentary is said over silence.
+        var bed: Double? = nil
     }
 
     static let ramp = 0.15
@@ -18,12 +21,21 @@ nonisolated enum VoiceOverMixer {
     /// under them, with a short ramp either side.
     static func bedExpression(lines: [Line], level: Double, ramp: Double = ramp) -> String {
         let level = min(1, max(0, level))
-        let windows = lines.map { line in
-            String(format: "clip((t-%.3f)/%.3f,0,1)*clip((%.3f-t)/%.3f,0,1)",
-                   line.start - ramp, ramp, line.start + line.duration + ramp, ramp)
+        // One factor per level: lines at the reel's setting, then each other level.
+        var groups: [(level: Double, windows: [String])] = []
+        for line in lines {
+            let own = line.bed.map { min(1, max(0, $0)) } ?? level
+            let window = String(format: "clip((t-%.3f)/%.3f,0,1)*clip((%.3f-t)/%.3f,0,1)",
+                                line.start - ramp, ramp, line.start + line.duration + ramp, ramp)
+            if let index = groups.firstIndex(where: { $0.level == own }) {
+                groups[index].windows.append(window)
+            } else {
+                groups.append((own, [window]))
+            }
         }
-        guard !windows.isEmpty else { return "1" }
-        return String(format: "1-%.3f*min(1,%@)", 1 - level, windows.joined(separator: "+"))
+        guard !groups.isEmpty else { return "1" }
+        let factors = groups.map { String(format: "1-%.3f*min(1,%@)", 1 - $0.level, $0.windows.joined(separator: "+")) }
+        return factors.count == 1 ? factors[0] : factors.map { "(\($0))" }.joined(separator: "*")
     }
 
     /// The bed is padded so a reel whose sound ends early never cuts a voice;

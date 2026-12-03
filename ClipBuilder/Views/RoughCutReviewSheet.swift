@@ -406,7 +406,8 @@ struct RoughCutReviewSheet: View {
         guard !Task.isCancelled else { return }
         let level = VoiceOverPreferences.bedLevel(profile: store.activeProfile.profileName)
         let lines = level == nil ? [] : VoiceOverPlacement.place(library.takes, in: VoiceOverPlacement.cuts(from: review.previewClips))
-            .map { VoiceOverMixer.Line(url: database.voiceTakeURL($0.take), start: $0.start, duration: $0.take.duration) }
+            .map { VoiceOverMixer.Line(url: database.voiceTakeURL($0.take), start: $0.start, duration: $0.take.duration,
+                                       bed: TelestrationVoice.isGenerated($0.take) ? 0 : nil) }
         let signature = source.path + "|" + lines.map { "\($0.url.lastPathComponent)@\($0.start)+\($0.duration)" }.joined(separator: ",")
             + "|\(level ?? -1)"
         let playing = (current.currentItem?.asset as? AVURLAsset)?.url

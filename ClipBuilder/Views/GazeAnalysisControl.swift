@@ -7,6 +7,7 @@ struct GazeAnalysisControl: View {
     @Environment(AppStore.self) private var store
     @State private var awayShare: Double?
     @State private var loadError: String?
+    @State private var explaining = false
 
     private var measuring: Bool {
         store.jobs.running.contains {
@@ -25,15 +26,31 @@ struct GazeAnalysisControl: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Gaze").font(.caption.weight(.medium))
-                    .lineLimit(1).fixedSize()
+                // The name opens what the measurement is for, like a step's
+                // name in the Analysis checklist.
+                Button {
+                    explaining = true
+                } label: {
+                    Text("Gaze").font(.caption.weight(.medium))
+                        .lineLimit(1).fixedSize()
+                        .underline(pattern: .dot, color: .secondary.opacity(0.6))
+                }
+                .buttonStyle(.borderlessHover)
+                .help("What measuring gaze is for")
+                .accessibilityLabel("About Gaze")
+                .popover(isPresented: $explaining, arrowEdge: .leading) {
+                    StepAboutPopover(title: "Gaze", about: FileStepSummary.Kind.gazeAbout, status: status)
+                }
                 Spacer(minLength: 0)
                 if measuring { ProgressView().controlSize(.small) }
                 Button("Measure gaze") { store.measureGaze(video: video) }
                     .controlSize(.small)
                     .lineLimit(1).fixedSize()
                     .disabled(measuring || awayShare != nil || !video.isLocal)
-                    .help("Measure departures from the person's usual gaze once for this recording. Progress and Stop appear in the status bar.")
+                    .help(!video.isLocal ? "This recording is not on this Mac, so its picture cannot be measured here"
+                          : awayShare != nil ? "Already measured for this recording"
+                          : measuring ? "Measuring now. Progress and Stop are in the status bar."
+                          : "Finds where the person looks away from their usual gaze, once for this recording. Progress and Stop appear in the status bar.")
             }
             Text(status).font(.caption2).foregroundStyle(.secondary)
                 .lineLimit(1).fixedSize(horizontal: true, vertical: false)
