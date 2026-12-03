@@ -416,7 +416,9 @@ struct AISettingsTests {
         // Asked for by the user on November 25, 2026: the mark of the model that made a
         // transcript, wherever the transcript in use is named.
         // Asked for on November 26, 2026: each service's mark in the Settings › AI sidebar.
-        let transcriptNames: Set<String> = ["MiniTranscriptSetRow.swift", "AnalyzeView.swift", "AISettingsPanes.swift"]
+        let transcriptNames: Set<String> = ["MiniTranscriptSetRow.swift", "AnalyzeView.swift", "AISettingsPanes.swift",
+                                            // The Sources checklist's Transcript row, moved out of AnalyzeView on December 3, 2026.
+                                            "FileAnalysisSection.swift"]
         for case let file as URL in files
         where file.pathExtension == "swift" && file.lastPathComponent != "AIInfoSheet.swift" {
             let source = try String(contentsOf: file, encoding: .utf8)
