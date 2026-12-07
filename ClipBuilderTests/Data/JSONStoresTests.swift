@@ -195,12 +195,15 @@ struct JSONStoresTests {
         defaults.set("cut,fade,not-a-transition", forKey: WizardDefaults.allowedTransitionsKey)
         #expect(WizardDefaults.allowedTransitions(defaults: defaults) == ["fade"])
 
+        // Only saved layouts count; a library layout is added by saving a copy.
         defaults.set(true, forKey: WizardDefaults.useScreenCropsKey)
         defaults.set("50-50 Horizontal,Missing Layout", forKey: WizardDefaults.screenCropLayoutsKey)
+        #expect(WizardDefaults.approvedScreenCropLayouts(defaults: defaults).isEmpty)
+        try ScreenCropStore.save(try #require(ScreenCropStore.builtIn.first { $0.name == "50-50 Horizontal" }))
         #expect(WizardDefaults.approvedScreenCropLayouts(defaults: defaults) == ["50-50 Horizontal"])
-        // An empty saved selection means every existing layout.
+        // An empty saved selection means every saved layout, and no library one.
         defaults.set("", forKey: WizardDefaults.screenCropLayoutsKey)
-        #expect(WizardDefaults.approvedScreenCropLayouts(defaults: defaults).contains("50-50 Diagonal"))
+        #expect(WizardDefaults.approvedScreenCropLayouts(defaults: defaults) == ["50-50 Horizontal"])
     }
 
     @Test("default profile creation is idempotent")

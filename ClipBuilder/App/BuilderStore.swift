@@ -2374,9 +2374,9 @@ final class BuilderTimelineModel {
         cropBlockIndex(uid).map { document.cropBlocks[$0] }
     }
 
-    /// Layouts a block can use: Full Screen, then every Screen Crop resource.
+    /// Layouts a block can use: Full Screen, then every saved Screen Crop layout.
     static func availableCropLayouts() -> [CropLayoutRef] {
-        [.fullScreen] + ScreenCropStore.all().filter { !$0.areas.isEmpty }.map { CropLayoutRef(name: $0.name) }
+        [.fullScreen] + ScreenCropStore.offered().map { CropLayoutRef(name: $0.name) }
     }
 
     /// Put a layout on the row at `time` (the playhead by default). The new

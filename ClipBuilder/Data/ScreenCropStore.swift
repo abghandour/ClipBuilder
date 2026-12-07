@@ -209,6 +209,13 @@ nonisolated enum ScreenCropStore {
         return builtIn.filter { !shadowed.contains($0.name.lowercased()) } + custom
     }
 
+    /// What pickers and the planner offer: only saved layouts. A built-in is
+    /// added by duplicating it in Screen Layouts; one a recipe or clip still
+    /// names keeps resolving through `all()`.
+    static func offered() -> [ScreenCropLayout] {
+        list().filter { !$0.areas.isEmpty }
+    }
+
     static func layout(named name: String?) -> ScreenCropLayout? {
         guard let name, !name.isEmpty else { return nil }
         return (ScriptLayoutScope.layouts ?? all()).first { $0.name.caseInsensitiveCompare(name) == .orderedSame }

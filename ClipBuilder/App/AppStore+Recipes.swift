@@ -76,14 +76,14 @@ extension AppStore {
                 let express = activeProfile.expressPresets ?? MiniWizardPresetStore.legacyPresets(profileName: profileName)
                 recipes = RecipeMigration.recipes(express: express, wizard: activeProfile.wizardPresets ?? [])
             }
-            if needsStarters {
-                recipes += RecipeStarters.missing(contentDomain: activeProfile.contentDomain, in: recipes)
-            }
+            // Starters are never added on their own: a profile holds only
+            // what was saved or added from the gallery's Add Starter menu.
+            // The version still moves, so older apps do not add them either.
             activeProfile.videoRecipes = VideoRecipes.sorted(recipes)
             activeProfile.startersVersion = RecipeStarters.version
             changed = true
         }
-        // One save, after taking the team's recipes and adding starters: a
+        // One save, after taking the team's recipes and migrating: a
         // save in between would read as an unadopted document.
         guard changed else { return }
         recipesRevision += 1

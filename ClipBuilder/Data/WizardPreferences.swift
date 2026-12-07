@@ -399,7 +399,7 @@ nonisolated enum WizardDefaults {
 
     static func approvedScreenCropLayouts(defaults: UserDefaults = .standard) -> [String] {
         guard defaults.bool(forKey: useScreenCropsKey) else { return [] }
-        let existing = ScreenCropStore.all().filter { !$0.areas.isEmpty }.map(\.name)
+        let existing = ScreenCropStore.offered().map(\.name)
         let saved = Set((defaults.string(forKey: screenCropLayoutsKey) ?? "")
             .split(separator: ",").map(String.init))
         // An empty legacy selection means every available layout.

@@ -247,7 +247,7 @@ struct ScreenCropsView: View {
                     if let item = (layouts + builtInLayouts).first(where: { $0.name == selectedName }) { duplicate(item) }
                 }
                 .disabled(selectedName == nil)
-                .help(isBuiltInSelected ? "Copy this built-in layout as a custom layout" : "Duplicate this layout")
+                .help(isBuiltInSelected ? "Add this library layout to your saved layouts, where the wizards and the Builder offer it" : "Duplicate this layout")
                 Button("Delete", systemImage: "trash", role: .destructive) { deleteTarget = selectedName }
                     .disabled(selectedName == nil || isBuiltInSelected)
                     .help("Move this layout to the Trash")
@@ -259,19 +259,20 @@ struct ScreenCropsView: View {
 
     private var layoutListRows: some View {
         List(selection: $selectedName) {
-            Section("Built-in") {
-                ForEach(builtInLayouts) { item in
-                    layoutRow(item, builtIn: true)
-                }
-            }
-            Section("Custom") {
+            Section("Saved") {
                 if layouts.isEmpty {
-                    Text("None yet — click + to draw one, or duplicate a built-in.")
+                    Text("None yet — click + to draw one, or duplicate a library layout.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 ForEach(layouts) { item in
                     layoutRow(item, builtIn: false)
+                }
+            }
+            // Offered by the wizards and the Builder only once duplicated.
+            Section("Library") {
+                ForEach(builtInLayouts) { item in
+                    layoutRow(item, builtIn: true)
                 }
             }
         }

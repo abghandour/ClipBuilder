@@ -119,7 +119,7 @@ struct RecipesView: View {
             Divider()
             if store.videoRecipes.isEmpty {
                 ContentUnavailableView("No recipes yet", systemImage: SidebarSection.recipes.systemImage,
-                                       description: Text("Open the AI Wizard's Settings step and choose Save as Recipe."))
+                                       description: Text("Add a ready-made one with Add Starter, or open the AI Wizard's Settings step and choose Save as Recipe."))
             } else {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: Theme.spaceM, alignment: .top)], spacing: Theme.spaceM) {

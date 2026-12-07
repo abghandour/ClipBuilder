@@ -25,7 +25,7 @@ struct CaptionStylePicker: View {
                 Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
             }
         }
-        .help("Choose a caption style from this profile or the library")
+        .help("Choose one of this profile's caption styles. Add library styles in Text Looks.")
         .accessibilityLabel("Caption style")
         .accessibilityValue(chosen?.name ?? fallbackName)
         .sheet(isPresented: $choosing) {
@@ -65,8 +65,9 @@ struct CaptionStyleChooserSheet: View {
     @State private var search = ""
 
     private var groups: [CaptionStyleChoices.Group] {
+        // Only the profile's own looks: library looks are added in Text Looks.
         CaptionStyleChoices.groups(saved: profile.captionStyles ?? [], fallbackName: fallbackName,
-                                   fallbackStyle: fallbackStyle, search: search)
+                                   fallbackStyle: fallbackStyle, library: [], search: search)
     }
     private var selectedID: String {
         profile.captionStyles?.contains { $0.id.uuidString == selection } == true ? selection ?? "fallback" : "fallback"
@@ -105,7 +106,7 @@ struct CaptionStyleChooserSheet: View {
             }
             Divider()
             HStack {
-                Text("Library styles are copied into this profile when picked.")
+                Text("Only this profile's styles. Add library styles to the profile in Text Looks.")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 Button("Cancel") { dismiss() }.lineLimit(1).fixedSize()

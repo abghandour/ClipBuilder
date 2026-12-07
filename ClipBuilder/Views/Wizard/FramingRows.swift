@@ -329,7 +329,14 @@ struct FramingRows: View {
         }
     }
 
-    private var layouts: [ScreenCropLayout] { ScreenCropStore.all() }
+    /// Saved layouts, plus the one in use when it is a built-in nobody saved.
+    private var layouts: [ScreenCropLayout] {
+        let saved = ScreenCropStore.offered()
+        guard let name = framing.layout, !saved.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }),
+              let builtIn = ScreenCropStore.builtIn.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })
+        else { return saved }
+        return [builtIn] + saved
+    }
     private var defaultLayout: String { type == .screen ? "Screen + presenter" : "Split" }
 
     private func sourceRow(_ role: ScreenCropArea.Role) -> some View {

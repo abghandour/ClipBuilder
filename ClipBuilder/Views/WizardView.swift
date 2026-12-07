@@ -287,7 +287,7 @@ struct WizardView: View {
     }
 
     var layoutChecklist: some View {
-        let layouts = ScreenCropStore.all().filter { !$0.areas.isEmpty }
+        let layouts = ScreenCropStore.offered()
         return VStack(alignment: .leading, spacing: 4) {
             if layouts.isEmpty {
                 Text("No layouts yet — create some under Resources → Screen Layouts.")
