@@ -213,12 +213,26 @@ struct TechniquePointingDiagnosticTests {
         let still = try #require(await TechniqueFrames.still(url: url, time: time))
         let image = try #require(NSBitmapImageRep(data: still.jpeg)?.cgImage)
         let ai = AIService(config: AIConfig())
+        // "tracked": the fighter tracker's boxes stand in for the box call and spots snap to joints.
+        let duration = try await AVURLAsset(url: url).load(.duration).seconds
+        let tracked = await AppStore.trackedFighters(
+            url: url, moment: moment, roster: fighters.map { .init(key: $0.key, name: $0.name, descriptor: $0.descriptor) },
+            fixes: [], duration: duration, aspect: still.aspect)
+        var report = "tracked: \(tracked.count) fighters\n"
         for model in (environment["CLIPBUILDER_POINT_MODELS"] ?? "").split(separator: ",").map(String.init) {
-            for whole in [true, false] {
-                let name = "\(model)-\(whole ? "whole" : "zoom")"
+            for mode in ["whole", "zoom", "tracked"] {
+                let name = "\(model)-\(mode)"
+                let calls = Mutex(Set<String>())
+                let started = Date()
                 let figures = (try? await TechniqueFrames.figures(
-                    for: moment, fighters: fighters, still: still, ai: ai, model: model, provider: "claude", whole: whole,
-                    trace: { file, data in try? data.write(to: out.appendingPathComponent("\(name)-\(file)")) })) ?? []
+                    for: moment, fighters: fighters, still: still, ai: ai, model: model, provider: "claude", whole: mode == "whole",
+                    tracked: mode == "tracked" ? tracked : [:],
+                    trace: { file, data in
+                        calls.withLock { _ = $0.insert(file.components(separatedBy: "-").first ?? file) }
+                        try? data.write(to: out.appendingPathComponent("\(name)-\(file)"))
+                    })) ?? []
+                report += String(format: "%@: %d figures, traced %@, %.0f s\n", name, figures.count,
+                                 calls.withLock { $0.sorted().joined(separator: ",") }, Date().timeIntervalSince(started))
                 let context = try #require(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
                                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
@@ -231,5 +245,6 @@ struct TechniquePointingDiagnosticTests {
                     .write(to: out.appendingPathComponent("\(name).jpg"))
             }
         }
+        try report.write(to: out.appendingPathComponent("report.txt"), atomically: true, encoding: .utf8)
     }
 }

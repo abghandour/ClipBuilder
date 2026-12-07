@@ -10,6 +10,9 @@ nonisolated enum FightFrameSheets {
     struct Probes: Sendable {
         var readings: [(time: Double, gap: Double?)]
         var stills: [Double: Data]
+        /// The readings came from the fighter model, which rarely loses a
+        /// fighter, so distance is believed after a shorter run.
+        var tracked = false
     }
 
     struct Extraction: Sendable {
@@ -32,6 +35,20 @@ nonisolated enum FightFrameSheets {
             try Task.checkCancellation()
             guard let jpeg, let size = pixelSize(jpeg) else { result.append((time, nil)); continue }
             stills[time] = jpeg
+            // The fighter model tells the fighters from the referee by their
+            // bare torsos, so the gap is measured between the right two.
+            if FighterPose.active == .fighterModel, let people = await FighterPose.people(jpeg: jpeg) {
+                // Only bodies of a fighter's height, as the strike rules
+                // take them: a small bare-chested fan is not a contender.
+                let poses = people.map(\.pose), tallest = poses.map(\.height).max() ?? 0
+                let fighters = StrikeHighlightRules.contenders(poses.filter {
+                    $0.height >= tallest * StrikeHighlightRules.comparableHeight
+                })
+                let bodies = people.filter { fighters.contains($0.pose) }
+                    .map { FightSampling.Body(minX: $0.box.minX, maxX: $0.box.maxX, height: $0.box.height) }
+                result.append((time, FightSampling.gap(bodies: bodies, aspect: size.width / size.height)))
+                continue
+            }
             guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
                   let probe = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -45,7 +62,7 @@ nonisolated enum FightFrameSheets {
             let bodies = boxes.map { FightSampling.Body(minX: $0.minX, maxX: $0.maxX, height: $0.height) }
             result.append((time, FightSampling.gap(bodies: bodies, aspect: size.width / size.height)))
         }
-        return Probes(readings: result, stills: stills)
+        return Probes(readings: result, stills: stills, tracked: FighterPose.active == .fighterModel)
     }
 
     /// One labeled image per complete sheet, with coverage for the caller.

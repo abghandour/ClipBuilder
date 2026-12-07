@@ -8,10 +8,21 @@ import Foundation
 /// What the shared batch does with its takes: render them (Generate),
 /// build each one's Builder timeline with every setting applied (Open in
 /// Editor), or render each one small and plain for a framing check (Rough cut).
-nonisolated enum WizardBatchMode: Sendable {
+nonisolated enum WizardBatchMode: Equatable, Sendable {
     case render, openInEditor, roughCut
     /// Prepare the reel's dub and open its review; nothing is rendered.
     case dubReview
+    /// A recipe's double-click: a rough cut of the opening seconds, rendered
+    /// straight away and opened in the rough cut sheet.
+    case quickPreview(seconds: Double)
+
+    /// Both rough cut modes: small, plain, with Express's Overlays tab.
+    var isRoughCut: Bool {
+        switch self {
+        case .roughCut, .quickPreview: true
+        default: false
+        }
+    }
 }
 
 /// The batch's takes after the shared preparation, and the options they render with.
@@ -77,6 +88,7 @@ extension AppStore {
                              roughCutOverlays: RoughCutOverlays? = nil,
                              onResults: @escaping @MainActor () -> Void = {}) {
         guard let database, !isWizardRunning else { return }
+        let options = stampingRecipe(options, express: source == .express)
         switch mode {
         case .openInEditor:
             openWizardBatchInEditor(database: database, projectID: projectID, options: options, oneReel: oneReel,
@@ -95,6 +107,13 @@ extension AppStore {
                                       namespace: source == .express ? WizardAssistant.expressNamespace : WizardAssistant.fullNamespace,
                                       extras: RoughCutExtras(overlays: roughCutOverlays), renderCuts: false)
             return
+        case .quickPreview(let seconds):
+            renderWizardBatchRoughCut(database: database, projectID: projectID, options: options, oneReel: oneReel,
+                                      cameraFocus: cameraFocus, gatherTakes: gatherTakes, combine: combine,
+                                      namespace: source == .express ? WizardAssistant.expressNamespace : WizardAssistant.fullNamespace,
+                                      extras: RoughCutExtras(look: options.lookPreset, transition: options.transitionChoice,
+                                                             overlays: roughCutOverlays, maxSeconds: seconds), renderCuts: true)
+            return
         case .render:
             break
         }
@@ -104,6 +123,7 @@ extension AppStore {
         beginWizardSelectionWork(projectID: projectID, stage: "Making reel 1", options: options)
         let timings = WizardTiming.Collector()
         let batchStarted = ContinuousClock.now
+        let shown = WizardBatchResultsShown()
         wizardTask = Task {
             await AIRunCapture.context.withValue(AIRunCapture()) {
                 defer { finishWizardSelectionWork(generation: generation) }
@@ -161,6 +181,12 @@ extension AppStore {
                             self.wizardStatus = WizardRunStatus(
                                 stage: pending == 1 ? "Finishing the last reel" : "Finishing \(pending) reels", fraction: 1)
                         }
+                    }, rendered: {
+                        // Every reel exists: show them while traits, reports
+                        // and critiques finish.
+                        await self.showWizardBatchResults(database: database, projectID: projectID,
+                            batches: Set(batches), source: source, generation: generation,
+                            formatName: formatName, highlight: highlight, shown: shown, onResults: onResults)
                     })
                 } catch is CancellationError {
                     if generation == profileGeneration { appendLog(\.wizardLog, [stopMessage]) }
@@ -178,13 +204,43 @@ extension AppStore {
                     .filter { renderBatches.contains($0.batchID ?? "") }.sorted { $0.id < $1.id }
                 guard generation == profileGeneration else { return }
                 if !fresh.isEmpty {
-                    onResults()
-                    wizardResults = WizardRunResults(videos: fresh, source: source)
-                    await recordWizardTimelines(fresh, projectID: projectID, formatName: formatName)
-                    if let highlight { await recordHighlights(forGenerated: fresh, projectID: projectID, capture: highlight) }
+                    if let id = shown.id {
+                        // The sheet opened as the reels rendered, and their timelines
+                        // and highlights were recorded then: it gets the critiques now.
+                        if wizardResults?.id == id { wizardResults?.videos = fresh }
+                    } else {
+                        onResults()
+                        wizardResults = WizardRunResults(videos: fresh, source: source)
+                        await recordWizardTimelines(fresh, projectID: projectID, formatName: formatName)
+                        if let highlight, generation == profileGeneration { await recordHighlights(forGenerated: fresh, projectID: projectID, capture: highlight) }
+                    }
                 }
             }
         }
+    }
+
+    /// Opens the results sheet on a batch's reels once they are all
+    /// rendered, while their finishing work still runs, and records their
+    /// timelines and highlights (neither waits on the finishing work).
+    private func showWizardBatchResults(database: Database, projectID: Int64, batches: Set<String>,
+                                        source: WizardRunResults.Source, generation: Int,
+                                        formatName: String, highlight: WizardHighlightCapture?,
+                                        shown: WizardBatchResultsShown,
+                                        onResults: @MainActor () -> Void) async {
+        func current() -> Bool { !Task.isCancelled && generation == profileGeneration && isWizardRunning }
+        await refreshAllNow()
+        guard current() else { return }
+        let fresh = ((try? await database.fetchGeneratedVideos(projectID: projectID)) ?? [])
+            .filter { batches.contains($0.batchID ?? "") }.sorted { $0.id < $1.id }
+        guard current(), !fresh.isEmpty else { return }
+        onResults()
+        let results = WizardRunResults(videos: fresh, source: source)
+        wizardResults = results
+        shown.id = results.id
+        await recordWizardTimelines(fresh, projectID: projectID, formatName: formatName)
+        // Highlights write through the active profile's database.
+        guard generation == profileGeneration else { return }
+        if let highlight { await recordHighlights(forGenerated: fresh, projectID: projectID, capture: highlight) }
     }
 
     /// The AI Wizard's Generate: every selection in this project that has a
@@ -295,18 +351,26 @@ extension AppStore {
         let directory = Self.roughCutDirectory(database: database, jobID: jobID)
         // The request outlives the job so the review sheet can run it again
         // with other framing; requests no retained review points at go.
-        let retained = Set(jobs.items.compactMap { job -> UUID? in
+        var retained = Set(jobs.items.compactMap { job -> UUID? in
             guard case .roughCut(let review)? = job.result else { return nil }
             return review.requestID
         })
+        // A rough cut still running in another project keeps its request too.
+        retained.formUnion(roughCutRequests.filter { isRoughCutRunning(projectID: $0.value.projectID) }.keys)
+        // A Regenerate keeps the timelines its request already built.
+        let builtDocuments = roughCutRequests[requestID]?.documents ?? [:]
         roughCutRequests = roughCutRequests.filter { retained.contains($0.key) }
         roughCutRequests[requestID] = RoughCutRequest(projectID: projectID, options: options, oneReel: oneReel,
-            cameraFocus: cameraFocus, gatherTakes: gatherTakes, combine: combine, namespace: namespace)
+            cameraFocus: cameraFocus, gatherTakes: gatherTakes, combine: combine, namespace: namespace,
+            documents: builtDocuments)
         let framing = options.requestedFraming
         let canvasAspect = options.renderSettings.aspectRatio
         let strikeRevision = strikeHighlightRevision
         let drawingRevision = telestrationRevision
-        return jobs.start(.roughCut, title: "\(renderCuts ? "Rough cut" : "Rough cut preview") — \(project?.name ?? "Project")", project: project,
+        let useMusic = pauseEligibilityOptions.useMusic, musicFolder = pauseEligibilityOptions.musicFolder
+        let musicTrack = pauseEligibilityOptions.musicTrack
+        let title = extras.maxSeconds.map { "\(Int($0)) s preview" } ?? (renderCuts ? "Rough cut" : "Rough cut preview")
+        return jobs.start(.roughCut, title: "\(title) — \(project?.name ?? "Project")", project: project,
                    profileGeneration: generation, subjectID: "wizard-rough-\(projectID)") { [weak self] log in
             guard let self else { return nil }
             func checkContext() throws {
@@ -346,10 +410,40 @@ extension AppStore {
                 let base = selectionName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let name = base.isEmpty ? (count == 1 ? "Rough cut" : "Rough cut \(index + 1)") : base
                 do {
-                    let document = WizardRoughCut.strip(try await wizard.editorDocument(take: take, options: prepared.options,
-                        profile: profile, database: database, tagTextPrepared: true,
-                        preparedTagFields: prepared.tagFields, pauseEligibilityOptions: pauseEligibilityOptions,
-                        emit: log), extras: extras)
+                    // Read per take: an edit made while the job runs changes it.
+                    let music = await WizardRoughCut.musicFingerprint(useMusic: useMusic, folder: musicFolder, track: musicTrack)
+                    try checkContext()
+                    let footage = self.roughCutFootage(music: music)
+                    let key = WizardRoughCut.documentKey(take: take, options: prepared.options,
+                        eligibility: pauseEligibilityOptions, tagFields: prepared.tagFields, profile: profile,
+                        extras: extras, footage: footage)
+                    let document: TimelineDocument
+                    if let key, let built = self.roughCutRequests[requestID]?.documents[key] {
+                        log("Reusing the prepared timeline")
+                        document = built
+                    } else {
+                        document = WizardRoughCut.strip(try await wizard.editorDocument(take: take, options: prepared.options,
+                            profile: profile, database: database, tagTextPrepared: true,
+                            preparedTagFields: prepared.tagFields, pauseEligibilityOptions: pauseEligibilityOptions,
+                            emit: log), extras: extras)
+                        try checkContext()
+                        // Kept only if nothing it was built from changed meanwhile.
+                        if let key {
+                            let music = await WizardRoughCut.musicFingerprint(useMusic: useMusic, folder: musicFolder, track: musicTrack)
+                            try checkContext()
+                            if self.roughCutFootage(music: music) == footage {
+                                // One timeline per take: the latest settings replace older ones.
+                                let prefix = "\(take.id)\u{1F}"
+                                // Read, then write: reading the dictionary inside its own
+                                // optional-chained assignment is an exclusivity conflict.
+                                if var request = self.roughCutRequests[requestID] {
+                                    request.documents = request.documents.filter { !$0.key.hasPrefix(prefix) }
+                                    request.documents[key] = document
+                                    self.roughCutRequests[requestID] = request
+                                }
+                            }
+                        }
+                    }
                     try checkContext()
                     let sceneIDs = Set(take.sceneIDs).union(document.videoTrack.compactMap(\.sceneID))
                     let scenes = try await database.fetchScenes(ids: sceneIDs)
@@ -370,10 +464,16 @@ extension AppStore {
                     defer { try? FileManager.default.removeItem(at: result.url) }
                     try checkContext()
                     let destination = directory.appendingPathComponent("rough-\(index + 1).mp4")
-                    try FileManager.default.copyItemReplacing(at: result.url, to: destination)
-                    cuts.append(RoughCut(url: destination, name: name, duration: result.duration, takeID: take.id,
-                                         fillerCuts: fillerCuts))
-                    previewClips += takeClips
+                    var duration = result.duration
+                    if let maxSeconds = extras.maxSeconds, duration > maxSeconds + 0.05 {
+                        try await WizardRoughCut.cut(result.url, to: maxSeconds, into: destination)
+                        duration = maxSeconds
+                    } else {
+                        try FileManager.default.copyItemReplacing(at: result.url, to: destination)
+                    }
+                    cuts.append(RoughCut(url: destination, name: name, duration: duration, takeID: take.id,
+                                         fillerCuts: fillerCuts.filter { extras.maxSeconds == nil || $0.time < duration }))
+                    previewClips += extras.maxSeconds == nil ? takeClips : WizardRoughCut.limited(takeClips, to: duration)
                 } catch {
                     if error is CancellationError || Task.isCancelled { throw CancellationError() }
                     try checkContext()
@@ -406,6 +506,16 @@ extension AppStore {
                 extras: extras, previewClips: previewClips,
                 strikeRevision: strikeRevision, drawingRevision: drawingRevision))
         }
+    }
+
+    /// The state of the footage a rough-cut timeline is built from, for
+    /// `WizardRoughCut.documentKey`: scenes, recordings, transcripts, people
+    /// and their tag text, strike marks, drawings and the music the cuts may
+    /// snap to (`WizardRoughCut.musicFingerprint`).
+    private func roughCutFootage(music: String) -> String {
+        let counters = [scenesVersion, videosVersion, transcriptCountsVersion, videoPeopleVersion,
+                        personTagFieldsVersion, strikeHighlightRevision, telestrationRevision].map(String.init)
+        return (counters + [music]).joined(separator: "|")
     }
 
     /// The review sheet's "Regenerate": the same takes, page and options
@@ -616,4 +726,9 @@ extension AppStore {
         }
         return WizardPreviewClips.fillerMarkers(of: document, scenes: scenes, xfadeDuration: xfadeDuration)
     }
+}
+
+/// The results sheet a wizard batch opened before its finishing work ended.
+final class WizardBatchResultsShown {
+    var id: UUID?
 }

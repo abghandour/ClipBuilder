@@ -71,6 +71,27 @@ nonisolated enum WizardPresetBridge {
         return fields
     }
 
+    /// Express keeps its own copy of a few Full wizard answers, and
+    /// `miniSettings(from:)` reads the copy last. Full key → Express copies.
+    static let expressMirrors: [String: [String]] = [
+        "strikeImpactFreeze": ["pauseOnContact", "pauseOnContactSeconds"],
+        "strikeSlowMotion": ["slowIntoContact", "slowIntoContactStrength"],
+        "strikeFlash": ["flashOnContact"],
+        "dubLanguage": ["dub", "miniDubLanguage"],
+    ]
+
+    /// `overrides` laid over `base`. When an override sets a Full key, each
+    /// Express copy it does not also set goes from the base, so a stale copy
+    /// cannot undo it.
+    static func overlaying(_ overrides: [String: JSONSetting], on base: [String: JSONSetting]) -> [String: JSONSetting] {
+        var result = base
+        for (full, copies) in expressMirrors where overrides[full] != nil {
+            for copy in copies where overrides[copy] == nil { result[copy] = nil }
+        }
+        result.merge(overrides) { _, new in new }
+        return result
+    }
+
     /// Express settings read from a Wizard-shaped dictionary; anything the
     /// dictionary lacks keeps Express's defaults.
     static func miniSettings(from fields: [String: JSONSetting], base: MiniWizardSettings = MiniWizardSettings()) -> MiniWizardSettings {
@@ -147,7 +168,8 @@ nonisolated enum WizardPresetBridge {
         if let enabled = fields["fixedOverlayEnabled"]?.bool { settings.overlay = enabled }
         if let value = fields["fixedOverlayTemplate"] { settings.overlayTemplate = value.string }
         if let start = fields["fixedOverlayStart"]?.number { settings.overlayStart = max(0, start) }
-        if let value = fields["fixedOverlayDuration"] { settings.overlayDuration = value.number.map { max(0, $0) } }
+        // The Full wizard stores Whole video as 0; Express as nil.
+        if let value = fields["fixedOverlayDuration"] { settings.overlayDuration = value.number.flatMap { $0 > 0 ? $0 : nil } }
         if let value = fields["fixedOverlayTextsJoined"] { settings.overlayTexts = WizardExpressExtras.splitTexts(value.string) }
         if let value = fields["fixedOverlayPosition"] { settings.overlayPosition = value.string.flatMap { CustomPosition.isCustom($0) ? $0 : nil } }
         if let value = fields["fixedOverlayEdits"] { settings.overlayEdits = OverlayEdits.split(value.string) }

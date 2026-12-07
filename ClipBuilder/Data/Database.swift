@@ -565,6 +565,22 @@ actor Database {
     CREATE INDEX IF NOT EXISTS idx_technique_analyses_video
         ON technique_analyses(video_id, created_at);
 
+    -- A user's fix to who is who in fight footage: at at_time, the person
+    -- whose box holds (x, y) (0...1, top-left) is person_key, the portable
+    -- people.key. Shared with the team; see FighterTracks.Fix.
+    CREATE TABLE IF NOT EXISTS fighter_bindings (
+        id INTEGER PRIMARY KEY,
+        video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+        binding_key TEXT NOT NULL,
+        at_time REAL NOT NULL,
+        x REAL NOT NULL,
+        y REAL NOT NULL,
+        person_key TEXT NOT NULL,
+        created_at REAL NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_fighter_bindings_video
+        ON fighter_bindings(video_id, at_time);
+
     CREATE TABLE IF NOT EXISTS transcript_features (
         id INTEGER PRIMARY KEY,
         video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
@@ -1115,6 +1131,9 @@ actor Database {
                             AND NOT EXISTS (SELECT 1 FROM sync_outbox o WHERE o."table" = 'voice_takes' AND o.sync_id = t.sync_id)
                         """)
                 }
+                // Schema 57: fighter fixes (fighter_bindings) join team sync.
+                // The table is new, so there is nothing to queue; the trigger
+                // pass above installs its triggers.
                 if stamped < 28 { try Self.seedFootageSync(connection) }
                 // Schema 45: one scene per range on videos without a run (see
                 // Database+SceneIdentity). Needs the sync triggers above.
@@ -1166,7 +1185,7 @@ actor Database {
 
     /// Bump whenever `migrate` gains a step, so existing databases run it
     /// once more; the `CREATE … IF NOT EXISTS` schema script always runs.
-    static let schemaVersion: Int64 = 56
+    static let schemaVersion: Int64 = 57
 
     /// The library was last opened by a build with a newer schema.
     nonisolated struct NewerLibrary: LocalizedError, Equatable {

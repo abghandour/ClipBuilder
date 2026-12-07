@@ -36,6 +36,7 @@ nonisolated struct WizardOptions: Codable, Sendable {
         case highlightFraming, interviewZoom, useBRoll, brollInstructions, highlightMaxSeconds, highlightMaxCount, sourceSceneSelection, sourceSceneIDs, sourceVideoPaths, sourcesRestricted, stackLevel, projectID, renderSettings, pacing, captionLanguage, muteSource, addCaptions, enableTextOverlays, useMusic, aiInstructions, useFightResearch, selectedRunIDs, favoritesOnly, tastePreset, sourcePeople, modelOverride, templateJSON, templateLabel, targetDurationSeconds, framingCamera, podcastFraming, screenCropLayouts, allowedTransitions, pinnedOverlayTemplate, pinnedOverlayText, formatPreset, critiqueLoop, includeWatermark, includeHeadline, includeOutro, includeIntroBumper, includeOutroBumper, includeMiddleBumper, musicFolder
         case fixedOverlayPosition
         case framing
+        case recipeID, recipeVersion
         case fixedOverlayEdits
         case interviewZoomMoves
         case interviewCuts
@@ -120,6 +121,8 @@ nonisolated struct WizardOptions: Codable, Sendable {
         try c.encodeIfPresent(includeMiddleBumper, forKey: .includeMiddleBumper)
         try c.encodeIfPresent(musicFolder, forKey: .musicFolder)
         try c.encodeIfPresent(fixedOverlayPosition, forKey: .fixedOverlayPosition)
+        try c.encodeIfPresent(recipeID, forKey: .recipeID)
+        try c.encodeIfPresent(recipeVersion, forKey: .recipeVersion)
         try c.encodeIfPresent(requestedFraming, forKey: .framing)
         try c.encodeIfPresent(fixedOverlayEdits, forKey: .fixedOverlayEdits)
         try c.encodeIfPresent(fixedOverlayTemplate, forKey: .fixedOverlayTemplate)
@@ -197,6 +200,10 @@ nonisolated struct WizardOptions: Codable, Sendable {
     /// Where the fixed overlay design was dragged in the preview
     /// (`custom:x,y`, its bounding-box centre); nil keeps the design's own placement.
     var fixedOverlayPosition: String?
+    /// The video recipe the run was made from, and its version: output
+    /// provenance, counted by "Used for N reels". nil without a recipe.
+    var recipeID: String?
+    var recipeVersion: Int?
     var aiInstructions = ""
     /// Inject each in-play video's saved fight research (crawled fan
     /// reactions, run from the Analyze page) into planning and captions.
@@ -2486,22 +2493,8 @@ actor WizardEngine {
                 plan = titled
             }
         }
-        if ReelModelItem.outcome.isEnabled(config: modelConfig), let candidate = plan {
-            do {
-                // Check the local gate before spending time rendering a proxy.
-                if try models.predictor(item: .outcome, config: modelConfig, trainer: CreateMLReelModelTrainer()) != nil {
-                    let (proxy, document) = try await renderProxy(plan: candidate, sceneMap: inputs.sceneMap,
-                        options: options, profile: profile, database: database, emit: emit)
-                    defer { try? FileManager.default.removeItem(at: proxy.url) }
-                    let transcript = try await ReelTraitRecording.transcript(document: document, scenes: inputs.scenes, database: database)
-                    if let prediction = try await ReelModelScoring.candidate(proxy: proxy.url, id: UUID().uuidString,
-                        caption: nil, transcript: transcript, config: modelConfig, database: database, store: models) {
-                        emit("Candidate " + ReelOutcomeModel.predictedLine(prediction))
-                    }
-                }
-            } catch is CancellationError { throw CancellationError() }
-            catch { emit("Candidate scoring unavailable: \(error.localizedDescription)") }
-        }
+        // The outcome model scores the finished reel (the critic's trained line),
+        // not a throwaway proxy rendered here only to log a prediction.
         return (plan, prompt, response)
     }
 
@@ -2944,35 +2937,45 @@ actor WizardEngine {
             }
         }
         let languageName = Locale(identifier: "en").localizedString(forIdentifier: target) ?? target
-        for scene in sources {
-            try Task.checkCancellation()
-            do {
-                let rows = try await database.fetchTranscripts(videoID: scene.videoID)
-                let originals = WizardCaptionChoices.rowsNeedingTranslation(
-                    originals: rows.filter { !$0.isTranslation && $0.language != target },
-                    translations: rows.filter { $0.isTranslation && $0.language == target },
-                    ranges: rangesByVideo[scene.videoID] ?? [], padding: 1)
-                guard !originals.isEmpty else { continue }
-                emit("Captions: translating \(originals.count) lines of \(scene.videoFilename) to \(languageName)…")
-                let count: Int
-                if let translateCaptions {
-                    count = try await translateCaptions(scene.videoID, originals, target, database)
-                    emit("Captions: translated \(count) of \(originals.count) lines")
-                } else {
-                    count = try await TranscriptTranslator.translateBatched(videoID: scene.videoID, originals: originals,
-                        target: target, ai: ai, database: database, onDevice: captionOnDevice,
-                        log: { emit($0) }).segments
-                }
-                try Task.checkCancellation()
-                guard count > 0, try await database.hasTranscriptTranslation(videoID: scene.videoID, language: target) else {
-                    throw AIError.unusableResponse("The translator returned no caption lines.")
-                }
-                emit("Captions: \(scene.videoFilename) translated \(count) lines")
-            } catch {
-                if error is CancellationError { throw error }
-                try Task.checkCancellation()
-                emit("Captions: could not translate \(scene.videoFilename) to \(languageName) (\(error.userMessage)) — using the original language")
+        let ranges = rangesByVideo
+        // Each source video is its own model request: a few side by side.
+        _ = try await BoundedConcurrency.map(sources, limit: 3) { _, scene in
+            try await self.translateSourceCaptions(of: scene, ranges: ranges[scene.videoID] ?? [], target: target,
+                                                   languageName: languageName, database: database, emit: emit)
+        }
+    }
+
+    /// One source video's caption lines in the target language (see prepareCaptionTranslations).
+    private func translateSourceCaptions(of scene: SceneRecord, ranges: [(start: Double, end: Double)], target: String,
+                                         languageName: String, database: Database,
+                                         emit: @escaping @Sendable (String) -> Void) async throws {
+        try Task.checkCancellation()
+        do {
+            let rows = try await database.fetchTranscripts(videoID: scene.videoID)
+            let originals = WizardCaptionChoices.rowsNeedingTranslation(
+                originals: rows.filter { !$0.isTranslation && $0.language != target },
+                translations: rows.filter { $0.isTranslation && $0.language == target },
+                ranges: ranges, padding: 1)
+            guard !originals.isEmpty else { return }
+            emit("Captions: translating \(originals.count) lines of \(scene.videoFilename) to \(languageName)…")
+            let count: Int
+            if let translateCaptions {
+                count = try await translateCaptions(scene.videoID, originals, target, database)
+                emit("Captions: translated \(count) of \(originals.count) lines")
+            } else {
+                count = try await TranscriptTranslator.translateBatched(videoID: scene.videoID, originals: originals,
+                    target: target, ai: ai, database: database, onDevice: captionOnDevice,
+                    log: { emit($0) }).segments
             }
+            try Task.checkCancellation()
+            guard count > 0, try await database.hasTranscriptTranslation(videoID: scene.videoID, language: target) else {
+                throw AIError.unusableResponse("The translator returned no caption lines.")
+            }
+            emit("Captions: \(scene.videoFilename) translated \(count) lines")
+        } catch {
+            if error is CancellationError { throw error }
+            try Task.checkCancellation()
+            emit("Captions: could not translate \(scene.videoFilename) to \(languageName) (\(error.userMessage)) — using the original language")
         }
     }
 
@@ -3060,11 +3063,13 @@ actor WizardEngine {
                 if let chosen = timingOptions.musicTrack, music.contains(where: { $0.name == chosen }) {
                     plan.musicName = chosen
                 } else {
-                    var tracks: [(name: String, duration: Double)] = []
-                    for track in music {
+                    // Probes are memoized per file, so only a launch's first
+                    // reel pays for these; a few at a time, not one by one.
+                    let tracks: [(name: String, duration: Double)] = try await BoundedConcurrency.map(music, limit: 4) { _, track in
                         try Task.checkCancellation()
-                        tracks.append((track.name, await FFmpeg.duration(of: track.url)))
+                        return (track.name, await FFmpeg.duration(of: track.url))
                     }
+                    try Task.checkCancellation()
                     let duration = plan.clips.reduce(0.0) { $0 + ($1.end - $1.start) / max(0.1, $1.speed) }
                     plan.musicName = WizardPlanRules.musicTrack(folder: timingOptions.musicFolder,
                                                                tracks: tracks, duration: duration)
@@ -3079,14 +3084,18 @@ actor WizardEngine {
             }
             if options.nameTagsOnly == true { plan = WizardPlanRules.nameTagsOnly(plan: plan) }
             plan = WizardNameTags.renderPlan(plan, options: options)
+            // Tag text and caption translation read the same plan and wait on
+            // separate model calls: they run side by side.
+            let preparing = plan
+            async let translated: Void = WizardTiming.measure("caption translation", emit: emit, minimumSeconds: 0.05) {
+                try await self.prepareCaptionTranslations(plan: preparing, options: options, sceneMap: sceneMap,
+                                                          database: database, emit: emit)
+            }
             let tagFields = try await WizardTiming.measure("tag text", emit: emit, minimumSeconds: 0.05) {
-                try await prepareTagText(plan: plan, options: options, profile: profile,
+                try await prepareTagText(plan: preparing, options: options, profile: profile,
                                          sceneMap: sceneMap, database: database, writeMissing: !tagTextPrepared, emit: emit)
             }
-            try await WizardTiming.measure("caption translation", emit: emit, minimumSeconds: 0.05) {
-                try await prepareCaptionTranslations(plan: plan, options: options, sceneMap: sceneMap,
-                                                     database: database, emit: emit)
-            }
+            try await translated
             if options.formatPreset != "podcast" {
                 plan = await snapCutsToBeats(plan, music: music, sceneMap: sceneMap, emit: emit)
             }
@@ -3176,6 +3185,9 @@ actor WizardEngine {
                         role: "Name tag text · \(field.personKey) · \(field.field)", provenance: provenance)
                 }
             }
+            // The reel is playable now; traits, the report and the
+            // presentation critique only annotate it.
+            emit("VIDEO:\(result.url.lastPathComponent):\(result.duration.formatted(.number.precision(.fractionLength(1))))")
             // Everything after the file exists needs only its own log sink:
             // Express runs it while the next reel renders.
             let finish: WizardReelBatch.Finish = { [self] rawEmit in
@@ -3289,7 +3301,6 @@ actor WizardEngine {
             } catch is CancellationError { throw CancellationError() }
             catch { emit("Critique failed (\(error.userMessage)) — keeping the rendered reel.") }
         }
-        emit("VIDEO:\(result.url.lastPathComponent):\(result.duration.formatted(.number.precision(.fractionLength(1))))")
         emit("Video complete! \(result.url.lastPathComponent)")
     }
 
@@ -5000,11 +5011,6 @@ actor WizardEngine {
         let videoIDs = Array(Set(prepared.jobs.map(\.scene.videoID))).sorted()
         guard var takes = try? await database.fetchVoiceTakes(projectID: projectID, videoIDs: videoIDs),
               !takes.isEmpty else { return nil }
-        // A teammate's recordings: their audio comes from the team's Drive folder.
-        let fetched = await VoiceTakeDrive.shared.fetchMissing(takes, database: database)
-        if fetched > 0 { emit("Fetched \(fetched) shared voice recording\(fetched == 1 ? "" : "s")") }
-        let silent = takes.filter { !FileManager.default.fileExists(atPath: database.voiceTakeURL($0).path) }.count
-        if silent > 0 { emit("\(silent) voice recording\(silent == 1 ? " has" : "s have") no audio on this Mac and will be left out") }
         // The cuts' places on the timeline: the same slots and joins the assembly uses.
         let cards = (prepared.introCard != nil ? 1 : 0) + (prepared.outroCard != nil ? 1 : 0)
         let placeholders = (0..<(prepared.jobs.count + cards)).map { URL(fileURLWithPath: "/voice-slot-\($0)") }
@@ -5039,17 +5045,29 @@ actor WizardEngine {
                 sourceEnd: job.clip.end, speed: job.clip.speed, reelStart: slot.startTime,
                 reelDuration: slot.duration > 0 ? slot.duration : timing.outputDuration, pauses: timing.pauses, stretches: timing.stretches)))
         }
+        // Placement reads only each take's source time and length, so the
+        // recordings over other footage are dropped before any download or
+        // translation is spent on them.
+        let total = takes.count
+        let overReel = Set(VoiceOverPlacement.place(takes, in: cuts.map(\.cut)).map(\.take.id))
+        guard !overReel.isEmpty else {
+            emit("Voice over: none of the \(total) recording\(total == 1 ? "" : "s") sits over footage in this reel")
+            return nil
+        }
+        if overReel.count < total {
+            emit("Voice over: \(total - overReel.count) recording(s) left out; their footage is not in this reel")
+        }
+        takes = takes.filter { overReel.contains($0.id) }
+        // A teammate's recordings: their audio comes from the team's Drive folder.
+        let fetched = await VoiceTakeDrive.shared.fetchMissing(takes, database: database)
+        if fetched > 0 { emit("Fetched \(fetched) shared voice recording\(fetched == 1 ? "" : "s")") }
+        let silent = takes.filter { !FileManager.default.fileExists(atPath: database.voiceTakeURL($0).path) }.count
+        if silent > 0 { emit("\(silent) voice recording\(silent == 1 ? " has" : "s have") no audio on this Mac and will be left out") }
         if options.addCaptions, let target = options.effectiveCaptionLanguage, !target.isEmpty {
             takes = await VoiceOverTranscriber.translateMissing(takes, target: target, ai: ai, database: database, log: emit)
         }
         var plan = VoiceOverPlan(placed: VoiceOverPlacement.place(takes, in: cuts.map(\.cut)))
-        guard !plan.placed.isEmpty else {
-            emit("Voice over: none of the \(takes.count) recording\(takes.count == 1 ? "" : "s") sits over footage in this reel")
-            return nil
-        }
-        if plan.placed.count < takes.count {
-            emit("Voice over: \(takes.count - plan.placed.count) recording(s) left out; their footage is not in this reel")
-        }
+        guard !plan.placed.isEmpty else { return nil }
         if options.addCaptions {
             // On the joined reel's clock, where a crossfade has pulled the later
             // cuts earlier: the words stay under the voice across the join.

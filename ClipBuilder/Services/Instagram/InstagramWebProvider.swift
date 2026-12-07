@@ -51,7 +51,11 @@ nonisolated struct InstagramWebProvider: InstagramProvider {
         let (data, response) = try await URLSession.shared.data(for: request(url))
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status != 404 else {
-            throw InstagramError.fetchFailed("@\(username) doesn't exist")
+            // Instagram also answers 404 to anonymous requests for accounts
+            // that exist, so this is no proof the account is gone.
+            throw InstagramError.fetchFailed(cookieHeader == nil
+                ? "Instagram's public site didn't return @\(username) (HTTP 404). Check the spelling; if the account exists, Instagram is refusing anonymous requests. If it is your account, connect it in Settings → Instagram; otherwise add browser cookies under Advanced fetching and retry."
+                : "Instagram didn't return @\(username) (HTTP 404) even with your browser cookies. Check the spelling, or export fresh cookies under Advanced fetching; they may have expired.")
         }
         guard (200..<300).contains(status),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

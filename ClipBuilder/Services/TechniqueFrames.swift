@@ -69,15 +69,21 @@ nonisolated enum TechniqueFrames {
     /// fighters' boxes, one for the parts on a close-up of each fighter. A
     /// fighter the first call did not box is pointed at on the whole still.
     /// `whole` skips the boxes and points on the whole still only.
+    /// `tracked` are the two fighters as the fighter tracker found them at
+    /// this moment: their boxes stand in for the box call, and the pointed
+    /// spots are moved onto their joints.
     static func figures(for moment: TechniqueAnalysis.Moment, fighters: [TechniqueAnalysis.Fighter], still: Still,
                         ai: AIService, model: String? = nil, provider: String? = nil, whole: Bool = false,
+                        tracked: [TechniqueAnalysis.Who: FighterPose.Person] = [:],
                         log: (@Sendable (String) -> Void)? = nil,
                         trace: (@Sendable (String, Data) -> Void)? = nil) async throws -> [Telestration.Figure] {
         let targets = TechniqueAnalysis.targets(for: moment, fighters: fighters)
         guard !targets.isEmpty, let wide = ruled(still.jpeg) else { return [] }
         let label = FightSampling.stamp(moment.time)
         var crops: [TechniqueAnalysis.Who: CGRect] = [:]
-        if !whole {
+        if !whole, tracked.count == 2 {
+            crops = tracked.mapValues { TechniqueAnalysis.zoom($0.box, aspect: still.aspect) }
+        } else if !whole {
             do {
                 let prompt = TechniqueAnalysis.boxPrompt(moment: moment, fighters: fighters)
                 let answer = try await ai.call(prompt: prompt, task: .technique, frames: [AIFrame(jpeg: wide, label: label)],
@@ -109,7 +115,10 @@ nonisolated enum TechniqueFrames {
             for (index, frame) in (crops.isEmpty ? [frames[0]] : frames).enumerated() { trace("picture\(index + 1).jpg", frame.jpeg) }
             trace("points.txt", Data((prompt + "\n\n" + answer.text).utf8))
         }
-        let spots = TechniqueAnalysis.parseSpots(answer.text, targets: targets, crops: crops)
+        var spots = TechniqueAnalysis.parseSpots(answer.text, targets: targets, crops: crops)
+        if !tracked.isEmpty {
+            spots = TechniqueAnalysis.snapped(spots, poses: tracked.mapValues(\.pose), aspect: still.aspect)
+        }
         return TechniqueAnalysis.place(moment, spots: spots, aspect: still.aspect)
     }
 }

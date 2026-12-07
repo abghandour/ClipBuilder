@@ -108,8 +108,15 @@ nonisolated enum StrikeHighlightFinder {
     }
 
     /// Every body in one still, joints in top-left 0…1 coordinates; nil
-    /// when the detector could not run.
+    /// when the detector could not run. Read by the fighter model unless
+    /// Vision is chosen in Settings or the model cannot load.
     static func poses(_ jpeg: Data) async -> [StrikeHighlightRules.Pose]? {
+        if FighterPose.active == .fighterModel, let poses = await FighterPose.poses(jpeg: jpeg) { return poses }
+        return await visionPoses(jpeg)
+    }
+
+    /// Apple Vision's reading of a still, the fallback.
+    static func visionPoses(_ jpeg: Data) async -> [StrikeHighlightRules.Pose]? {
         guard let permit = try? await MediaWorkScheduler.current.acquire(.vision) else { return nil }
         defer { withExtendedLifetime(permit) {} }
         guard let observations = try? await DetectHumanBodyPoseRequest().perform(on: jpeg) else { return nil }
@@ -127,13 +134,17 @@ nonisolated enum StrikeHighlightFinder {
     }
 
     /// A still as RGBA bytes, for reading single pixels.
-    private struct Pixels {
+    struct Pixels {
         let width: Int, height: Int
         let bytes: [UInt8]
 
         init?(_ jpeg: Data) {
             guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
                   let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+            self.init(image)
+        }
+
+        init?(_ image: CGImage) {
             // A quarter of the still is plenty for torso colour.
             let width = max(2, image.width / 4), height = max(2, image.height / 4)
             var bytes = [UInt8](repeating: 0, count: width * height * 4)
@@ -149,6 +160,15 @@ nonisolated enum StrikeHighlightFinder {
             self.width = width
             self.height = height
             self.bytes = bytes
+        }
+
+        /// The colour at a top-left 0…1 point, each channel 0…1.
+        func rgb(_ point: CGPoint) -> FighterPose.RGB? {
+            let x = Int(point.x * CGFloat(width)), y = Int(point.y * CGFloat(height))
+            guard x >= 0, x < width, y >= 0, y < height else { return nil }
+            let at = (y * width + x) * 4
+            return FighterPose.RGB(red: Double(bytes[at]) / 255, green: Double(bytes[at + 1]) / 255,
+                                   blue: Double(bytes[at + 2]) / 255)
         }
 
         /// Whether the pixel at a top-left 0…1 point is skin coloured, by
@@ -167,7 +187,7 @@ nonisolated enum StrikeHighlightFinder {
 
     /// The share of skin among points spread over the torso (shoulders to
     /// hips, away from its edges); nil when the torso is not all seen.
-    private static func bareTorso(_ joints: [StrikeHighlightRules.Joint: CGPoint], in pixels: Pixels) -> CGFloat? {
+    static func bareTorso(_ joints: [StrikeHighlightRules.Joint: CGPoint], in pixels: Pixels) -> CGFloat? {
         guard let leftShoulder = joints[.leftShoulder], let rightShoulder = joints[.rightShoulder],
               let leftHip = joints[.leftHip], let rightHip = joints[.rightHip] else { return nil }
         var skin = 0, read = 0

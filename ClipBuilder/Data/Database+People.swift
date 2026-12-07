@@ -26,7 +26,8 @@ nonisolated struct PeopleMergeSnapshot: Sendable {
 
     /// Person-key columns in the fight tables; merges re-point them too.
     static let fightKeyColumns = [("fight_events", "fighter_key"), ("fight_events", "target_key"),
-                                  ("fight_outcomes", "winner_key"), ("fight_outcomes", "loser_key")]
+                                  ("fight_outcomes", "winner_key"), ("fight_outcomes", "loser_key"),
+                                  ("fighter_bindings", "person_key")]
 }
 
 extension Database {
@@ -160,6 +161,8 @@ extension Database {
             try connection.execute("DELETE FROM scene_tags WHERE tag = ?", [.text(person.tag)])
             try connection.execute("UPDATE person_markers SET person_id = NULL WHERE person_id = ?",
                                    [.integer(person.id)])
+            // A fix naming them would bind a track to a key nobody has.
+            try connection.execute("DELETE FROM fighter_bindings WHERE person_key = ?", [.text(person.key)])
             try connection.execute("DELETE FROM people WHERE id = ?", [.integer(person.id)])
         }
     }
@@ -483,6 +486,13 @@ extension Database {
             try moveVoiceProfiles(from: from.key, to: to?.key, videoID: videoID)
             try connection.execute("UPDATE person_markers SET person_id = ? WHERE video_id = ? AND person_id = ?",
                                    [to.map { .integer($0.id) } ?? .null, .integer(videoID), .integer(from.id)])
+            if let to {
+                try connection.execute("UPDATE fighter_bindings SET person_key = ? WHERE video_id = ? AND person_key = ?",
+                                       [.text(to.key), .integer(videoID), .text(from.key)])
+            } else {
+                try connection.execute("DELETE FROM fighter_bindings WHERE video_id = ? AND person_key = ?",
+                                       [.integer(videoID), .text(from.key)])
+            }
 
             if let to {
                 try mergePeopleRoster(videoID: videoID, from: from, to: to)

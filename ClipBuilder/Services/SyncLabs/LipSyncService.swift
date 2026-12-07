@@ -40,6 +40,21 @@ nonisolated struct LipSyncService: Sendable {
         do { return try SyncLabsKeychain().read()?.isEmpty == false } catch { return nil }
     }
 
+    /// `keyState` read once and kept until Settings saves or removes the key.
+    /// For code that runs while views draw: each keychain read of an ad-hoc
+    /// build can raise a password prompt.
+    @MainActor static var rememberedKeyState: Bool? {
+        if let memo = KeyStateMemo.value { return memo }
+        if KeyStateMemo.observer == nil {
+            KeyStateMemo.observer = NotificationCenter.default.addObserver(forName: keyChanged, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { KeyStateMemo.value = nil }
+            }
+        }
+        let state = keyState
+        KeyStateMemo.value = .some(state)
+        return state
+    }
+
     /// Replaces `reel` with its lip-synced version. Throws without touching it when anything fails.
     @concurrent
     func sync(reel: URL, model: LipSync.Model, scratch: URL,
@@ -298,4 +313,9 @@ nonisolated struct LipSyncService: Sendable {
             sourceEnd: request.sourceEnd, model: model.rawValue, created: Date(), cues: request.cues, fingerprint: fingerprint), in: directory)
         NotificationCenter.default.post(name: LipSyncTakes.changed, object: nil)
     }
+}
+
+@MainActor private enum KeyStateMemo {
+    static var value: Bool??
+    static var observer: NSObjectProtocol?
 }

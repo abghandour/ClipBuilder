@@ -1317,7 +1317,8 @@ actor Analyzer {
 
     nonisolated static func fightScorePrompt(domain: String, windowStart: Double, windowEnd: Double,
                                          roster: [VideoPersonRecord], hasReferences: Bool,
-                                         corrections: [FightCorrectionRecord] = [], lessons: [String] = []) -> String {
+                                         corrections: [FightCorrectionRecord] = [], lessons: [String] = [],
+                                         motionHints: [String] = []) -> String {
         let fighters = roster.isEmpty
             ? "  (nobody identified yet — use \"unknown\" for every event)"
             : roster.map { person in
@@ -1330,12 +1331,18 @@ actor Analyzer {
         let referenceNote = hasReferences
             ? "\nA cropped REFERENCE image of each fighter is attached first (labeled \"FIGHTER REFERENCE — <name> (key ...)\"). Study each fighter's kit — shorts color/pattern, waistband text, gloves, tattoos, hair, build — and use it to tell them apart in the action frames. Fighters move around the cage and switch sides between frames; identify them by their KIT and body, never by which side of the frame they are on.\n"
             : ""
+        let motionNote = motionHints.isEmpty ? "" : """
+
+        MOTION TRACKING: a body tracker measured the fighters' limbs at ten stills a second. It found a hand or foot moving fast toward the other fighter at these times. It cannot see contact, misses some strikes and also fires on feints, so treat each as a place to look closely, never as an event by itself:
+        \(motionHints.map { "  - " + $0 }.joined(separator: "\n"))
+
+        """
         return """
         You are scoring the FIGHT ACTION in a \(domain) video and attributing every action to the correct fighter. The footage from \(String(format: "%.1f", windowStart))s to \(String(format: "%.1f", windowEnd))s is shown as stills: four a second while the fighters are in reach, one a second while they stand apart. Each image is a sheet of consecutive stills, read left to right then top to bottom. Every still carries its timestamp in its top left corner, and the image label lists them in the same order. Read the stills as a film strip: a limb chambered in one still, extended into the opponent in the next and withdrawn in the one after is ONE strike.
         \(referenceNote)
         FIGHTERS — attribute every event to one of these keys:
         \(fighters)
-        \(FightCorrections.promptNotes(for: (windowStart, windowEnd), corrections: corrections, roster: roster) ?? "")
+        \(FightCorrections.promptNotes(for: (windowStart, windowEnd), corrections: corrections, roster: roster) ?? "")\(motionNote)
 
         Go through the stills in order and log EVERY scoring action as its own event. A minute of stand-up fighting normally holds 10 to 30 strikes; three or four events for a busy window means most of it was skipped. Action types:
         \(actions)
@@ -1472,6 +1479,12 @@ actor Analyzer {
                        : " (\(referenceFrames.count) visual reference(s))"))
             }
 
+            // The fighter tracker's strike candidates, when the fighter model
+            // is on (docs/Fighter-Tracking-Plan.md, phase 4).
+            let tracking = FighterPose.active == .fighterModel ? FightTrackingContext(
+                fighters: (try? await FighterTracking.roster(database: database, videoID: video.id)) ?? [],
+                fixes: (try? await database.fetchFighterBindings(videoID: video.id).map(\.fix)) ?? [],
+                aspect: video.width > 0 && video.height > 0 ? CGFloat(video.width) / CGFloat(video.height) : 16.0 / 9) : nil
             let url = video.url, videoID = video.id, filename = video.filename
             let domain = profile.effectiveDomain
             let windowCount = windows.count
@@ -1481,7 +1494,7 @@ actor Analyzer {
                     url: url, videoID: videoID, window: window, position: "\(index + 1)/\(windowCount)",
                     domain: domain, roster: roster, referenceFrames: referenceFrames,
                     validKeys: validKeys, keyByName: keyByName, model: model, provider: provider,
-                    corrections: corrections, lessons: lessons, log: log)
+                    corrections: corrections, lessons: lessons, tracking: tracking, log: log)
             }
             // A window that timed out or came back unreadable gets one more
             // try, alone, once the others are done. Not when every window
@@ -1495,7 +1508,7 @@ actor Analyzer {
                         url: url, videoID: videoID, window: windows[index], position: "\(index + 1)/\(windowCount)",
                         domain: domain, roster: roster, referenceFrames: referenceFrames,
                         validKeys: validKeys, keyByName: keyByName, model: model, provider: provider,
-                        corrections: corrections, lessons: lessons, log: log)
+                        corrections: corrections, lessons: lessons, tracking: tracking, log: log)
                 }
             }
             var events: [FightEventRecord] = []
@@ -1600,6 +1613,13 @@ actor Analyzer {
         var sparseSeconds = 0.0
     }
 
+    /// What the fighter tracker needs to find strike candidates in a window.
+    nonisolated struct FightTrackingContext: Sendable {
+        var fighters: [FighterTracks.Fighter]
+        var fixes: [FighterTracks.Fix]
+        var aspect: CGFloat
+    }
+
     /// Score one window: read the fighters' distance, sample it, ask the
     /// model. Only cancellation throws; any other failure is a `.failed`
     /// window so the remaining windows still run.
@@ -1608,9 +1628,11 @@ actor Analyzer {
                                   validKeys: Set<String>, keyByName: [String: String],
                                   model: String?, provider: String?,
                                   corrections: [FightCorrectionRecord], lessons: [String],
+                                  tracking: FightTrackingContext? = nil,
                                   log: @escaping @Sendable (String) -> Void) async throws -> FightWindowScore {
         let probes = try await FightFrameSheets.probes(url: url, window: window)
-        let far = FightSampling.farRanges(probes: probes.readings)
+        let far = FightSampling.farRanges(probes: probes.readings,
+                                          minimumRun: probes.tracked ? FightSampling.trackedFarRun : FightSampling.minFarRun)
         let sheets = FightSampling.sheets(FightSampling.timestamps(window: window, far: far))
         let extraction = await FightFrameSheets.frames(url: url, sheets: sheets, cached: probes.stills)
         try Task.checkCancellation()
@@ -1622,9 +1644,16 @@ actor Analyzer {
         let frames = extraction.frames
         log(String(format: "Scoring fight action %@ [%.1fs–%.1fs]: %d stills on %d sheets…",
                    position, window.start, window.end, sheets.reduce(0) { $0 + $1.count }, frames.count))
+        var hints: [String] = []
+        if let tracking {
+            hints = await StrikeCandidates.hints(url: url, range: window.start...max(window.start, window.end),
+                                                 fighters: tracking.fighters, fixes: tracking.fixes, aspect: tracking.aspect)
+            try Task.checkCancellation()
+            if !hints.isEmpty { log("Window \(position): \(hints.count) strike candidate(s) from fighter tracking") }
+        }
         let prompt = Self.fightScorePrompt(domain: domain, windowStart: window.start, windowEnd: window.end,
                                            roster: roster, hasReferences: !referenceFrames.isEmpty,
-                                           corrections: corrections, lessons: lessons)
+                                           corrections: corrections, lessons: lessons, motionHints: hints)
         do {
             let response = try await callThinningFrames(prompt: prompt, auxiliary: referenceFrames,
                                                         sampled: frames, model: model, provider: provider, log: log)

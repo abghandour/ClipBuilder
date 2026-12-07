@@ -237,6 +237,8 @@ nonisolated enum SyncMapping {
 
     static func isLocalField(_ key: String) -> Bool {
         let key = key.lowercased()
+        // Bumper choices name a file inside the shared library, the same on every Mac.
+        if key.hasSuffix("librarypath") { return false }
         return key == "path" || key.hasSuffix("path") || key.hasSuffix("paths") || key == "videofile" || key == "sourcefolder" || key == "source_folder" || key == "fontfile" || key == "exemplar_frames"
     }
 

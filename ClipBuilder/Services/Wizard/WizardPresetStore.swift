@@ -22,6 +22,7 @@ nonisolated enum WizardPresetStore {
         "projectID", "sourceSceneSelection", "sourcesRestricted", "selectedRunIDs", "sourcePeople",
         "favoritesOnly", "stackLevel", "sourceProfile", "sourceVideoPaths", "sourceSceneIDs",
         "templateJSON", "templateLabel", "pinnedOverlayText", "modelOverride", "aiInstructions",
+        "recipeID", "recipeVersion",
     ]
 
     static func lastUsedKey(profileName: String) -> String { "wizard.\(profileName).presetName" }
@@ -55,6 +56,8 @@ nonisolated enum WizardPresetStore {
     /// An explicit default replaces a previous choice; an absent key leaves it alone.
     static let nullableFields: Set<String> = [
         "captionStyleID", "captionPosition", "speakerCaptionPositions", "captionLanguage",
+        // Both null: Automatic on-screen text.
+        "addCaptions", "enableTextOverlays",
         "strikeHighlights", "strikeImpactFreeze", "strikeSlowMotion", "strikeFlash", "slowIntoContact", "slowIntoContactStrength", "flashOnContact", "removeFillerWords", "drawnPauses", "strikeHighlightStyle", "pauseOnContact", "pauseOnContactSeconds",
         "introBumperLibraryPath", "outroBumperLibraryPath",
         "nameTagContent", "nameTagStyle", "nameTagStyleID", "nameTagPosition", "safe_area_platforms",

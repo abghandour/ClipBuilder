@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Headless linear render engine — the Swift port of video.py's wizard path:
 /// trim → normalize to 1080x1920@30 → concat with xfade transitions → music
@@ -330,10 +331,56 @@ actor RenderEngine {
     /// left is the content box. Returns nil when the content effectively
     /// fills the frame or detection is unreliable (dark footage).
     func detectContentBox(source: URL, start: Double, duration: Double) async -> ContentBox? {
+        let key = ContentBoxKey(source: source, start: start, duration: duration)
+        if let key, let cached = Self.contentBoxes.withLock({ $0[key] }) { return cached }
+        let (box, sampled) = await measureContentBox(source: source, start: start, duration: duration)
+        // Only a full sample of a file that did not change meanwhile is kept:
+        // a cancelled or partly unreadable probe is asked again next time.
+        if let key, sampled, !Task.isCancelled, ContentBoxKey(source: source, start: start, duration: duration) == key {
+            Self.contentBoxes.withLock { cache in
+                if cache.count >= Self.contentBoxLimit { cache.removeAll() }
+                cache[key] = .some(box)
+            }
+        }
+        return box
+    }
+
+    /// Detection results by file version and range: a take's clips, its
+    /// re-renders, rough cuts and Regenerate ask for the same ranges.
+    private static let contentBoxes = Mutex<[ContentBoxKey: ContentBox?]>([:])
+    private static let contentBoxLimit = 4_000
+    /// Frames sampled across the range; a probe that got fewer is not cached.
+    private static let contentBoxSamples = 5
+
+    private nonisolated struct ContentBoxKey: Hashable, Sendable {
+        var path: String
+        var file: UInt64
+        var size: UInt64
+        var modified: Date
+        var start: Double
+        var duration: Double
+
+        /// The file itself (links followed), so a replaced file is a new key.
+        init?(source: URL, start: Double, duration: Double) {
+            let resolved = source.resolvingSymlinksInPath().standardizedFileURL
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: resolved.path),
+                  let modified = attributes[.modificationDate] as? Date,
+                  let size = (attributes[.size] as? NSNumber)?.uint64Value else { return nil }
+            path = resolved.path
+            file = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+            self.size = size
+            self.modified = modified
+            self.start = start
+            self.duration = duration
+        }
+    }
+
+    /// The box and whether every sampled frame decoded (a result worth keeping).
+    private func measureContentBox(source: URL, start: Double, duration: Double) async -> (ContentBox?, Bool) {
         let frames: [(pixels: [UInt8], width: Int, height: Int)] =
             await withTaskGroup(of: (pixels: [UInt8], width: Int, height: Int)?.self) { group in
-                for i in 0..<5 {
-                    let t = start + duration * (0.1 + 0.8 * Double(i) / 4.0)
+                for i in 0..<Self.contentBoxSamples {
+                    let t = start + duration * (0.1 + 0.8 * Double(i) / Double(Self.contentBoxSamples - 1))
                     group.addTask {
                         await ThumbnailService.grayscaleFrame(url: source, at: t, width: 256)
                     }
@@ -344,11 +391,13 @@ actor RenderEngine {
                 }
                 return collected
             }
-        guard let first = frames.first else { return nil }
+        // A probe that lost frames (cancelled, file still arriving) still answers, but is not kept.
+        let complete = frames.count == Self.contentBoxSamples
+        guard let first = frames.first else { return (nil, false) }
         let width = first.width
         let height = first.height
-        guard width > 0, height > 0,
-              frames.allSatisfy({ $0.width == width && $0.height == height }) else { return nil }
+        guard frames.allSatisfy({ $0.width > 0 && $0.height > 0 }) else { return (nil, false) }
+        guard frames.allSatisfy({ $0.width == width && $0.height == height }) else { return (nil, complete) }
 
         // A row/column is "lit" if any sampled frame has a pixel above the
         // compression-noise floor there.
@@ -372,22 +421,22 @@ actor RenderEngine {
               let bottom = rowMax.lastIndex(where: { $0 > threshold }),
               let left = columnMax.firstIndex(where: { $0 > threshold }),
               let right = columnMax.lastIndex(where: { $0 > threshold }),
-              bottom > top, right > left else { return nil }
+              bottom > top, right > left else { return (nil, complete) }
 
         // Inset one sample pixel so soft bar edges don't leave a seam.
         let contentWidth = Double(right - left - 1)
         let contentHeight = Double(bottom - top - 1)
         // Unreliable when almost everything is black (night footage, fades).
-        guard contentWidth >= Double(width) * 0.2, contentHeight >= Double(height) * 0.2 else { return nil }
+        guard contentWidth >= Double(width) * 0.2, contentHeight >= Double(height) * 0.2 else { return (nil, complete) }
         // No meaningful bars — don't add a useless crop stage.
-        guard contentWidth < Double(width) * 0.94 || contentHeight < Double(height) * 0.94 else { return nil }
+        guard contentWidth < Double(width) * 0.94 || contentHeight < Double(height) * 0.94 else { return (nil, complete) }
         // The sample preserves the source aspect, so content aspect is
         // directly measurable in sample pixels.
-        return ContentBox(x: Double(left + 1) / Double(width),
-                          y: Double(top + 1) / Double(height),
-                          w: contentWidth / Double(width),
-                          h: contentHeight / Double(height),
-                          aspect: contentWidth / contentHeight)
+        return (ContentBox(x: Double(left + 1) / Double(width),
+                           y: Double(top + 1) / Double(height),
+                           w: contentWidth / Double(width),
+                           h: contentHeight / Double(height),
+                           aspect: contentWidth / contentHeight), complete)
     }
 
     // MARK: - Concatenation

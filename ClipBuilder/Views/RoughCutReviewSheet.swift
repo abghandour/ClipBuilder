@@ -125,7 +125,8 @@ struct RoughCutReviewSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 4) {
-                Text(review.cuts.count == 1 ? "Rough cut" : "\(review.cuts.count) rough cuts")
+                Text(review.extras.maxSeconds.map { "First \(Int($0)) s preview" + (review.cuts.count == 1 ? "" : " · \(review.cuts.count) cuts") }
+                     ?? (review.cuts.count == 1 ? "Rough cut" : "\(review.cuts.count) rough cuts"))
                     .font(.headline)
                     .lineLimit(1).fixedSize()
                 Text(hasOverlays

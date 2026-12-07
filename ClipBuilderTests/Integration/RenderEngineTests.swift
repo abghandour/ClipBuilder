@@ -204,5 +204,13 @@ struct RenderEngineTests {
         #expect(box.h > 0.4 && box.h < 0.6, "box.h = \(box.h)")
         #expect(box.x < 0.05, "box.x = \(box.x)")
         #expect(box.w > 0.95, "box.w = \(box.w)")
+        // A repeat ask is answered from the cache; a new file at the same
+        // path (another size and date) is measured again.
+        let again = try #require(await render.detectContentBox(source: letterboxed, start: 0, duration: 3))
+        #expect(again.y == box.y && again.h == box.h)
+        let plain = try await FixtureVideo.make(in: temp.url)
+        try FileManager.default.removeItem(at: letterboxed)
+        try FileManager.default.copyItem(at: plain, to: letterboxed)
+        #expect(await render.detectContentBox(source: letterboxed, start: 0, duration: 3) == nil)
     }
 }

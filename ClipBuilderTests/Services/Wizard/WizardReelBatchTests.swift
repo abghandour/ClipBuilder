@@ -61,6 +61,57 @@ struct WizardReelBatchTests {
         #expect(waiting.withLock { $0 } == [1])
     }
 
+    /// The results sheet opens on `rendered`: after the last render, while
+    /// the finishes are still writing (they wait for it), and only once.
+    @Test func renderedRunsOnceBeforeTheFinishesEnd() async throws {
+        let journal = Journal()
+        let shown = Gate()
+        try await WizardReelBatch.run(count: 2, render: { index in
+            journal.add("render \(index)")
+            return { _ in
+                await shown.wait()
+                journal.add("finish \(index)")
+            }
+        }, finishEmit: { _, _ in }, rendered: {
+            journal.add("rendered")
+            await shown.openUp()
+        })
+        let events = journal.all
+        func position(_ event: String) throws -> Int { try #require(events.firstIndex(of: event)) }
+        #expect(events.filter { $0 == "rendered" }.count == 1)
+        #expect(try position("render 1") < position("rendered"))
+        #expect(try position("rendered") < position("finish 0"))
+        #expect(try position("rendered") < position("finish 1"))
+    }
+
+    /// Nothing left to finish: the caller's completion shows the reels.
+    @Test func renderedIsSkippedWithNothingToFinish() async throws {
+        let journal = Journal()
+        try await WizardReelBatch.run(count: 2, render: { _ in nil },
+                                      finishEmit: { _, _ in }, rendered: { journal.add("rendered") })
+        #expect(journal.all.isEmpty)
+    }
+
+    /// Reel 0 rendered and is still finishing when reel 1 fails: the
+    /// failure is reported, the sheet is not opened early.
+    @Test func renderedIsSkippedWhenARenderFails() async throws {
+        struct RenderFailed: Error {}
+        let journal = Journal()
+        let finishing = Gate()
+        await #expect(throws: RenderFailed.self) {
+            try await WizardReelBatch.run(count: 2, render: { index in
+                if index == 1 { throw RenderFailed() }
+                return { _ in
+                    await finishing.wait()
+                    journal.add("finish 0")
+                }
+            }, finishEmit: { _, _ in }, waiting: { _ in
+                Task { await finishing.openUp() }
+            }, rendered: { journal.add("rendered") })
+        }
+        #expect(journal.all == ["finish 0"])
+    }
+
     @Test func aRenderFailureStopsRenderingButLetsEarlierFinishesComplete() async throws {
         struct RenderFailed: Error {}
         let journal = Journal()

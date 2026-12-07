@@ -30,6 +30,25 @@ struct InstagramServiceTests {
         #expect(web.profileCalls == 0)
     }
 
+    @Test("A connected account whose token cannot be read never falls back to the public site")
+    func unreadableTokenDoesNotUseWeb() async throws {
+        let web = InstagramWebSpy()
+        let service = InstagramService(ai: AIService(config: AIConfig()), readToken: { _ in nil },
+                                       makeWebProvider: { _ in web })
+        let temp = try await TempDatabase()
+        do {
+            _ = try await service.refreshAccount(username: "PeaceGrappler", kind: "own", database: temp.database,
+                                                 settings: connectedSettings(), limit: 4, log: { _ in })
+            Issue.record("Expected an unreadable-token failure")
+        } catch InstagramError.reconnectRequired(let detail) {
+            #expect(detail.contains("@PeaceGrappler is connected, but its saved token can't be read"))
+            #expect(InstagramError.reconnectRequired(detail).description.hasSuffix("Reconnect in Settings → Instagram"))
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+        #expect(web.profileCalls == 0)
+    }
+
     @Test("Permission failure during discovery retains the Graph message")
     func discoveryPermissionFailure() async throws {
         let transport = InstagramTestTransport([

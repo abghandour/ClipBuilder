@@ -42,6 +42,9 @@ nonisolated enum FightSampling {
     static let farGap = 0.7
     /// Distance must hold this long before the rate drops.
     static let minFarRun = 3.0
+    /// The same when the fighter model read the distance: it finds both
+    /// fighters in about 9 of 10 frames, against about half for Vision.
+    static let trackedFarRun = 2.0
     /// The dense rate resumes this long before the fighters close again and
     /// lasts this long after they part.
     static let farMargin = 0.5
@@ -81,11 +84,12 @@ nonisolated enum FightSampling {
 
     /// Stretches where every reading confirmed distance for `minFarRun`,
     /// pulled in by `farMargin` at both ends. A nil or close reading ends a run.
-    static func farRanges(probes: [(time: Double, gap: Double?)], interval: Double = probeInterval) -> [Range] {
+    static func farRanges(probes: [(time: Double, gap: Double?)], interval: Double = probeInterval,
+                          minimumRun: Double = minFarRun) -> [Range] {
         var ranges: [Range] = []
         var run: Range?
         func close() {
-            if let run, run.end - run.start >= minFarRun {
+            if let run, run.end - run.start >= minimumRun {
                 ranges.append((run.start + farMargin, run.end - farMargin))
             }
             run = nil

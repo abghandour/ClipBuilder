@@ -57,7 +57,12 @@ struct WizardRunResults: Identifiable {
 final class AppStore {
     // MARK: - State
 
-    var settings: AppSettings { didSet { updateBugReportContext() } }
+    var settings: AppSettings {
+        didSet {
+            updateBugReportContext()
+            FighterPose.backend = FighterPose.Backend(setting: settings.ai.bodyDetector)
+        }
+    }
     var editingDefaults: ProfileEditingDefaults {
         activeProfile.editing ?? ProfileEditingDefaults(seedingFrom: settings)
     }
@@ -361,6 +366,8 @@ final class AppStore {
     /// cached Builder preview of a clip that draws them is not replayed stale.
     var strikeHighlightRevision = 0
     var telestrationRevision = 0
+    /// Bumped when fighter fixes change here or arrive from a teammate.
+    var fighterBindingRevision = 0
     /// Videos whose fight-scoring pass is running right now.
     var fightScoringJobsInFlight: Set<Int64> = []
     /// The fight events (by video) whose highlight an HD job is working
@@ -541,6 +548,13 @@ final class AppStore {
     /// The open Express step. Kept here, not in the page, so it survives
     /// the page being rebuilt (Express → Full → Express).
     var miniStep: MiniWizardFlow.Card = .source
+    /// Bumps when a wizard switches recipe, so the shelves redraw.
+    var recipesRevision = 0
+    /// One recipe migration or seeding at a time; the shelf and gallery both ask.
+    var ensuringVideoRecipes = false
+    var ensureVideoRecipesAgain = false
+    /// A recipe the gallery asked a wizard to apply.
+    var pendingRecipe: PendingRecipe?
     var miniRun: MiniWizardRun? {
         get { miniRuns[miniFootageKind] }
         set { miniRuns[miniFootageKind] = newValue }
@@ -1004,6 +1018,7 @@ final class AppStore {
          ai: AIService, database: Database? = nil, instagramService: InstagramService? = nil,
          startWatcher: Bool = false, openProfile: Bool = false) {
         self.settings = settings
+        FighterPose.backend = FighterPose.Backend(setting: settings.ai.bodyDetector)
         self.profiles = profiles
         activeProfile = active
         wizardMode = WizardMode.remembered(profileName: active.profileName)
@@ -1349,6 +1364,7 @@ final class AppStore {
         pendingWizardAssistantRequest = nil
         assistant.reset()
         pendingExpressSourcePath = nil
+        pendingRecipe = nil
         pendingWizardTemplate = nil
         wizardPromptRequests = [:]
         pendingWizardSelectionReview = nil

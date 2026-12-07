@@ -137,8 +137,9 @@ struct WizardView: View {
     @State private var transcriptVideoIDs: Set<Int64> = []
     @State private var pendingDispatch: PendingDispatch?
     /// Presets and per-profile memory for the answers (Express parity).
-    @State var presetSheet: PresetSheet?
     @State var presetTitle = "Settings"
+    /// The answers in a recipe's shape, refreshed with the title.
+    @State var recipeCurrent: [String: JSONSetting] = [:]
     @State private var answersProfile: String?
     private let defaultsChanged = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
         .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
@@ -647,38 +648,14 @@ struct WizardView: View {
             // Only a real change refreshes the title; an identical write posts nothing.
             if WizardMemory.remember(profile: store.activeProfile, renderSettings: runRenderSettings, pacing: runPacing) {
                 refreshPresetTitle()
+            } else {
+                // The brief and other recipe-only answers are not preset fields.
+                refreshRecipeCurrent()
             }
         }
-        .sheet(item: $presetSheet) { sheet in
-            let profileName = store.activeProfile.profileName
-            let lastUsed = UserDefaults.standard.string(forKey: WizardPresetStore.lastUsedKey(profileName: profileName))
-            switch sheet {
-            case .save:
-                PresetSaveSheet(title: "Save Wizard Settings", lastUsed: lastUsed,
-                                presets: { store.wizardPresets(profileName: profileName) },
-                                make: { name in
-                                    WizardPreset(name: name, savedAt: Date(), settings: WizardPresetStore.presetFields(
-                                        WizardMemory.capture(profile: store.activeProfile, renderSettings: runRenderSettings, pacing: runPacing)))
-                                },
-                                persist: { store.saveWizardPresets($0, profileName: profileName) }) { preset in
-                    WizardPresetStore.rememberLoaded(.init(name: preset.name, settings: preset.settings), profileName: profileName)
-                    refreshPresetTitle()
-                }
-            case .load:
-                PresetLoadSheet(title: "Load Wizard Settings", lastUsed: lastUsed,
-                                presets: { store.wizardPresets(profileName: profileName) },
-                                persist: { store.saveWizardPresets($0, profileName: profileName) },
-                                summary: WizardPresetStore.summary,
-                                onLoad: { preset in loadPreset(preset) },
-                                onRenamed: { oldName, newName in
-                                    guard let tracked = WizardPresetStore.loaded(profileName: profileName), tracked.name == oldName else { return }
-                                    WizardPresetStore.rememberLoaded(newName.map { .init(name: $0, settings: tracked.settings) }, profileName: profileName)
-                                    refreshPresetTitle()
-                                },
-                                imports: ("From the Express tab",
-                                          WizardPresetBridge.wizardPresets(from: store.expressPresets(profileName: profileName))))
-            }
-        }
+        .onChange(of: runRenderSettings) { _, _ in refreshRecipeCurrent() }
+        .onChange(of: runPacing) { _, _ in refreshRecipeCurrent() }
+        .onChange(of: store.pendingRecipe, initial: true) { _, _ in applyPendingRecipe() }
         .onChange(of: pageVisible) { _, visible in if !visible { rememberAnswers() } }
         .onDisappear(perform: rememberAnswers)
     }
@@ -701,12 +678,20 @@ struct WizardView: View {
         }
         answersProfile = profile.profileName
         refreshPresetTitle()
+        applyPendingRecipe()
     }
 
     func refreshPresetTitle() {
         let loaded = WizardPresetStore.loaded(profileName: store.activeProfile.profileName)
         presetTitle = WizardPresetStore.cardTitle(loaded: loaded,
             current: WizardMemory.capture(profile: store.activeProfile, renderSettings: runRenderSettings, pacing: runPacing))
+        refreshRecipeCurrent()
+    }
+
+    /// The shelf's "changes from the recipe" read this; assigned only on a change.
+    func refreshRecipeCurrent() {
+        let captured = recipeCapture()
+        if captured != recipeCurrent { recipeCurrent = captured }
     }
 
     func loadPreset(_ preset: WizardPreset) {
@@ -719,20 +704,77 @@ struct WizardView: View {
         refreshPresetTitle()
     }
 
-    /// Save the current answers under a name, or bring back a saved set.
-    var presetButtons: some View {
-        HStack(spacing: Theme.spaceS) {
-            Button { presetSheet = .save } label: {
-                Label("Save…", systemImage: "square.and.arrow.down").lineLimit(1).fixedSize()
+    /// The answers as a recipe sees them: the preset fields plus the AI instructions.
+    func recipeCapture() -> [String: JSONSetting] {
+        var settings = AISettingsPreferences.wizard(defaults: .standard, profile: store.activeProfile)
+        if let runRenderSettings { settings["renderSettings"] = JSONSetting.dictionaryValue(runRenderSettings) }
+        if let runPacing { settings["pacing"] = JSONSetting.dictionaryValue(runPacing) }
+        var fields = VideoRecipes.recipeFields(settings)
+        // An empty brief is an answer: re-applying a recipe that asks for it keeps it empty.
+        if settings["aiInstructions"] != nil, fields["aiInstructions"] == nil { fields["aiInstructions"] = .string("") }
+        return fields
+    }
+
+    /// A recipe, its asks or a revert write the answers.
+    func writeRecipeSettings(_ settings: [String: JSONSetting]) {
+        let profileName = store.activeProfile.profileName
+        let fields = VideoRecipes.recipeFields(settings)
+        // Answers pasted from another run win over what is written here, so
+        // they take the recipe's values too (in the options' own shapes).
+        // Format and pacing stay: the run's values set below already win.
+        // Key by key: a value the options cannot hold (Automatic on-screen
+        // text is null, the options' captions a plain Bool) is skipped alone
+        // instead of dropping every other change with it.
+        if var pasted = AISettingsJSON.decode([String: JSONSetting].self, pastedSnapshot) {
+            let shaped = RecipeOptions.optionShaped(fields)
+            var changed = false
+            // A key the pasted run left unset (an optional it had off) takes
+            // the recipe's value too; a key the options do not read is skipped.
+            func fingerprint(_ fields: [String: JSONSetting]) -> Data? {
+                guard let options = RecipeOptions.decode(fields) else { return nil }
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = .sortedKeys
+                return try? encoder.encode(options)
             }
-            .help("Save these settings under a name")
-            Button { presetSheet = .load } label: {
-                Label("Load…", systemImage: "tray.and.arrow.up").lineLimit(1).fixedSize()
+            var before = fingerprint(pasted)
+            for (key, value) in shaped.sorted(by: { $0.key < $1.key })
+            where key != "renderSettings" && key != "pacing" && pasted[key] != value {
+                var trial = pasted
+                trial[key] = value
+                guard let after = fingerprint(trial), after != before else { continue }
+                pasted = trial
+                before = after
+                changed = true
             }
-            .help("Load, rename or delete saved settings")
+            if let brief = settings["aiInstructions"]?.string, brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               pasted["aiInstructions"] != nil {
+                pasted["aiInstructions"] = nil
+                changed = true
+            }
+            if changed, let encoded = AISettingsJSON.encode(pasted) { pastedSnapshot = encoded }
         }
-        .controlSize(.small)
-        .disabled(store.isWizardRunning)
+        AISettingsPreferences.write(fields, kind: .wizard,
+                                    scopes: [.options, .prompts], profileName: profileName,
+                                    defaults: .standard, recordSnapshot: false)
+        // An emptied brief is an answer too; the recipe shape leaves it out.
+        if let brief = settings["aiInstructions"]?.string, brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            UserDefaults.standard.set("", forKey: "wizard.aiInstructions")
+        }
+        if let render: RenderSettings = settings["renderSettings"]?.decodeValue() { runRenderSettings = render }
+        if let pacing: EditPacing = settings["pacing"]?.decodeValue() { runPacing = pacing }
+        loadCaptionChoices()
+        refreshPresetTitle()
+    }
+
+    /// "Use in AI Wizard" from Resources › Recipes.
+    func applyPendingRecipe() {
+        guard let pending = store.pendingRecipe, !pending.express, !store.isWizardRunning,
+              answersProfile == store.activeProfile.profileName,
+              let recipe = store.videoRecipe(id: pending.id) else { return }
+        store.pendingRecipe = nil
+        writeRecipeSettings(VideoRecipes.applied(recipe, over: recipeCapture()))
+        store.setActiveRecipe(recipe, express: false)
+        open(.settings)
     }
 
     var reviewWorkflow: WizardWorkflow {
@@ -1581,15 +1623,15 @@ struct WizardView: View {
         if needsFootageProposal { startGeneration(); return }
         guard canGenerate, !isFindingFootage else { return }
         let options = formOptions()
-        if capabilities.sources == .podcastRecording { store.runWizard(options: options) }
-        else { store.findWizardMoments(options: options, presentReview: false) }
+        if capabilities.sources == .podcastRecording { store.runWizard(options: store.stampingRecipe(options, express: false)) }
+        else { store.findWizardMoments(options: store.stampingRecipe(options, express: false), presentReview: false) }
     }
 
     private func runWizard() {
         guard canGenerate, !isFindingFootage else { return }
         var options = formOptions()
         options.workflow = .automatic
-        store.runWizard(options: options)
+        store.runWizard(options: store.stampingRecipe(options, express: false))
     }
 
     private func formOptions() -> WizardOptions {

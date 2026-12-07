@@ -155,6 +155,12 @@ nonisolated struct SyncTable: Sendable, Equatable {
                       "provider", "model", "created_at", "updated_at"],
             integers: ["video_id"], reals: ["range_start", "range_end", "created_at", "updated_at"],
             naturalKey: ["video_id", "analysis_key"], references: ["video_id": "videos"]),
+        // Fixes to who is who in fight footage: a time, a point in the
+        // picture and the portable people.key there.
+        SyncTable(name: "fighter_bindings",
+            columns: ["video_id", "binding_key", "at_time", "x", "y", "person_key", "created_at"],
+            integers: ["video_id"], reals: ["at_time", "x", "y", "created_at"],
+            naturalKey: ["video_id", "binding_key"], references: ["video_id": "videos"]),
         // Drawings on the source (the telestrator). No natural key: each
         // keeps its random identity, like video_notes.
         SyncTable(name: "telestrations",

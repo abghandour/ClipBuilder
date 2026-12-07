@@ -136,6 +136,15 @@ actor InstagramService {
                         settings: InstagramSettings, limit: Int,
                         log: @escaping @Sendable (String) -> Void) async throws -> Int64 {
         let primary = await provider(for: username, settings: settings, log: log)
+        // A connected account whose token this build cannot read must not
+        // slip onto the public site, which answers 404 for every account.
+        if !(primary is GraphAPIProvider), settings.connection(for: username) != nil {
+            var message = "@\(username) is connected, but its saved token can't be read from the keychain"
+            #if DEBUG
+            message += " (a build run from Xcode uses the login keychain, not the shared one the installed app saves to)"
+            #endif
+            throw InstagramError.reconnectRequired(message)
+        }
         do {
             return try await refreshAccount(using: primary, username: username, kind: kind,
                                             database: database, limit: limit, log: log)

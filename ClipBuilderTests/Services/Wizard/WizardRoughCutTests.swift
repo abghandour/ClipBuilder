@@ -371,4 +371,91 @@ struct WizardRoughCutTests {
         #expect(rough.textOverlays.isEmpty && rough.overlayBlocks.isEmpty && rough.soundTrack.isEmpty)
         #expect(rough.dub == nil && rough.renderSettings.speechPolish == nil)
     }
+
+    @Test("a quick preview keeps only the clips that start inside its seconds")
+    func quickPreviewDropsLaterClips() {
+        let clips = [Fixtures.timelineClip(sceneID: 1, sourceStart: 0, duration: 6),
+                     Fixtures.timelineClip(sceneID: 2, sourceStart: 0, duration: 6, startTime: 6),
+                     Fixtures.timelineClip(sceneID: 3, sourceStart: 0, duration: 6, startTime: 12)]
+        let document = Fixtures.timelineDocument(clips: clips)
+        let preview = WizardRoughCut.strip(document, extras: RoughCutExtras(maxSeconds: 10))
+        #expect(preview.videoTrack.compactMap(\.sceneID) == [1, 2], "the clip crossing 10 s stays; the file is cut after the render")
+        #expect(WizardRoughCut.strip(document).videoTrack.count == 3, "no limit keeps the whole reel")
+        #expect(WizardBatchMode.quickPreview(seconds: 10).isRoughCut && WizardBatchMode.roughCut.isRoughCut)
+        #expect(!WizardBatchMode.render.isRoughCut)
+        // One long clip renders only the preview and its headroom; a slowed one plays whole.
+        let long = WizardRoughCut.strip(Fixtures.timelineDocument(clips: [Fixtures.timelineClip(sourceStart: 5, duration: 45)]),
+                                        extras: RoughCutExtras(maxSeconds: 10))
+        #expect(long.videoTrack.first?.duration == 10 + WizardRoughCut.previewHeadroom)
+        #expect(long.videoTrack.first?.sourceEnd == 5 + 10 + WizardRoughCut.previewHeadroom)
+        let sliver = WizardRoughCut.limited([Fixtures.timelineClip(sceneID: 1, duration: 11.9),
+                                             Fixtures.timelineClip(sceneID: 2, duration: 5, startTime: 11.9)], to: 12)
+        #expect(sliver.compactMap(\.sceneID) == [1], "a 0.1 s piece at the edge is left out")
+        let slow = WizardRoughCut.limited([Fixtures.timelineClip(duration: 30, speed: 0.5)], to: 12)
+        #expect(slow.first?.duration == 30)
+        // Preview clips past the cut go; one crossing it ends there.
+        let scene = Fixtures.scene(id: 1)
+        let previews = [WizardPreviewClip(id: "a", title: "", scene: scene, start: 0, end: 8, outputStart: 0, outputDuration: 8),
+                     WizardPreviewClip(id: "b", title: "", scene: scene, start: 8, end: 16, outputStart: 8, outputDuration: 8),
+                     WizardPreviewClip(id: "c", title: "", scene: scene, start: 16, end: 20, outputStart: 16, outputDuration: 4)]
+        let kept = WizardRoughCut.limited(previews, to: 10)
+        #expect(kept.map(\.id) == ["a", "b"] && kept.last?.outputDuration == 2)
+    }
+
+    /// Play after Preview reuses a take's timeline only while nothing it is
+    /// built from changes, and never when transitions are drawn at random.
+    @Test func documentKeyFollowsWhatTheTimelineDependsOn() {
+        let take = WizardSelectionTake(id: 11, selectionID: 5, ordinal: 1, note: nil, plan: Fixtures.plan(),
+            sceneIDs: [7], proxyPath: nil, criticScore: nil, criticNotes: nil, provenance: nil, createdAt: nil)
+        let options = WizardOptions()
+        let profile = BrandProfile(name: "Test")
+        let tag = PersonTagField(personKey: "ana", field: "title", value: "Coach")
+        func key(take: WizardSelectionTake = take, options: WizardOptions = options, eligibility: WizardOptions? = nil,
+                 tagFields: [PersonTagField] = [tag], profile: BrandProfile = profile,
+                 extras: RoughCutExtras = RoughCutExtras(), footage: String = "1|1|0|0") -> String? {
+            WizardRoughCut.documentKey(take: take, options: options, eligibility: eligibility ?? options,
+                                       tagFields: tagFields, profile: profile, extras: extras, footage: footage)
+        }
+        let base = key()
+        #expect(base != nil)
+        #expect(key() == base)
+        var trimmed = take
+        trimmed.plan.clips[0].end += 1
+        #expect(key(take: trimmed) != base)
+        var other = options
+        other.addCaptions.toggle()
+        #expect(key(options: other) != base)
+        #expect(key(profile: BrandProfile(name: "Other")) != base)
+        #expect(key(extras: RoughCutExtras(look: "noir")) != base)
+        #expect(key(footage: "2|1|0|0") != base)
+        #expect(key(extras: RoughCutExtras(transition: WizardPlanRules.randomTransitionChoice)) == nil)
+        var random = options
+        random.transitionChoice = WizardPlanRules.randomTransitionChoice
+        #expect(key(options: random) == nil)
+        #expect(key(eligibility: random) == nil)
+        var timed = options
+        timed.drawnPauses = !(options.drawnPauses ?? false)
+        #expect(key(eligibility: timed) != base)
+        #expect(key(tagFields: [PersonTagField(personKey: "ana", field: "title", value: "Head coach")]) != base)
+        #expect(key(tagFields: [tag, PersonTagField(personKey: "ben", field: "title", value: "Guest")])
+                == key(tagFields: [PersonTagField(personKey: "ben", field: "title", value: "Guest"), tag]))
+        // Translated captions are built fresh each time: a failed translation is retried.
+        var translated = options
+        translated.addCaptions = true
+        translated.captionLanguage = "es"
+        #expect(key(options: translated) == nil)
+        // The sheet's Overlays tab: on differs from off, and its settings count.
+        let overlays = RoughCutOverlays(settings: MiniWizardSettings())
+        #expect(key(extras: RoughCutExtras(overlays: overlays)) != base)
+        var named = overlays
+        named.showsNameTags.toggle()
+        #expect(key(extras: RoughCutExtras(overlays: named)) != key(extras: RoughCutExtras(overlays: overlays)))
+        #expect(key(extras: RoughCutExtras(maxSeconds: 10)) != base)
+    }
+
+    /// A reel without music adds nothing to the key, whatever the folder holds.
+    @Test func musicFingerprintIsEmptyWithoutMusic() async {
+        #expect(await WizardRoughCut.musicFingerprint(useMusic: false, folder: nil, track: nil).isEmpty)
+        #expect(await WizardRoughCut.musicFingerprint(useMusic: false, folder: "Beats", track: "Song").isEmpty)
+    }
 }

@@ -27,8 +27,8 @@ extension WizardView {
                 .formDependent()
         }
         if WizardFormPlan.showsCriticBriefControls(outcome: workflow) { CriticBriefControls() }
-        WizardControlRow("Recipe") {
-            Picker("Recipe", selection: $formatPreset) {
+        WizardControlRow("Reel type") {
+            Picker("Reel type", selection: $formatPreset) {
                 ForEach(Array(ReelRecipe.menuSections(workflow: workflow, preferredSources: capabilities.sources).enumerated()), id: \.offset) { index, section in
                     if index > 0 { Divider() }
                     ForEach(section) { recipe in

@@ -195,6 +195,8 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     case looks
     case screenCrops
     case bumpers
+    /// Video recipes: saved wizard settings shown as posters.
+    case recipes
     case wizard
     case wizardMini
     case learned
@@ -216,6 +218,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     /// Order: picture (framing, grade, joins, bumpers), then text and
     /// graphics, then sound, then organizing, then the lessons.
     static let resourceSections: [SidebarSection] = [
+        .recipes,
         .screenCrops, .looks, .effects, .bumpers,
         .text, .images,
         .music, .learned,
@@ -235,7 +238,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .instagram: return "7"
         case .instagramReports: return "8"
         case .projects, .analyze, .builder, .library, .resources, .learned, .wizardMini,
-             .music, .fonts, .images, .text, .overlays, .captions, .tags, .effects, .looks, .screenCrops: return nil
+             .music, .fonts, .images, .text, .overlays, .captions, .tags, .effects, .looks, .screenCrops, .recipes: return nil
         }
     }
 
@@ -273,6 +276,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .looks: return "Effects"
         case .bumpers: return "Bumpers"
         case .screenCrops: return "Screen Layouts"
+        case .recipes: return "Recipes"
         }
     }
 
@@ -301,6 +305,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .looks: return "sparkles"
         case .bumpers: return "film.stack"
         case .screenCrops: return "aspectratio"
+        case .recipes: return "rectangle.portrait.on.rectangle.portrait.angled"
         }
     }
 
@@ -324,6 +329,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .looks: .looks
         case .bumpers: .bumpers
         case .screenCrops: .screenCrops
+        case .recipes: .recipes
         }
     }
 

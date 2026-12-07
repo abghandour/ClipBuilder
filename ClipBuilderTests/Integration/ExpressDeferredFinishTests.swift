@@ -64,7 +64,8 @@ struct ExpressDeferredFinishTests {
         let rendered = try #require(try await database.fetchGeneratedVideos(projectID: projectID).first)
         #expect(rendered.caption.isEmpty)
         #expect(captionCalls.all.isEmpty)
-        #expect(!renderLog.all.contains { $0.hasPrefix("VIDEO:") })
+        // The reel is announced as soon as it is playable, before its finish.
+        #expect(renderLog.all.contains { $0.hasPrefix("VIDEO:") })
         let renderStages = renderLog.all.compactMap(WizardTiming.parse).map(\.stage)
         #expect(renderStages.contains("render"))
         #expect(!renderStages.contains("reel traits") && !renderStages.contains("run report"))
@@ -72,7 +73,8 @@ struct ExpressDeferredFinishTests {
         let finishLog = Lines()
         try await deferred { finishLog.append($0) }
         #expect(captionCalls.all.isEmpty, "the finish writes no post text either")
-        #expect(finishLog.all.contains { $0.hasPrefix("VIDEO:") })
+        #expect(!finishLog.all.contains { $0.hasPrefix("VIDEO:") })
+        #expect(finishLog.all.contains { $0.hasPrefix("Video complete!") })
         let finishStages = finishLog.all.compactMap(WizardTiming.parse).map(\.stage)
         #expect(finishStages == ["reel traits", "run report"])
         let traits = try #require(try await database.reelTraits(kind: "generated", videoID: String(rendered.id)))

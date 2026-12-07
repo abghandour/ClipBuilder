@@ -474,7 +474,7 @@ extension AppStore {
     func selectSection(_ section: SidebarSection) {
         if section == .wizardMini { wizardMode = .express }
         if let tab = TextLooksTab.tab(for: section) { TextLooksTab.remember(tab) }
-        if activeProjectID != nil || section == .learned || section.projectDestination == .text {
+        if activeProjectID != nil || section == .learned || section == .recipes || section.projectDestination == .text {
             isShowingProjectsHome = false
         }
         selectedSection = section.projectDestination

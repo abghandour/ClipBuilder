@@ -602,7 +602,7 @@ extension AppStore {
                                                       allowedBatches: batchIDs, name: combinedName,
                                                       takes: takes, options: run.options.step1)
         }, source: .express, highlight: highlight, mode: mode,
-           roughCutOverlays: mode == .roughCut ? RoughCutOverlays(settings: chosen, showsNameTags: flow.showsNameTags,
+           roughCutOverlays: mode.isRoughCut ? RoughCutOverlays(settings: chosen, showsNameTags: flow.showsNameTags,
                                                                   showsCaptionLanguage: flow.offersCaptionLanguage,
                                                                   showsStrikeActions: flow.showsStrikeActions) : nil,
            onResults: { [weak self] in

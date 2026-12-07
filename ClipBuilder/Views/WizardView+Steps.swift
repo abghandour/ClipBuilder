@@ -161,8 +161,14 @@ extension WizardView {
         collapsedCard = nil
     }
 
+    /// The footage the shelf's "This run's footage" snapshots draw on.
+    var recipeRunVideoIDs: Set<Int64> {
+        let planned = store.currentWizardSelection?.bestTake?.plan.footage?.compactMap(\.videoID) ?? []
+        return Set(planned.isEmpty ? sourcePool.prefix(200).map(\.videoID) : planned)
+    }
+
     /// Steps 1-4 as tabs: one step is open at a time and a tab's tooltip
-    /// says what its step holds. Settings names its preset inside the tab.
+    /// says what its step holds. Settings shows the recipe shelf inside the tab.
     func stepTabs(flow: WizardCardFlow, pageHeight: CGFloat = 800) -> some View {
         PageTabs(tabs: WizardCardFlow.Card.allCases,
                  selection: Binding(get: { flow.openCard }, set: { open($0) }),
@@ -170,12 +176,7 @@ extension WizardView {
                  surface: AnyShapeStyle(.quaternary.opacity(0.5)),
                  help: { flow.summary(for: $0) }) { card in
             if card == .settings {
-                HStack(spacing: Theme.spaceM) {
-                    Text(presetTitle).font(.headline)
-                        .lineLimit(1).truncationMode(.tail).help(presetTitle)
-                    Spacer(minLength: Theme.spaceS)
-                    presetButtons
-                }
+                recipeShelf(.header)
             }
             if card == .source, store.pendingWizardPrompt != nil {
                 generateRequestBanner
@@ -198,7 +199,7 @@ extension WizardView {
         case .source:
             sourceCard
         case .plan:
-            FormCaption("What to make and what the planner is told: outcome, recipe, length, format, brief and planning preferences.")
+            FormCaption("What to make and what the planner is told: outcome, reel type, length, format, brief and planning preferences.")
             outcomeFields
             planningFields
         case .footage:
@@ -218,8 +219,30 @@ extension WizardView {
                 }
             }
             settingsTabs
+            recipeShelf(.footer)
         }
     }
+
+    /// The recipe header above the settings, or its footer under them.
+    func recipeShelf(_ part: RecipeShelf.Part) -> some View {
+        RecipeShelf(part: part, express: false, current: recipeCurrent,
+                    runVideoIDs: recipeRunVideoIDs, write: writeRecipeSettings,
+                    projected: { [recipeCurrent, pastedSnapshot] fields in
+                        AISettingsPreferences.wizardHeld(fields, current: recipeCurrent, pasted: !pastedSnapshot.isEmpty,
+                                                         lipSyncKey: { LipSyncService.rememberedKeyState })
+                    },
+                    defaults: { [profile = store.activeProfile] in
+                        // The wizard's own defaults: nothing saved, the profile's format and pacing.
+                        VideoRecipes.recipeFields(AISettingsPreferences.wizard(defaults: Self.emptyDefaults, profile: profile))
+                    },
+                    preview: { renderKeptSelections(mode: .quickPreview(seconds: RecipeShelf.previewSeconds)) },
+                    previewBlocked: openInEditorEnabled ? nil
+                        : openInEditorShown ? "Wait for the running render or preview to finish"
+                        : "Keep a take in Footage first to preview a recipe")
+    }
+
+    /// A defaults domain nothing writes to, for the wizard's factory settings.
+    static let emptyDefaults = UserDefaults(suiteName: "ClipBuilder.wizardFactoryDefaults") ?? .standard
 
     /// The same four tabs as Express: Picture, Audio (where the recipe has
     /// sound choices), Overlays, Package. The open tab is remembered.

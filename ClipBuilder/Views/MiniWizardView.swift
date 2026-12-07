@@ -22,7 +22,6 @@ struct MiniWizardView: View {
     @State private var loadError: String?
     @State private var reloadID = 0
     @State private var miniSettings = MiniWizardSettings()
-    @State private var presetSheet: PresetSheet?
     @State private var loadedPreset: MiniWizardPresetStore.Loaded?
     @State private var settingsProfile: String?
     @State private var transcriptLanguage: String?
@@ -331,47 +330,13 @@ struct MiniWizardView: View {
                     await request.save(drawing, store: store)
                 }
         }
-        .sheet(item: $presetSheet) { sheet in
-            let lastUsed = UserDefaults.standard.string(forKey: MiniWizardPresetStore.lastUsedKey(profileName: profileName))
-            switch sheet {
-            case .save:
-                PresetSaveSheet(title: "Save Settings", lastUsed: lastUsed,
-                                presets: { store.expressPresets(profileName: profileName) },
-                                make: { MiniWizardPreset(name: $0, savedAt: Date(), settings: miniSettings) },
-                                persist: { store.saveExpressPresets($0, profileName: profileName) }) { preset in
-                    MiniWizardPresetStore.rememberLoaded(.init(name: preset.name, settings: preset.settings), profileName: profileName)
-                    loadedPreset = MiniWizardPresetStore.loaded(profileName: profileName)
-                }
-            case .load:
-                PresetLoadSheet(title: "Load Settings", lastUsed: lastUsed,
-                                presets: { store.expressPresets(profileName: profileName) },
-                                persist: { store.saveExpressPresets($0, profileName: profileName) },
-                                summary: { preset in
-                                    preset.savedAt.formatted(date: .abbreviated, time: .shortened) + " · "
-                                        + MiniWizardFlow(outputMode: preset.settings.outputMode).settingsSummary(preset.settings)
-                                },
-                                onLoad: { preset in
-                                    MiniWizardPresetStore.rememberLoaded(.init(name: preset.name, settings: preset.settings), profileName: profileName)
-                                    var loaded = preset.settings
-                                    // Paid, and shown off without a key: stored off as well.
-                                    if loaded.lipSync, LipSyncService.keyState == false { loaded.lipSync = false }
-                                    miniSettings = loaded
-                                    loadedPreset = MiniWizardPresetStore.loaded(profileName: profileName)
-                                },
-                                onRenamed: { oldName, newName in
-                                    guard let tracked = MiniWizardPresetStore.loaded(profileName: profileName), tracked.name == oldName else { return }
-                                    MiniWizardPresetStore.rememberLoaded(newName.map { .init(name: $0, settings: tracked.settings) }, profileName: profileName)
-                                    loadedPreset = MiniWizardPresetStore.loaded(profileName: profileName)
-                                },
-                                imports: ("From the AI Wizard",
-                                          WizardPresetBridge.miniPresets(from: store.wizardPresets(profileName: profileName))))
-            }
-        }
         .task(id: sourceKey) { await loadSources() }
         .task(id: HistoryKey(generation: store.profileGeneration, scope: historyScope)) {
             if let scope = historyScope { await store.loadHighlightHistory(scope) }
         }
         .onAppear(perform: restoreAnswers)
+        .onChange(of: store.pendingRecipe, initial: true) { _, _ in applyPendingRecipe() }
+        .onChange(of: settingsProfile) { _, _ in applyPendingRecipe() }
         .onChange(of: footageKind) { _, kind in
             UITiming.expressTabChanged(to: kind.rawValue)
             if currentRun != nil { UITiming.responseReady(screen: "Express", what: kind.rawValue) }
@@ -506,6 +471,7 @@ struct MiniWizardView: View {
         miniSettings = MiniWizardSettings.defaults(profile: store.activeProfile)
         MiniWizardPresetStore.rememberLoaded(nil, profileName: profileName)
         loadedPreset = nil
+        store.setActiveRecipe(nil, express: true)
         footageKind = .highlights
         length = .automatic
         settingsTab = .picture
@@ -632,20 +598,42 @@ struct MiniWizardView: View {
             }
         case .settings:
             if settingsProfile == profileName {
-                HStack(spacing: Theme.spaceM) {
-                    let title = MiniWizardPresetStore.cardTitle(loaded: loadedPreset, current: miniSettings)
-                    Text(title).font(.headline).lineLimit(1).truncationMode(.tail).help(title)
-                    Spacer(minLength: Theme.spaceS)
-                    presetButtons
-                }
+                recipeShelf(.header, flow: flow)
                 if let run = currentRun, flow.canExpand(.settings) {
                     MiniSettingsCard(settings: $miniSettings, tab: $settingsTab, flow: flow, run: run)
+                    recipeShelf(.footer, flow: flow)
                 } else {
                     FormCaption(selectedVideo == nil ? "Pick a source in \(stepLabel(.source)) first."
                         : "Choose and keep footage in \(stepLabel(.footage)) first.")
                 }
             }
         }
+    }
+
+    /// The recipe header above the settings tabs, or its footer under them.
+    private func recipeShelf(_ part: RecipeShelf.Part, flow: MiniWizardFlow) -> some View {
+        RecipeShelf(part: part, express: true, current: WizardPresetBridge.wizardFields(from: miniSettings),
+                    comparedKeys: Self.recipeKeys,
+                    runVideoIDs: selectedVideo.map { [$0.id] } ?? [],
+                    write: writeRecipeSettings,
+                    projected: { fields in
+                        var next = WizardPresetBridge.miniSettings(from: fields, base: miniSettings)
+                        if next.lipSync, LipSyncService.rememberedKeyState == false { next.lipSync = false }
+                        return WizardPresetBridge.wizardFields(from: next)
+                    },
+                    defaults: {
+                        WizardPresetBridge.wizardFields(from: MiniWizardSettings.defaults(profile: store.activeProfile))
+                    },
+                    reset: {
+                        miniSettings = MiniWizardSettings.defaults(profile: store.activeProfile)
+                        MiniWizardPresetStore.rememberLoaded(nil, profileName: profileName)
+                        loadedPreset = nil
+                    },
+                    preview: {
+                        store.generateMiniReel(settings: miniSettings, flow: flow,
+                                               mode: .quickPreview(seconds: RecipeShelf.previewSeconds))
+                    },
+                    previewBlocked: recipePreviewBlocked)
     }
 
     // MARK: - Highlight history
@@ -980,33 +968,45 @@ struct MiniWizardView: View {
         hasTranscript = language != nil
     }
 
-    /// Save the current answers under a name, or bring back a saved set.
-    private var presetButtons: some View {
-        HStack(spacing: Theme.spaceS) {
-            Button {
-                presetSheet = .save
-            } label: {
-                Label("Save…", systemImage: "square.and.arrow.down").lineLimit(1).fixedSize()
-            }
-            .help("Save these settings under a name")
-            Button {
-                presetSheet = .load
-            } label: {
-                Label("Load…", systemImage: "tray.and.arrow.up").lineLimit(1).fixedSize()
-            }
-            .help("Load, rename or delete saved settings")
-            Button {
-                // Back to the profile's starting point; the preview follows the settings.
-                miniSettings = MiniWizardSettings.defaults(profile: store.activeProfile)
-                MiniWizardPresetStore.rememberLoaded(nil, profileName: profileName)
-                loadedPreset = nil
-            } label: {
-                Label("Reset", systemImage: "arrow.counterclockwise").lineLimit(1).fixedSize()
-            }
-            .help("Restore every setting to its default")
-        }
-        .controlSize(.small)
-        .disabled(store.isWizardRunning)
+    /// The Full-wizard keys Express has controls for: a recipe's other
+    /// settings are listed on its card as "Full wizard only".
+    /// Every key Express writes, the ones it adds only once set included.
+    static let recipeKeys: Set<String> = {
+        var settings = MiniWizardSettings()
+        settings.slowIntoContact = true
+        settings.slowIntoContactStrength = "medium"
+        settings.flashOnContact = true
+        return Set(WizardPresetBridge.wizardFields(from: settings).keys)
+    }()
+
+    /// A recipe, its asks or a revert write the whole Express settings.
+    /// Why a recipe's 10 s preview cannot run now; nil when it can.
+    private var recipePreviewBlocked: String? {
+        guard let projectID = store.activeProjectID, flow.canExpand(.settings) else { return "Pick a source first to preview a recipe" }
+        if store.miniReelItems.isEmpty { return "Keep footage in the Reel first to preview a recipe" }
+        if store.isWizardBatchJobRunning(projectID: projectID) { return "Wait for the running render or preview to finish" }
+        return nil
+    }
+
+    private func writeRecipeSettings(_ fields: [String: JSONSetting]) {
+        var next = WizardPresetBridge.miniSettings(from: fields, base: miniSettings)
+        // Paid, and shown off without a key: stored off as well.
+        if next.lipSync, LipSyncService.rememberedKeyState == false { next.lipSync = false }
+        miniSettings = next
+    }
+
+    /// "Use in Express" from Resources › Recipes.
+    private func applyPendingRecipe() {
+        guard let pending = store.pendingRecipe, pending.express, !store.isWizardRunning,
+              store.activeProfile.profileName == profileName, settingsProfile == profileName,
+              let recipe = store.videoRecipe(id: pending.id) else { return }
+        store.pendingRecipe = nil
+        let shown = recipe.settings.filter { Self.recipeKeys.contains($0.key) }
+        var applied = recipe
+        applied.settings = shown
+        writeRecipeSettings(VideoRecipes.applied(applied, over: WizardPresetBridge.wizardFields(from: miniSettings)))
+        store.setActiveRecipe(recipe, express: true)
+        if currentRun != nil { open(.settings) }
     }
 
     private func restoreAnswers() {

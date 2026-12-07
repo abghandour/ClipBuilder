@@ -87,6 +87,10 @@ extension AppStore {
                 throw AppJobEmptyResult(message: "Nothing specific enough to break down was found in this footage.")
             }
 
+            // The fighter tracker, when it is on, finds the fighters at each
+            // moment so the drawing needs one call instead of two.
+            let roster = (try? await FighterTracking.roster(database: database, videoID: video.id)) ?? []
+            let fixes = (try? await database.fetchFighterBindings(videoID: video.id).map(\.fix)) ?? []
             let placed = Mutex(0)
             let aspects = Mutex<[CGFloat]>([])
             let items = try await BoundedConcurrency.map(moments, limit: FightSampling.concurrency) { _, moment -> TechniqueReview.Item in
@@ -95,8 +99,10 @@ extension AppStore {
                 if let still = await TechniqueFrames.still(url: url, time: moment.time) {
                     aspects.withLock { $0.append(still.aspect) }
                     do {
+                        let tracked = await Self.trackedFighters(url: url, moment: moment, roster: roster, fixes: fixes,
+                                                                 duration: video.duration, aspect: still.aspect)
                         figures = try await TechniqueFrames.figures(for: moment, fighters: fighters, still: still,
-                                                                    ai: ai, log: log)
+                                                                    ai: ai, tracked: tracked, log: log)
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch {
@@ -131,6 +137,20 @@ extension AppStore {
             guard let self, self.profileGeneration == generation else { return nil }
             return .techniqueAnalysis(review)
         }
+    }
+
+    /// The moment's fighter and opponent as the fighter tracker sees them,
+    /// read over the second before the moment; empty when the tracker is off
+    /// or does not see both.
+    nonisolated static func trackedFighters(url: URL, moment: TechniqueAnalysis.Moment, roster: [FighterTracks.Fighter],
+                                            fixes: [FighterTracks.Fix],
+                                            duration: Double, aspect: CGFloat) async -> [TechniqueAnalysis.Who: FighterPose.Person] {
+        let range = FighterTracking.window(around: moment.time, before: 0.6, after: 0.2, duration: duration, fixes: fixes)
+        guard let tracks = await FighterTracking.tracks(url: url, range: range, fighters: roster, fixes: fixes,
+                                                        aspect: aspect)
+        else { return [:] }
+        let seen = FighterTracks.fighters(in: tracks, at: moment.time).map { (key: $0.track.key, person: $0.person) }
+        return TechniqueAnalysis.who(seen: seen, moment: moment)
     }
 
     /// Adds each moment's clip (setup, pause, result) to the video's Express

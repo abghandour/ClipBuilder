@@ -111,6 +111,8 @@ nonisolated extension WizardOptions {
         fixedOverlayDuration = try values.decodeIfPresent(Double.self, forKey: .fixedOverlayDuration)
         fixedOverlayTexts = try values.decodeIfPresent([String].self, forKey: .fixedOverlayTexts)
         fixedOverlayPosition = try values.decodeIfPresent(String.self, forKey: .fixedOverlayPosition)
+        recipeID = try? values.decodeIfPresent(String.self, forKey: .recipeID)
+        recipeVersion = try? values.decodeIfPresent(Int.self, forKey: .recipeVersion)
         if let stored = try? values.decodeIfPresent(String.self, forKey: .framing) {
             framing = Framing.split(stored)
         } else {

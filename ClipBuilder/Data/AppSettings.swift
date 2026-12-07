@@ -265,6 +265,9 @@ nonisolated struct AIConfig: Codable, Sendable {
     var elevenLabs: ElevenLabsSettings?
     /// Non-secret, Mac-local lip sync settings. The Sync Labs key lives only in the keychain.
     var lipSync: LipSyncSettings?
+    /// What finds fighters' bodies in fight footage: a `FighterPose.Backend`
+    /// raw value. Nil is the bundled fighter model.
+    var bodyDetector: String?
 
     init() {}
 
@@ -280,6 +283,7 @@ nonisolated struct AIConfig: Codable, Sendable {
         providerCooldownMinutes = try container.decodeIfPresent(Int.self, forKey: .providerCooldownMinutes) ?? 15
         elevenLabs = try container.decodeIfPresent(ElevenLabsSettings.self, forKey: .elevenLabs)
         lipSync = try container.decodeIfPresent(LipSyncSettings.self, forKey: .lipSync)
+        bodyDetector = try container.decodeIfPresent(String.self, forKey: .bodyDetector)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -292,6 +296,7 @@ nonisolated struct AIConfig: Codable, Sendable {
         case mutedDispatchPlans = "muted_dispatch_plans"
         case elevenLabs = "eleven_labs"
         case lipSync = "lip_sync"
+        case bodyDetector = "body_detector"
     }
 }
 

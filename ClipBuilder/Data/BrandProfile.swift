@@ -125,6 +125,12 @@ nonisolated struct BrandProfile: Codable, Sendable, Hashable, Identifiable {
     var expressPresets: [MiniWizardPreset]?
     /// Named AI Wizard answers; part of the shared team profile document.
     var wizardPresets: [WizardPreset]?
+    /// Video recipes (docs/Video-Recipes-Plan.md); part of the shared team
+    /// profile document. nil until migrated from the presets or seeded.
+    var videoRecipes: [VideoRecipe]?
+    /// The starter set (`RecipeStarters.version`) this profile was given;
+    /// a newer set adds only its missing starters, once, on any Mac.
+    var startersVersion: Int?
 
     static let knownBuzzSources: [(key: String, label: String)] = [
         ("reddit", "Reddit (r/MMA and other MMA subreddits)"),
@@ -181,6 +187,8 @@ nonisolated struct BrandProfile: Codable, Sendable, Hashable, Identifiable {
         case miniInstructions = "mini_instructions"
         case expressPresets = "express_presets"
         case wizardPresets = "wizard_presets"
+        case videoRecipes = "video_recipes"
+        case startersVersion = "starters_version"
     }
 
     init(from decoder: Decoder) throws {
@@ -197,6 +205,8 @@ nonisolated struct BrandProfile: Codable, Sendable, Hashable, Identifiable {
         miniInstructions = try container.decodeIfPresent(String.self, forKey: .miniInstructions)
         expressPresets = try container.decodeIfPresent([MiniWizardPreset].self, forKey: .expressPresets)
         wizardPresets = try container.decodeIfPresent([WizardPreset].self, forKey: .wizardPresets)
+        videoRecipes = try container.decodeIfPresent([VideoRecipe].self, forKey: .videoRecipes)
+        startersVersion = try container.decodeIfPresent(Int.self, forKey: .startersVersion)
         profileName = try container.decodeIfPresent(String.self, forKey: .profileName) ?? "Default"
         brandName = try container.decodeIfPresent(String.self, forKey: .brandName) ?? profileName
         contentDomain = try container.decodeIfPresent(String.self, forKey: .contentDomain) ?? ""

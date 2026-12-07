@@ -14,6 +14,9 @@ nonisolated enum WizardReelBatch {
     /// `finishEmit(index, line)` receives that finish's log lines.
     /// `waiting(count)` fires once when every render is done but `count`
     /// finishes are still running, so the caller can say so.
+    /// `rendered()` runs once every render has succeeded while finishes are
+    /// still running, so the caller can show the reels meanwhile; with
+    /// nothing left to finish the caller's own completion shows them.
     ///
     /// A render failure stops further renders but lets the finishes of the
     /// reels already rendered complete; cancellation stops everything.
@@ -21,7 +24,8 @@ nonisolated enum WizardReelBatch {
     static func run(count: Int,
                     render: @Sendable (Int) async throws -> Finish?,
                     finishEmit: @escaping @Sendable (Int, String) -> Void,
-                    waiting: @Sendable (Int) -> Void = { _ in }) async throws {
+                    waiting: @Sendable (Int) -> Void = { _ in },
+                    rendered: @Sendable () async -> Void = {}) async throws {
         try await WizardStrikeHighlightSnapshot.$current.withValue(WizardStrikeHighlightSnapshot.current ?? WizardStrikeHighlightSnapshot()) {
             let running = Mutex(0)
             try await withThrowingTaskGroup(of: Void.self) { group in
@@ -50,6 +54,7 @@ nonisolated enum WizardReelBatch {
                 } else {
                     let pending = running.withLock { $0 }
                     if pending > 0 { waiting(pending) }
+                    if renderError == nil, pending > 0 { await rendered() }
                 }
                 try await group.waitForAll()
                 if let renderError { throw renderError }

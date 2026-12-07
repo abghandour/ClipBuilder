@@ -1078,7 +1078,9 @@ private struct AISettingsTab: View {
                 } else {
                     switch pane {
                     case .routing: routingPane
-                    case .onDevice: OnDeviceSettingsSection()
+                    case .onDevice:
+                        FighterBodyDetectorSection()
+                        OnDeviceSettingsSection()
                     case .learning: learningPane
                     case .elevenLabs: elevenLabsPane
                     case .lipSync: LipSyncSettingsPane()

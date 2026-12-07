@@ -73,6 +73,44 @@ import Foundation
         "language": "analysis.language",
         "provider": "analysis.provider", "model": "analysis.model",
     ]
+    /// What the Full wizard holds after `write(_:)` of `fields`, without
+    /// writing: keys it never stores keep the live value, and choices it keeps
+    /// as one menu (brand elements, audio, on-screen text) come back as that
+    /// menu reads them. Recipes compare and update through this.
+    nonisolated static func wizardHeld(_ fields: [String: JSONSetting], current: [String: JSONSetting],
+                                       pasted: Bool, lipSyncKey: () -> Bool?) -> [String: JSONSetting] {
+        var held = fields
+        for copies in WizardPresetBridge.expressMirrors.values {
+            for copy in copies { held[copy] = current[copy] }
+        }
+        held["allowedTransitions"] = current["allowedTransitions"]
+        for key in ["fixedOverlayDuration", "targetDurationSeconds"] {
+            if let length = held[key]?.number, length <= 0 { held[key] = .null }
+        }
+        // Read the keychain only when a recipe asks for lip sync.
+        if held["lipSync"] == .bool(true), lipSyncKey() == false { held["lipSync"] = .bool(false) }
+        if !pasted, let watermark = held["includeWatermark"]?.bool {
+            let headline = held["includeHeadline"]?.bool ?? watermark
+            let outro = held["includeOutro"]?.bool ?? watermark
+            let mode: WizardBrandingMode = !watermark ? .none : (headline && outro ? .standard : .minimal)
+            held["includeWatermark"] = .bool(mode.includeWatermark)
+            held["includeHeadline"] = .bool(mode.includeHeadline)
+            held["includeOutro"] = .bool(mode.includeOutro)
+        }
+        if held["useMusic"] != nil || held["muteSource"] != nil {
+            let music = held["useMusic"] == .bool(true)
+            held["useMusic"] = .bool(music)
+            held["muteSource"] = .bool(music && held["muteSource"] == .bool(true))
+        }
+        let captions = held["addCaptions"], headlines = held["enableTextOverlays"]
+        if captions != nil || headlines != nil {
+            let automatic = captions?.bool == nil && headlines?.bool == nil
+            held["addCaptions"] = automatic ? .null : .bool(captions == .bool(true))
+            held["enableTextOverlays"] = automatic ? .null : .bool(headlines == .bool(true))
+        }
+        return held
+    }
+
     static func wizard(defaults: UserDefaults, profile: BrandProfile) -> [String: JSONSetting] {
         WizardDefaults.migrateLegacy(defaults: defaults)
         var options = WizardOptions()
@@ -89,6 +127,8 @@ import Foundation
         for (field, key) in wizardKeys {
             if let value = defaults.object(forKey: key) { result[field] = setting(value) }
         }
+        // Whole video is stored as 0; everywhere else it is no length (null).
+        if let duration = result["fixedOverlayDuration"]?.number, duration <= 0 { result["fixedOverlayDuration"] = .null }
         if let selected = defaults.string(forKey: "wizard.safeAreaPlatforms") {
             let platforms = selected.split(separator: ",").map(String.init)
             result["safe_area_platforms"] = platforms.isEmpty ? .null : .array(platforms.map(JSONSetting.string))
@@ -128,6 +168,20 @@ import Foundation
                 ?? (choice == .custom
                     ? defaults.integer(forKey: WizardDefaults.customDurationKey) : nil))
                 .map { .number(Double($0)) } ?? .null
+        }
+        // write(_:) stores captions and headlines as one text mode; read them
+        // back from it, or a remembered answer set switches captions off.
+        switch WizardDefaults.textMode(defaults: defaults) {
+        case .captions: result["addCaptions"] = .bool(true); result["enableTextOverlays"] = .bool(false)
+        case .headlines: result["addCaptions"] = .bool(false); result["enableTextOverlays"] = .bool(true)
+        case .both: result["addCaptions"] = .bool(true); result["enableTextOverlays"] = .bool(true)
+        case .none: result["addCaptions"] = .bool(false); result["enableTextOverlays"] = .bool(false)
+        case .automatic:
+            // Automatic is neither on nor off: both null, which write(_:)
+            // stores back as Automatic. The run reads the text mode, not a
+            // pasted run's flags, so these win over the pasted ones.
+            result["addCaptions"] = .null
+            result["enableTextOverlays"] = .null
         }
         let audio = WizardDefaults.audioMode(defaults: defaults)
         result["useMusic"] = .bool(audio.useMusic)
@@ -278,11 +332,19 @@ import Foundation
             defaults.set(
                 useMusic ? (mute ? "music" : "mix") : "original",
                 forKey: WizardDefaults.audioModeKey)
-            let captions = result["addCaptions"] == .bool(true)
-            let headlines = result["enableTextOverlays"] == .bool(true)
-            defaults.set(
-                captions ? (headlines ? "both" : "captions") : (headlines ? "headlines" : "none"),
-                forKey: WizardDefaults.textModeKey)
+            // Neither key: the text mode is left as it is. No on or off in
+            // either (null or missing): Automatic. Otherwise null reads as off.
+            let captionsKey = result["addCaptions"], headlinesKey = result["enableTextOverlays"]
+            if captionsKey == nil, headlinesKey == nil {
+            } else if captionsKey?.bool == nil, headlinesKey?.bool == nil {
+                defaults.set(WizardTextMode.automatic.rawValue, forKey: WizardDefaults.textModeKey)
+            } else {
+                let captions = result["addCaptions"] == .bool(true)
+                let headlines = result["enableTextOverlays"] == .bool(true)
+                defaults.set(
+                    captions ? (headlines ? "both" : "captions") : (headlines ? "headlines" : "none"),
+                    forKey: WizardDefaults.textModeKey)
+            }
             defaults.set(list("screenCropLayouts"), forKey: WizardDefaults.selectedLayoutsKey)
             defaults.set(
                 list("screenCropLayouts").isEmpty ? "singleScene" : "selected",

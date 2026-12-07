@@ -281,7 +281,7 @@ extension AppStore {
     /// Render and Accept change only the look; content iteration belongs to step 1.
     func renderWizardSelection(_ selectionID: Int64, takeID: Int64? = nil, options: WizardOptions) {
         guard let database, let projectID = activeProjectID, !isWizardRunning else { return }
-        var options = options
+        var options = stampingRecipe(options, express: false)
         options.projectID = projectID
         options.accountBenchmarks = igBenchmarks
         options.localHashtags = OnDevicePolicy.isEnabled(item: "hashtags", config: settings.ai)

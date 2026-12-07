@@ -112,7 +112,10 @@ struct WizardResultsSheet: View {
                     } label: {
                         Label("Generate Again", systemImage: "arrow.clockwise").lineLimit(1).fixedSize()
                     }
-                    .help("Generate again with the same settings — a new plan, new videos")
+                    // The run is still writing these reels' critiques.
+                    .disabled(store.isWizardRunning)
+                    .help(store.isWizardRunning ? "Available once the critic has finished these videos"
+                          : "Generate again with the same settings — a new plan, new videos")
                 }
 
                 DriveMediaMenu(media: visibleVideos.map(\.driveMedia))
@@ -250,6 +253,8 @@ struct WizardResultsSheet: View {
                     } else if video.critique != nil, isBest {
                         Button("Keep best only") { keepingBest = video }
                             .controlSize(.small)
+                            // The other versions may still be getting their critiques.
+                            .disabled(store.isWizardRunning)
                     }
                 }
                 .lineLimit(1)

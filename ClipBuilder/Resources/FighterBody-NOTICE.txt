@@ -1,0 +1,12 @@
+FighterBodyDetector and FighterBodyPose models
+
+FighterBodyDetector: YOLOX-m person detector trained on Human-Art, as exported
+by OpenMMLab for rtmlib (yolox_m_8xb8-300e_humanart-c2c7a14a). FighterBodyPose:
+RTMPose-m body pose model trained on the body7 collection
+(rtmpose-m_simcc-body7_pt-body7_420e-256x192-e48f03d0). Both converted to
+Core ML with scripts/convert_fighter_pose.py and run on-device to find the
+fighters and their joints in fight footage.
+
+YOLOX: Copyright Megvii Inc. RTMPose / MMPose: Copyright OpenMMLab.
+Licensed under the Apache License, Version 2.0:
+http://www.apache.org/licenses/LICENSE-2.0

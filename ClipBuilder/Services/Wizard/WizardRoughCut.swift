@@ -160,7 +160,60 @@ nonisolated enum WizardRoughCut {
         if let first = rough.videoTrack.map(\.startTime).min(), first > 0 {
             for index in rough.videoTrack.indices { rough.videoTrack[index].startTime -= first }
         }
+        if let maxSeconds = extras.maxSeconds {
+            rough.videoTrack = limited(rough.videoTrack, to: maxSeconds + previewHeadroom)
+        }
         return rough
+    }
+
+    /// The first `seconds` of a rendered rough cut, re-encoded so the cut
+    /// lands on the exact frame (the file is small; a stream copy would stop
+    /// at a keyframe).
+    static func cut(_ source: URL, to seconds: Double, into destination: URL) async throws {
+        try? FileManager.default.removeItem(at: destination)
+        let video = FFmpeg.hasVideoToolbox
+            ? ["-c:v", "h264_videotoolbox", "-b:v", "4M", "-allow_sw", "1"]
+            : ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"]
+        _ = try await FFmpeg.run(["-hide_banner", "-y", "-i", source.path, "-t", String(format: "%.3f", seconds)]
+                                 + video + FFmpeg.audioEncodeArgs
+                                 + ["-pix_fmt", "yuv420p", "-movflags", "+faststart", destination.path],
+                                 purpose: "quick preview")
+    }
+
+    /// Seconds a quick preview renders past its length before the file is
+    /// cut, so joins that overlap (transitions) still fill it.
+    static let previewHeadroom = 2.0
+    static let minimumPreviewPiece = 0.5
+
+    /// Clips that start before `seconds`; the one running past it ends there
+    /// when it is a plain piece of source (no speed change, hold, pause,
+    /// slow-motion group or drawing), else it plays whole.
+    static func limited(_ clips: [TimelineClip], to seconds: Double) -> [TimelineClip] {
+        guard clips.contains(where: { $0.startTime < seconds }) else { return clips }
+        let first = clips.map(\.startTime).min() ?? 0
+        // A sliver at the edge (shorter than a transition) is left out; the
+        // headroom past the preview's length already covers it.
+        return clips.filter { $0.startTime < seconds && ($0.startTime == first || seconds - $0.startTime >= minimumPreviewPiece) }.map { clip in
+            var clip = clip
+            let end = clip.startTime + clip.duration
+            guard end > seconds, clip.speed == nil || clip.speed == 1, clip.hold != true, clip.pauseGroup == nil,
+                  clip.slowGroup == nil, clip.telestration == nil, clip.timedAssembly != true,
+                  let sourceStart = clip.sourceStart, clip.sourceEnd != nil else { return clip }
+            clip.duration = seconds - clip.startTime
+            clip.sourceEnd = sourceStart + clip.duration
+            return clip
+        }
+    }
+
+    /// A take's preview clips inside the first `seconds` of its cut.
+    static func limited(_ clips: [WizardPreviewClip], to seconds: Double) -> [WizardPreviewClip] {
+        clips.compactMap { clip in
+            guard let start = clip.outputStart else { return clip }
+            guard start < seconds else { return nil }
+            var clip = clip
+            if let duration = clip.outputDuration, start + duration > seconds { clip.outputDuration = seconds - start }
+            return clip
+        }
     }
 
     private static func even(_ value: Int) -> Int {
@@ -180,6 +233,10 @@ nonisolated struct RoughCutExtras: Equatable, Hashable, Sendable {
     /// The sheet's Overlays tab: Express's settings copy, started from the
     /// page's own. Nil keeps every overlay layer off.
     var overlays: RoughCutOverlays? = nil
+    /// A recipe's quick preview: only the opening seconds are kept. Clips
+    /// starting later are dropped before the render, and the file is cut to
+    /// the length after it. Nil keeps the whole reel.
+    var maxSeconds: Double? = nil
 }
 
 /// The Overlays tab of the rough cut sheet: the settings the rows bind to
@@ -258,4 +315,77 @@ struct RoughCutRequest {
     var gatherTakes: @Sendable (Database) async throws -> [WizardSelectionTake]
     var combine: @Sendable (Database, [WizardSelectionTake]) async throws -> WizardSelectionTake
     var namespace: String
+    /// Each take's stripped rough-cut timeline by `WizardRoughCut.documentKey`:
+    /// Play after Preview, or a Regenerate that changes nothing the timeline
+    /// depends on, renders it without building it again.
+    var documents: [String: TimelineDocument] = [:]
+}
+
+extension WizardRoughCut {
+    /// What a take's rough-cut timeline depends on: the take's plan, the
+    /// options it is built and timed with, its prepared name-tag text, the
+    /// profile (brand kit, text styles, editing defaults), the sheet's extras
+    /// and `footage` (scenes, transcripts, people, strike marks, drawings and
+    /// the music the cuts may snap to). Nil when the timeline draws random
+    /// transitions, so each run draws them again, and when its captions are
+    /// translated: a translation that failed falls back to the original
+    /// language, and a retry must ask again.
+    static func documentKey(take: WizardSelectionTake, options: WizardOptions, eligibility: WizardOptions,
+                            tagFields: [PersonTagField], profile: BrandProfile, extras: RoughCutExtras,
+                            footage: String) -> String? {
+        let random = WizardPlanRules.randomTransitionChoice
+        guard options.transitionChoice != random, eligibility.transitionChoice != random,
+              extras.transition != random else { return nil }
+        if options.addCaptions, !(options.effectiveCaptionLanguage ?? "").isEmpty { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let tags = tagFields.map { [$0.personKey, $0.field, $0.value] }.sorted { $0.lexicographicallyPrecedes($1) }
+        var overlaysText: String?
+        if let overlays = extras.overlays {
+            // Fails closed: settings that cannot be encoded never share a key.
+            guard let settings = try? encoder.encode(overlays.settings) else { return nil }
+            overlaysText = String(decoding: settings, as: UTF8.self)
+                + "|\(overlays.showsNameTags)|\(overlays.showsCaptionLanguage)|\(overlays.showsStrikeActions)"
+        }
+        let sheet: [String: String?] = [
+            "look": extras.look, "transition": extras.transition,
+            "maxSeconds": extras.maxSeconds.map { String($0) }, "overlays": overlaysText,
+        ]
+        guard let plan = try? encoder.encode(take.plan), let built = try? encoder.encode(options),
+              let timed = try? encoder.encode(eligibility), let brand = try? encoder.encode(profile),
+              let tagText = try? encoder.encode(tags), let extrasText = try? encoder.encode(sheet) else { return nil }
+        return ([String(take.id), footage] + [plan, built, timed, brand, tagText, extrasText]
+            .map { String(decoding: $0, as: UTF8.self) }).joined(separator: "\u{1F}")
+    }
+}
+
+extension WizardRoughCut {
+    /// The music a rough cut's cuts may snap to, as a key part: the pinned
+    /// track when the folder holds it (as the render picks it), otherwise
+    /// every track under the folder (nil = the whole library), each by its
+    /// library path, resolved path, file number, size and date, so a replaced,
+    /// renamed or relinked track is noticed. Empty when the reel has no music;
+    /// a track that cannot be read makes the key unique, so nothing is reused.
+    @concurrent
+    static func musicFingerprint(useMusic: Bool, folder: String?, track: String?) async -> String {
+        guard useMusic else { return "" }
+        var music = WizardEngine.availableMusic(inFolder: folder)
+        if let track, let pinned = music.first(where: { $0.name == track }) { music = [pinned] }
+        var entries: [[String]] = []
+        for item in music {
+            let url = item.url.resolvingSymlinksInPath().standardizedFileURL
+            guard FileManager.default.isReadableFile(atPath: url.path),
+                  let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  (attributes[.type] as? FileAttributeType) == .typeRegular,
+                  let size = (attributes[.size] as? NSNumber)?.uint64Value,
+                  let modified = attributes[.modificationDate] as? Date else { return UUID().uuidString }
+            entries.append([item.name, item.url.standardizedFileURL.path, url.path,
+                            String((attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0),
+                            String(size), String(modified.timeIntervalSinceReferenceDate)])
+        }
+        entries.sort { $0.lexicographicallyPrecedes($1) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return (try? encoder.encode([[track ?? ""]] + entries)).map { String(decoding: $0, as: UTF8.self) } ?? UUID().uuidString
+    }
 }

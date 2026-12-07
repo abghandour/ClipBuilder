@@ -138,13 +138,24 @@ struct CaptionStyleChooserSheet: View {
                                 .padding(Theme.spaceXS)
                         }
                     }
-                Text(choice.name).lineLimit(1).truncationMode(.tail).help(choice.name)
+                HStack(spacing: 4) {
+                    Text(choice.name).lineLimit(1).truncationMode(.tail).help(choice.name)
+                    if isBuiltIn(choice) { BuiltInBadge() }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(choice.name)
+        .accessibilityLabel(isBuiltIn(choice) ? "\(choice.name), \(BuiltInItems.help)" : choice.name)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func isBuiltIn(_ choice: CaptionStyleChoices.Choice) -> Bool {
+        switch choice.source {
+        case .library: true
+        case .profile: BuiltInItems.isBuiltIn(captionNamed: choice.name, style: choice.style)
+        case .fallback: BuiltInItems.isBuiltInDefault(captions: choice.style)
+        }
     }
 }

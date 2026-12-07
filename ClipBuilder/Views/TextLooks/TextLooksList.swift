@@ -11,6 +11,7 @@ struct TextLooksList: View {
         var runs: Int = 0
         var captionStyle: CaptionStyle?
         var captionFamily: CaptionPresets.Family?
+        var builtIn = false
     }
     let entries: [Entry]
     let presets: [Entry]
@@ -72,6 +73,7 @@ struct TextLooksList: View {
             }
             HStack(spacing: Theme.spaceS) {
                 Text(entry.name).lineLimit(1).truncationMode(.tail)
+                if entry.builtIn { BuiltInBadge() }
                 Text("\(entry.runs)").font(.caption.monospacedDigit()).lineLimit(1).fixedSize()
                     .padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: .capsule)
                     .help("\(entry.runs) Wizard runs reference this style")

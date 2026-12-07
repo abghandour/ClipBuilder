@@ -22,7 +22,7 @@ private struct ProjectWorkspacePages: View {
     /// so switching back never rebuilds the page or reruns its appear-time work.
     private static let retainedDestinations: [SidebarSection] = [
         .sources, .scenes, .wizard, .timelines, .outputs, .people, .instagram, .instagramReports,
-        .screenCrops, .effects, .looks, .bumpers, .text, .images, .music
+        .screenCrops, .effects, .looks, .recipes, .bumpers, .text, .images, .music
     ]
 
     var body: some View {
@@ -57,6 +57,7 @@ private struct ProjectWorkspacePages: View {
         case .screenCrops: ScreenCropsView()
         case .effects: TransitionsView()
         case .looks: LooksView()
+        case .recipes: RecipesView()
         case .bumpers: AssetBrowserView(kind: .bumpers)
         case .text:
             TextLooksView(tab: TextLooksTab.tab(for: store.selectedSection) ?? TextLooksTab.remembered())
@@ -104,6 +105,9 @@ private struct ProjectWorkspacePages: View {
         if destination == .text, !store.isShowingProjectsHome, store.activeProjectID == nil {
             TextLooksView(tab: TextLooksTab.tab(for: store.selectedSection) ?? TextLooksTab.remembered())
                 .id(store.activeProfile.profileName)
+        } else if destination == .recipes, !store.isShowingProjectsHome, store.activeProjectID == nil {
+            // Recipes are profile-wide: no project needs to be open.
+            RecipesView().id(store.activeProfile.profileName)
         } else if store.selectedSection == .learned && !store.isShowingProjectsHome {
             LearnedPreferencesView()
         } else if !showsProject {

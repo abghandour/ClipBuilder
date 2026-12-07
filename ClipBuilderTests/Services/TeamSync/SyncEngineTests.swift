@@ -452,6 +452,33 @@ extension SyncEngineTests {
         return merged
     }
 
+    @Test("A recipe saved before the team's arrived merges in, not over", arguments: [false, true])
+    func recipesSavedBeforeAdoption(teamHasWizardPresets: Bool) async throws {
+        let folder = try SyncTestFolder()
+        let scope = SyncScope(teamID: UUID(), profileID: UUID())
+        var remote = BrandProfile(name: "Team")
+        remote.profileID = scope.profileID
+        remote.teamID = scope.teamID
+        remote.videoRecipes = [VideoRecipe(id: "team", name: "Team Recipe", settings: ["useMusic": .bool(true)])]
+        remote.startersVersion = 2
+        // An older adoption branch (Wizard presets this Mac lacks) records the baseline first.
+        if teamHasWizardPresets { remote.wizardPresets = [WizardPreset(name: "Team", savedAt: Date(), settings: [:])] }
+        try await folder.database.bindSync(to: scope)
+        try await folder.database.saveSyncProfile(remote)
+        try await folder.database.completeInitialSync()
+        var local = remote
+        local.videoRecipes = [VideoRecipe(id: "mine", name: "Mine", settings: ["useMusic": .bool(false)])]
+        local.startersVersion = nil
+        if teamHasWizardPresets { local.wizardPresets = nil }
+        try await folder.database.saveSyncProfile(local)
+        let adoption = try #require(try await folder.database.syncProfileAdoption())
+        let baseline = try JSONDecoder().decode(SyncMapping.WireRow.self, from: Data(adoption.baseline.utf8))
+        #expect(baseline["video_recipes"] == nil)
+        let merged = try await adopt(local, database: folder.database, folder: folder.url)
+        #expect(Set(merged.videoRecipes?.map(\.id) ?? []) == ["team", "mine"])
+        #expect(merged.startersVersion == 2)
+    }
+
     @Test("A legacy profile adopts remote editing through the durable baseline",
           arguments: [false, true])
     func editingDefaultsAdoption(upgradingAttachedMac: Bool) async throws {

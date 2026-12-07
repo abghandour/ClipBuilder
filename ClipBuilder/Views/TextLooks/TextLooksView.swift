@@ -398,28 +398,35 @@ struct TextLooksView: View {
         return store.activeProfile.textStyles?.first { $0.id.uuidString == id }?.name ?? "Unavailable style"
     }
     private func captionEntry(_ id: String, _ name: String, _ style: CaptionStyle,
-                              family: CaptionPresets.Family? = nil) -> TextLooksList.Entry {
+                              family: CaptionPresets.Family? = nil, builtIn: Bool = false) -> TextLooksList.Entry {
         let resolved = style.applyingSharedStyle(store.activeProfile.textStyles ?? [])
         return .init(
             id: id, name: name, decor: resolved.resolvedTextDecor(for: .text), fontFamily: resolved.fontOverride ?? resolved.font,
             base: baseName(style.sharedStyleID), runs: counts.captions[id] ?? 0,
-            captionStyle: resolved, captionFamily: family)
+            captionStyle: resolved, captionFamily: family, builtIn: builtIn)
     }
-    private func tagEntry(_ id: String, _ name: String, _ style: TagStyle) -> TextLooksList.Entry {
+    private func tagEntry(_ id: String, _ name: String, _ style: TagStyle, builtIn: Bool = false) -> TextLooksList.Entry {
         let resolved = style.applyingSharedStyle(store.activeProfile.textStyles ?? [])
         return .init(
             id: id, name: name,
             decor: (resolved.name.decor ?? TextDecor()).resolved(over: resolved.lineDecor.merged(over: resolved.name.legacyDecor)),
-            fontFamily: resolved.name.fontOverride ?? resolved.name.font, base: baseName(style.sharedStyleID), runs: counts.tags[id] ?? 0)
+            fontFamily: resolved.name.fontOverride ?? resolved.name.font, base: baseName(style.sharedStyleID), runs: counts.tags[id] ?? 0,
+            builtIn: builtIn)
     }
     private var entries: [TextLooksList.Entry] {
         switch tab {
         case .captions:
-            [captionEntry("default", "Profile default", store.activeProfile.captions)]
-                + (store.activeProfile.captionStyles ?? []).map { captionEntry($0.id.uuidString, $0.name, $0.style) }
+            [captionEntry("default", "Profile default", store.activeProfile.captions,
+                          builtIn: BuiltInItems.isBuiltInDefault(captions: store.activeProfile.captions))]
+                + (store.activeProfile.captionStyles ?? []).map {
+                    captionEntry($0.id.uuidString, $0.name, $0.style, builtIn: BuiltInItems.isBuiltIn($0))
+                }
         case .tags:
-            [tagEntry("default", "Profile default", store.activeProfile.tagStyle(id: nil))]
-                + (store.activeProfile.tagStyles ?? []).map { tagEntry($0.id.uuidString, $0.name, $0.style) }
+            [tagEntry("default", "Profile default", store.activeProfile.tagStyle(id: nil),
+                      builtIn: BuiltInItems.isBuiltInDefault(tag: store.activeProfile.tagStyle(id: nil)))]
+                + (store.activeProfile.tagStyles ?? []).map {
+                    tagEntry($0.id.uuidString, $0.name, $0.style, builtIn: BuiltInItems.isBuiltIn($0))
+                }
         case .named:
             (store.activeProfile.textStyles ?? []).map {
                 .init(
@@ -455,8 +462,8 @@ struct TextLooksView: View {
     }
     private var presets: [TextLooksList.Entry] {
         switch tab {
-        case .captions: CaptionPresets.styles.map { captionEntry($0.name, $0.name, $0.style, family: $0.family) }
-        case .tags: TextLookPresets.tags.map { tagEntry($0.name, $0.name, $0.style) }
+        case .captions: CaptionPresets.styles.map { captionEntry($0.name, $0.name, $0.style, family: $0.family, builtIn: true) }
+        case .tags: TextLookPresets.tags.map { tagEntry($0.name, $0.name, $0.style, builtIn: true) }
         default: []
         }
     }

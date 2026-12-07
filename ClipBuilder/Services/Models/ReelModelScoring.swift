@@ -33,19 +33,4 @@ nonisolated enum ReelModelScoring {
     }
     return lines
   }
-
-  /// Candidate scoring consumes the proxy FILE through the same extractor as final and imported reels.
-  static func candidate(
-    proxy: URL, id: String, caption: String?, transcript: [TranscriptSegment]?,
-    config: AIConfig, database: Database, store: ReelModelStore
-  ) async throws -> [String: Double]? {
-    guard
-      let predictor = try? store.predictor(
-        item: .outcome, config: config, trainer: CreateMLReelModelTrainer())
-    else { return nil }
-    let traits = try await ReelTraitExtractor.traits(
-      for: proxy, caption: caption, transcript: transcript)
-    try await database.saveReelTraits(traits, kind: "candidate", videoID: id)
-    return try predictor.predict(traits.features)
-  }
 }

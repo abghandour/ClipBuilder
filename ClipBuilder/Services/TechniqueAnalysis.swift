@@ -695,6 +695,73 @@ nonisolated enum TechniqueAnalysis {
         }
     }
 
+    // MARK: Tracked fighters
+    //
+    // With the fighter model on, the fighters at a moment are known without
+    // asking: their boxes give the close-ups (no box call), and a pointed
+    // spot near one of the named part's joints is moved onto it.
+
+    /// Which tracked fighter is the moment's fighter and which the opponent:
+    /// by person key when the tracker knows them, else by the side the model
+    /// gave. `seen` is left to right. Empty unless exactly two are seen.
+    static func who(seen: [(key: String?, person: FighterPose.Person)], moment: Moment) -> [Who: FighterPose.Person] {
+        guard seen.count == 2 else { return [:] }
+        if let index = seen.firstIndex(where: { $0.key != nil && $0.key == moment.fighterKey }),
+           seen[1 - index].key != moment.fighterKey {
+            return [.fighter: seen[index].person, .opponent: seen[1 - index].person]
+        }
+        guard let side = moment.side else { return [:] }
+        let fighter = side == .left ? 0 : 1
+        return [.fighter: seen[fighter].person, .opponent: seen[1 - fighter].person]
+    }
+
+    /// A spot is moved onto the named part's joint when one is this near
+    /// (share of the frame height), or within one and a half spot radii.
+    static let snapReach: CGFloat = 0.05
+
+    /// The spots, each moved onto the nearest joint of its body part on the
+    /// tracked fighter's skeleton when one is close enough. A part with a
+    /// left and a right joint takes whichever is nearer the spot, so the
+    /// model's choice of lead or rear stands.
+    static func snapped(_ spots: [Anchor: Spot], poses: [Who: StrikeHighlightRules.Pose], aspect: CGFloat) -> [Anchor: Spot] {
+        guard aspect.isFinite, aspect > 0 else { return spots }
+        var result = spots
+        for (anchor, spot) in spots {
+            guard let pose = poses[anchor.who] else { continue }
+            let candidates = joints(for: anchor.part, of: pose)
+            guard let nearest = candidates.min(by: {
+                hypot(($0.x - spot.point.x) * aspect, $0.y - spot.point.y) < hypot(($1.x - spot.point.x) * aspect, $1.y - spot.point.y)
+            }) else { continue }
+            let distance = hypot((nearest.x - spot.point.x) * aspect, nearest.y - spot.point.y)
+            if distance <= max(snapReach, spot.radius * 1.5) {
+                result[anchor] = Spot(point: nearest, radius: spot.radius)
+            }
+        }
+        return result
+    }
+
+    /// Where a body part can be on a skeleton: both sides for a paired part.
+    static func joints(for part: Part, of pose: StrikeHighlightRules.Pose) -> [CGPoint] {
+        typealias Joint = StrikeHighlightRules.Joint
+        func middle(_ a: Joint, _ b: Joint) -> CGPoint? {
+            guard let first = pose.joints[a], let second = pose.joints[b] else { return nil }
+            return CGPoint(x: (first.x + second.x) / 2, y: (first.y + second.y) / 2)
+        }
+        func both(_ left: Joint, _ right: Joint) -> [CGPoint] { [pose.joints[left], pose.joints[right]].compactMap { $0 } }
+        switch part {
+        case .head: return [pose.joints[.nose]].compactMap { $0 }
+        case .chin: return [middle(.nose, .neck) ?? pose.joints[.nose]].compactMap { $0 }
+        case .neck: return [pose.joints[.neck]].compactMap { $0 }
+        case .chest: return [middle(.neck, .root)].compactMap { $0 }
+        case .hips: return [pose.joints[.root] ?? middle(.leftHip, .rightHip)].compactMap { $0 }
+        case .leadHand, .rearHand: return both(.leftWrist, .rightWrist)
+        case .leadElbow, .rearElbow: return both(.leftElbow, .rightElbow)
+        case .leadShoulder, .rearShoulder: return both(.leftShoulder, .rightShoulder)
+        case .leadKnee, .rearKnee: return both(.leftKnee, .rightKnee)
+        case .leadFoot, .rearFoot: return both(.leftAnkle, .rightAnkle)
+        }
+    }
+
     /// The drawing a moment becomes: its placed figures, the overlay text
     /// and the script, paced so each figure starts with its sentence.
     static func drawing(for moment: Moment, figures: [Telestration.Figure]) -> Telestration {

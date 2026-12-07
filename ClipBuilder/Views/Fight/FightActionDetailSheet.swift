@@ -83,6 +83,9 @@ struct FightActionDetailSheet: View {
                                 makeHD: {
                                     if let event = playback.selected?.event { makeHD([event]) }
                                 })
+                            if let event = playback.selected?.event, video.isLocal {
+                                FighterTrackingRow(video: video, time: event.time)
+                            }
                             // The row as listed, and only while its saved row is still there.
                             if let event = adding ?? playback.selected.flatMap({ selected in
                                 input.events.contains(selected.stored) ? selected.event : nil
