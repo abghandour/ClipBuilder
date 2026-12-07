@@ -441,9 +441,23 @@ nonisolated enum FighterPose {
 
         subscript(offset: Int) -> Float {
             switch type {
-            case .float16: Float(base.load(fromByteOffset: offset * MemoryLayout<Float16>.stride, as: Float16.self))
+            case .float16: Self.half(base.load(fromByteOffset: offset * 2, as: UInt16.self))
             case .double: Float(base.load(fromByteOffset: offset * MemoryLayout<Double>.stride, as: Double.self))
             default: base.load(fromByteOffset: offset * MemoryLayout<Float>.stride, as: Float.self)
+            }
+        }
+
+        /// An IEEE half read as Float. Swift's Float16 is not available on
+        /// Intel Macs, so the bits are widened by hand.
+        static func half(_ bits: UInt16) -> Float {
+            let sign: Float = bits & 0x8000 == 0 ? 1 : -1
+            let exponent = Int((bits >> 10) & 0x1F), fraction = UInt32(bits & 0x3FF)
+            switch exponent {
+            case 0: return sign * Float(fraction) * 0x1p-24
+            case 31: return fraction == 0 ? sign * .infinity : .nan
+            default:
+                let magnitude = Float(bitPattern: UInt32(exponent + 112) << 23 | fraction << 13)
+                return sign * magnitude
             }
         }
     }
