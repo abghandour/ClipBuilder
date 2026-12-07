@@ -15,6 +15,16 @@ struct LipSyncToggleRows: View {
 
     private var model: LipSync.Model { LipSync.model(store.settings.ai.lipSync?.model) }
 
+    private var modelBinding: Binding<LipSync.Model> {
+        Binding(get: { model }, set: {
+            var settings = store.settings.ai.lipSync ?? LipSyncSettings()
+            settings.model = $0.rawValue
+            store.settings.ai.lipSync = settings
+            // The render reads the model from disk, off the main actor.
+            store.saveSettings()
+        })
+    }
+
     private var caption: String {
         if hasKey == false { return "Needs a Sync Labs key. Lip sync is a paid service from sync.so." }
         return isOn
@@ -25,9 +35,22 @@ struct LipSyncToggleRows: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             SettingsRow("Lip sync") {
-                Toggle("Lip sync", isOn: Binding(get: { isOn && hasKey != false }, set: { isOn = $0 }))
-                    .labelsHidden()
-                    .disabled(hasKey == false)
+                HStack(spacing: 8) {
+                    // The same app-wide choice as Settings > AI > Lip Sync.
+                    if hasKey != false {
+                        Picker("Model", selection: modelBinding) {
+                            ForEach(LipSync.Model.allCases) { model in
+                                Text(model.label).tag(model)
+                            }
+                        }
+                        .labelsHidden().pickerStyle(.menu)
+                        .lineLimit(1).fixedSize()
+                        .help(model.detail)
+                    }
+                    Toggle("Lip sync", isOn: Binding(get: { isOn && hasKey != false }, set: { isOn = $0 }))
+                        .labelsHidden()
+                        .disabled(hasKey == false)
+                }
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(caption)
