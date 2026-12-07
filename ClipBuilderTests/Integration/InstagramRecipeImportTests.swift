@@ -27,15 +27,16 @@ struct InstagramRecipeImportTests {
     static let pgPreferredID = "D388EE1B-1C9E-48C3-BC99-593790B107E5"
 
     /// The plain caption line most reels use: white bold capitals, a few
-    /// words at a time, soft shadow, no animation or emphasis.
+    /// words at a time, a thin dark outline and soft shadow, no animation or emphasis.
     static func pgCaps() throws -> NamedCaptionStyle {
         let json = """
         {"alignment":"center","animation":"none","bg_color":"#000000","bg_on":false,"color":"#ffffff",
          "decor":{"maxWidthFrac":0.86,"shadowBlur":0.06,"shadowColor":"#000000","shadowOn":true,
-                  "shadowOpacity":0.55,"shadowStyle":"soft","shadowX":0,"shadowY":-0.02},
+                  "shadowOpacity":0.55,"shadowStyle":"soft","shadowX":0,"shadowY":-0.02,
+                  "strokeOn":true,"strokeColor":"#000000","strokeOpacity":0.9},
          "emoji":false,"emphasis":"none","font":"HelveticaNeue-Bold","highlight":"none",
          "letter_spacing":0.5,"position":"middle","reveal":"none","reveal_motion":false,
-         "shadow":true,"stroke_width":0,"text_decor":{"italic":false,"size":48},
+         "shadow":true,"stroke_width":2,"text_decor":{"italic":false,"size":42},
          "uppercase":true,"weight":"bold","words_per_page":4}
         """
         let style = try JSONDecoder().decode(CaptionStyle.self, from: Data(json.utf8))
@@ -44,7 +45,7 @@ struct InstagramRecipeImportTests {
 
     static let pgSubtitlesID = UUID(uuidString: "6C1B0E52-8E3A-4F1B-9C2D-7A55C0D1E902")!
     static let pgRedBarID = UUID(uuidString: "6C1B0E52-8E3A-4F1B-9C2D-7A55C0D1E911")!
-    static let pgRedBarTeamID = UUID(uuidString: "6C1B0E52-8E3A-4F1B-9C2D-7A55C0D1E912")!
+    static let pgRedBarRightID = UUID(uuidString: "6C1B0E52-8E3A-4F1B-9C2D-7A55C0D1E913")!
 
     /// The smaller subtitle line of the explainer reels, low on the frame.
     static func pgSubtitles() throws -> NamedCaptionStyle {
@@ -55,32 +56,103 @@ struct InstagramRecipeImportTests {
         json["position"] = "custom:0.5,0.76"
         json["text_decor"] = ["italic": false, "size": 38]
         json["words_per_page"] = 5
+        // A sharp dark bar behind lighter text; no shadow or outline inside it.
+        json["font"] = "HelveticaNeue-Medium"
+        json["weight"] = "regular"
+        json["shadow"] = false
+        json["stroke_width"] = 0
+        json["bg_on"] = true
+        json["bg_color"] = "#000000"
+        var decor = json["decor"] as? [String: Any] ?? [:]
+        decor["shadowOn"] = false
+        decor["strokeOn"] = false
+        decor["bgOn"] = true
+        decor["bgColor"] = "#000000"
+        decor["bgOpacity"] = 0.78
+        decor["bgRadius"] = 0
+        json["decor"] = decor
+        named.style = try JSONDecoder().decode(CaptionStyle.self, from: JSONSerialization.data(withJSONObject: json))
+        return named
+    }
+
+    static let pgCapsRedID = UUID(uuidString: "6C1B0E52-8E3A-4F1B-9C2D-7A55C0D1E903")!
+    static let pgCapsCompactID = UUID(uuidString: "6C1B0E52-8E3A-4F1B-9C2D-7A55C0D1E904")!
+    static let pgSubtitlesLandscapeID = UUID(uuidString: "6C1B0E52-8E3A-4F1B-9C2D-7A55C0D1E905")!
+
+    /// The 16:9 trailers' subtitles: one thin, widely tracked white line on
+    /// the bottom edge, no box. Caption sizes scale with the frame's width,
+    /// so on a 1920-wide frame the smallest size is already large.
+    static func pgSubtitlesLandscape() throws -> NamedCaptionStyle {
+        try variant(of: pgCaps(), id: pgSubtitlesLandscapeID, name: "PG Subtitles · Landscape") { json in
+            json["position"] = "custom:0.5,0.93"
+            json["font"] = "HelveticaNeue-Light"
+            json["weight"] = "regular"
+            json["text_decor"] = ["italic": false, "size": 24]
+            json["letter_spacing"] = 4
+            json["stroke_width"] = 0
+            json["words_per_page"] = 6
+            var decor = json["decor"] as? [String: Any] ?? [:]
+            decor["strokeOn"] = false
+            decor["shadowOpacity"] = 0.7
+            json["decor"] = decor
+        }
+    }
+
+    /// PG Caps with the spoken word swept red while the line stays up.
+    static func pgCapsRed() throws -> NamedCaptionStyle {
+        try variant(of: pgCaps(), id: pgCapsRedID, name: "PG Caps · Red Highlight") { json in
+            json["highlight"] = "color"
+            json["highlight_color"] = "#E0201B"
+            json["text_decor"] = ["italic": false, "size": 52]
+            json["words_per_page"] = 4
+        }
+    }
+
+    /// Smaller PG Caps, five or six words a page (the YouTube promo reels).
+    static func pgCapsCompact() throws -> NamedCaptionStyle {
+        try variant(of: pgCaps(), id: pgCapsCompactID, name: "PG Caps · Compact") { json in
+            json["text_decor"] = ["italic": false, "size": 34]
+            json["words_per_page"] = 6
+            json["stroke_width"] = 1.5
+        }
+    }
+
+    static func variant(of base: NamedCaptionStyle, id: UUID, name: String,
+                        _ change: (inout [String: Any]) -> Void) throws -> NamedCaptionStyle {
+        var named = base
+        named.id = id
+        named.name = name
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(named.style)) as? [String: Any] ?? [:]
+        change(&json)
         named.style = try JSONDecoder().decode(CaptionStyle.self, from: JSONSerialization.data(withJSONObject: json))
         return named
     }
 
     /// The red-bar plate: name in condensed white capitals over a second line,
     /// a red bar down the left edge, no box.
-    static func redBar(second: String, color: String, imagesDirectory: String) -> TagStyle {
+    static func redBar(second: String, color: String, imagesDirectory: String, trailing: Bool = false) -> TagStyle {
         var name = TagLineStyle(field: "Name", font: "Bebas Neue", scale: 1, color: "#ffffff", bold: false, uppercase: true)
         name.fontOverride = "Bebas Neue"
         var line = TagLineStyle(field: second, font: "Bebas Neue", scale: 0.62, color: color, bold: false, uppercase: true)
         line.fontOverride = "Bebas Neue"
-        var style = TagStyle(name: name, description: line, alignment: "leading", bgOn: false, cornerRadius: 0,
+        var style = TagStyle(name: name, description: line, alignment: trailing ? "trailing" : "leading", bgOn: false, cornerRadius: 0,
                              images: [TagImage(id: UUID(uuidString: "6C1B0E52-8E3A-4F1B-9C2D-7A55C0D1E921")!,
-                                               path: imagesDirectory + "/PG Red Bar.png", x: 0.012, y: 0.5,
+                                               path: imagesDirectory + "/PG Red Bar.png", x: trailing ? 0.988 : 0.012, y: 0.5,
                                                width: 0.03, opacity: 1, behindText: false)])
         style.decor = TextDecor()
         style.decor?.shadowOn = true
-        style.decor?.shadowOpacity = 0.45
+        // Strong enough to keep the white lines readable over bright shirts and windows.
+        style.decor?.shadowOpacity = 0.7
+        style.decor?.shadowBlur = 0.08
         return style
     }
 
     static func tagStyles(imagesDirectory: String) -> [NamedTagStyle] {
         [NamedTagStyle(id: pgRedBarID, name: "PG Red Bar",
                        style: redBar(second: "Instagram", color: "#ffffff", imagesDirectory: imagesDirectory)),
-         NamedTagStyle(id: pgRedBarTeamID, name: "PG Red Bar · Team",
-                       style: redBar(second: "Team", color: "#E0201B", imagesDirectory: imagesDirectory))]
+         // The speaker on the right of a split or two-shot: bar on the right edge.
+         NamedTagStyle(id: pgRedBarRightID, name: "PG Red Bar · Right",
+                       style: redBar(second: "Instagram", color: "#ffffff", imagesDirectory: imagesDirectory, trailing: true))]
     }
 
     /// Overlay templates seen in the reels, as stored JSON.
@@ -90,15 +162,28 @@ struct InstagramRecipeImportTests {
             ##"{"path":"\##(path)","x_frac":\##(x),"y_frac":\##(y),"w_frac":\##(w),"start_time":0,"end_time":3,"unbounded":true,"opacity":1,"trans_in":"cut","trans_out":"cut"}"##
         }
         let shadow = ##""decor":{"shadowOn":true,"shadowOpacity":0.5,"shadowStyle":"soft"}"##
+        // Landscape title: a condensed first name over a thin last name, left of centre.
+        let title = ##"{"images":[],"texts":[{"text":"VIRNA","dynamic":true,"fontfamily":"Bebas Neue","fontsize":560,"fontcolor":"#ffffff","alignment":"left","position":"top","x_frac":0.3,"y_frac":0.26,"w_frac":0.5,"h_frac":0.24,"start_time":0,"end_time":3,"unbounded":false,"trans_in":"fade","trans_out":"fade","box_opacity":0,\##(shadow)},{"text":"JANDIROBA","dynamic":true,"fontfamily":"HelveticaNeue-UltraLight","fontsize":420,"fontcolor":"#ffffff","alignment":"left","position":"top","x_frac":0.3,"y_frac":0.44,"w_frac":0.5,"h_frac":0.16,"start_time":0,"end_time":3,"unbounded":false,"trans_in":"fade","trans_out":"fade","box_opacity":0,\##(shadow)}]}"##
         return [
-            "PG Logo": ##"{"texts":[],"images":[\##(image(logo, x: 0.5, y: 0.882, w: 0.49))]}"##,
-            "PG Logo Fade": ##"{"texts":[],"images":[\##(image(fade, x: 0.5, y: 0.858, w: 1.0)),\##(image(logo, x: 0.5, y: 0.882, w: 0.49))]}"##,
-            "PG Logo Small Top": ##"{"texts":[],"images":[\##(image(logo, x: 0.5, y: 0.035, w: 0.2))]}"##,
+            "PG Logo Top Left": ##"{"texts":[],"images":[\##(image(logo, x: 0.145, y: 0.11, w: 0.24))]}"##,
+            "Fighter Files Title": title,
+            "PG Logo": ##"{"texts":[],"images":[\##(image(logo, x: 0.5, y: 0.855, w: 0.49))]}"##,
+            "PG Logo Fade": ##"{"texts":[],"images":[\##(image(fade, x: 0.5, y: 0.85, w: 1.0)),\##(image(logo, x: 0.5, y: 0.855, w: 0.49))]}"##,
+            "PG Logo Small Top": ##"{"texts":[],"images":[\##(image(logo, x: 0.5, y: 0.089, w: 0.2))]}"##,
             "Hook Headline": ##"{"images":[],"texts":[{"text":"PRATES SAYS ROUND\nHE WILL KO MAKHACHEV","dynamic":true,"fontfamily":"Bebas Neue","fontsize":104,"fontcolor":"#ffffff","alignment":"center","position":"top","x_frac":0.5,"y_frac":0.145,"w_frac":0.74,"h_frac":0.13,"start_time":0,"end_time":3,"unbounded":true,"trans_in":"cut","trans_out":"cut","box_opacity":0,\##(shadow)}]}"##,
             "Lesson Title": ##"{"images":[],"texts":[{"text":"ANDRÉ DIDA ENSINA\nFINTA DE QUEDA\nCOM OVERHAND","dynamic":true,"fontfamily":"Montserrat","bold":true,"fontsize":80,"fontcolor":"#ffffff","alignment":"center","position":"bottom","x_frac":0.5,"y_frac":0.73,"w_frac":0.8,"h_frac":0.15,"start_time":0,"end_time":3.5,"unbounded":false,"trans_in":"cut","trans_out":"fade","box_opacity":0,\##(shadow)}]}"##,
             "Quote Headline": ##"{"images":[],"texts":[{"text":"BOXING\nPAYS\nBETTER","dynamic":true,"fontfamily":"Next Sphere","bold":true,"fontsize":150,"fontcolor":"#ffffff","alignment":"left","position":"middle","x_frac":0.49,"y_frac":0.58,"w_frac":0.8,"h_frac":0.3,"start_time":0,"end_time":3,"unbounded":false,"trans_in":"fade","trans_out":"fade","box_opacity":0,\##(shadow)},{"text":"\u201C","fontfamily":"Next Sphere","bold":true,"fontsize":150,"fontcolor":"#E0201B","position":"middle","x_frac":0.055,"y_frac":0.47,"start_time":0,"end_time":3,"unbounded":false,"trans_in":"fade","trans_out":"fade","box_opacity":0},{"text":"\u201D","fontfamily":"Next Sphere","bold":true,"fontsize":150,"fontcolor":"#E0201B","position":"middle","x_frac":0.93,"y_frac":0.7,"start_time":0,"end_time":3,"unbounded":false,"trans_in":"fade","trans_out":"fade","box_opacity":0}]}"##,
         ]
     }
+
+    /// The end card most reels close on, cut from the reels into the Bumpers library.
+    static let outroCard = "PG Outro - Descubra.mp4"
+
+    /// Templates laid out for a 16:9 frame (previewed at 1920×1080).
+    static let landscapeOverlays: Set<String> = ["PG Logo Top Left", "Fighter Files Title"]
+
+    /// The YouTube trailers' closing card, 16:9.
+    static let landscapeOutroCard = "PG Outro - Watch on YouTube (16x9).mp4"
 
     static func sources() -> [Source] {
         let portrait = RecipeStarters.render(.portrait1080)
@@ -113,13 +198,14 @@ struct InstagramRecipeImportTests {
         }
         return [
             Source(name: "Remote Interview · Split", kind: "Interview", shortcode: "DduUr3cS1fC",
-                   description: "Guest on top, Marcello below, white capitals on the seam, red-bar name tags, gym B-roll cut in full screen and the logo at the bottom. Like @peacegrappler_podcast's Radni Barcelos, Vitor Petrino, Melissa Gatto and Vinicius Reviravolta reels.",
+                   description: "Guest on top, Marcello below, white capitals on the seam, red-bar name tags, gym B-roll cut in full screen, the logo at the bottom and the Peace Grappler end card. Like @peacegrappler_podcast's Radni Barcelos, Vitor Petrino, Melissa Gatto and Vinicius Reviravolta reels.",
                    frames: [("hook", 1.7), ("words", 15), ("signature", 8.5), ("end", 23)],
                    settings: common([
                        "formatPreset": .string("interview"),
                        "framing": RecipeStarters.framing(Framing(subject: .layout, layout: "Split")),
                        "captionPosition": .string("middle"), "nameTags": .bool(true),
-                       "targetDurationSeconds": .number(25),
+                       "targetDurationSeconds": .number(32),
+                       "includeOutroBumper": .bool(true), "outroBumperLibraryPath": .string(outroCard),
                    ])),
             Source(name: "Remote Interview · Four Up", kind: "Interview", shortcode: "Dd2DBUzSFCR",
                    description: "Four video calls in a 2×2 grid, white capitals across the middle, name tags on each tile, a training clip to close and the logo at the bottom. Like @peacegrappler_podcast's Modestino and Tiwi Santos reel.",
@@ -138,7 +224,8 @@ struct InstagramRecipeImportTests {
                        "framing": RecipeStarters.framing(Framing(subject: .speakerFocus, speakerShot: .talker)),
                        "captionPosition": .string("custom:0.5,0.78"), "nameTags": .bool(true),
                        "watermarkOverlayTemplate": .string("PG Logo Fade"),
-                       "targetDurationSeconds": .number(45),
+                       "targetDurationSeconds": .number(45), "useMusic": .bool(true),
+                       "includeOutroBumper": .bool(true), "outroBumperLibraryPath": .string(outroCard),
                    ])),
             Source(name: "Studio Podcast · Cutaways", kind: "Podcast", shortcode: "Dd9xWPnSg6T",
                    description: "The in-studio conversation full screen, cutting to whoever talks, with rankings and fighter graphics laid over the lower half; white capitals in the middle and the logo at the bottom. Like @peacegrappler_podcast's Johnny Walker reel.",
@@ -147,7 +234,7 @@ struct InstagramRecipeImportTests {
                        "formatPreset": .string("podcast"),
                        "framing": RecipeStarters.framing(Framing(subject: .speakerFocus, moves: .cuts, speakerShot: .talker)),
                        "captionPosition": .string("middle"), "nameTags": .bool(true),
-                       "targetDurationSeconds": .number(12),
+                       "targetDurationSeconds": .number(12), "useMusic": .bool(true),
                    ])),
             Source(name: "Hook Title · Kinetic Captions", kind: "Interview", shortcode: "DgOf-5iBrKs",
                    description: "Opens on Marcello's question under a two-line headline, then the guest's answer full screen with PG Preferred captions: words build in one at a time, the key word large and glowing, red highlights. Like @peacegrappler_podcast's Prates reel.",
@@ -176,7 +263,21 @@ struct InstagramRecipeImportTests {
                        "framing": RecipeStarters.framing(Framing(subject: .speakerFocus, speakerShot: .talker)),
                        "captionStyleID": .string(pgSubtitlesID.uuidString), "includeHeadline": .bool(true), "nameTags": .bool(false),
                        "watermarkOverlayTemplate": .string("PG Logo Small Top"),
-                       "targetDurationSeconds": .number(17),
+                       "targetDurationSeconds": .number(17), "useMusic": .bool(true),
+                       "includeOutroBumper": .bool(true), "outroBumperLibraryPath": .string(outroCard),
+                   ])),
+            Source(name: "Fighter Files · Landscape Trailer", kind: "Interview", shortcode: "DSLsn69j7_W",
+                   description: "A 16:9 trailer for a YouTube episode: the remote interview cross-faded with the fighter's fight footage over a music bed, the name in big condensed and thin type, thin subtitles on the bottom edge, the logo small at the top left and a Watch full episode on YouTube card to close. Like @peacegrappler_podcast's Fighter Files trailers (Virna Jandiroba, Vanilto Antunes).",
+                   frames: [("hook", 0.5), ("words", 15), ("signature", 3), ("end", 59.5)],
+                   settings: common([
+                       "renderSettings": RecipeStarters.render(.landscape1080), "formatPreset": .string("interview"),
+                       "framing": RecipeStarters.framing(Framing(subject: .original)),
+                       "captionStyleID": .string(pgSubtitlesLandscapeID.uuidString), "captionPosition": .string("custom:0.5,0.93"),
+                       "nameTags": .bool(false), "includeHeadline": .bool(true),
+                       "useMusic": .bool(true), "transitionChoice": .string("fade"),
+                       "watermarkOverlayTemplate": .string("PG Logo Top Left"),
+                       "includeOutroBumper": .bool(true), "outroBumperLibraryPath": .string(landscapeOutroCard),
+                       "targetDurationSeconds": .number(58),
                    ])),
         ]
     }
@@ -227,10 +328,15 @@ struct InstagramRecipeImportTests {
         // the deleted starters are not added back.
         profile.videoRecipes = VideoRecipes.sorted(recipes)
         profile.startersVersion = max(profile.startersVersion ?? 0, RecipeStarters.version)
-        // Caption looks the reels use and the profile lacked; the rest stay.
-        let added = [try Self.pgCaps(), try Self.pgSubtitles()]
+        // Caption looks: the ones the reels use, plus the profile's other PG
+        // looks; everything else goes.
+        let added = [try Self.pgCaps(), try Self.pgSubtitles(), try Self.pgCapsRed(), try Self.pgCapsCompact(),
+                     try Self.pgSubtitlesLandscape()]
         let addedIDs = Set(added.map(\.id))
-        profile.captionStyles = (profile.captionStyles ?? []).filter { !addedIDs.contains($0.id) } + added
+        profile.captionStyles = (profile.captionStyles ?? []).filter { !addedIDs.contains($0.id) && $0.name.hasPrefix("PG") } + added
+        // A person whose own caption look is gone falls back to the reel's.
+        let kept = Set((profile.captionStyles ?? []).map(\.id.uuidString))
+        profile.personCaptionStyles = profile.personCaptionStyles?.filter { kept.contains($0.value) }
         // Named text styles nothing links to any more (the overlays that did are replaced).
         let linked = Set((profile.captionStyles ?? []).compactMap(\.style.sharedStyleID))
         profile.textStyles = profile.textStyles?.filter { linked.contains($0.id.uuidString) }
@@ -254,10 +360,11 @@ struct InstagramRecipeImportTests {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(composition).write(to: overlayFolder.appendingPathComponent(ProfileStore.sanitize(name) + ".json"))
-            // Each text on a full 1080×1920 canvas, for laying over a reel frame.
+            // Each text on a full frame (1080×1920, or 1920×1080 for the landscape ones).
             if let preview {
                 try FileManager.default.createDirectory(at: preview, withIntermediateDirectories: true)
-                let renderer = TextOverlayRenderer(videoWidth: 1080, videoHeight: 1920, safeArea: nil)
+                let wide = Self.landscapeOverlays.contains(name)
+                let renderer = TextOverlayRenderer(videoWidth: wide ? 1920 : 1080, videoHeight: wide ? 1080 : 1920, safeArea: nil)
                 for (index, text) in composition.texts.enumerated() {
                     let url = try renderer.render(text, to: preview)
                     try? FileManager.default.removeItem(at: preview.appendingPathComponent("\(name)-\(index).png"))
