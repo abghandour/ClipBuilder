@@ -616,6 +616,7 @@ struct MiniWizardView: View {
                     comparedKeys: Self.recipeKeys,
                     runVideoIDs: selectedVideo.map { [$0.id] } ?? [],
                     write: writeRecipeSettings,
+                    live: { WizardPresetBridge.wizardFields(from: miniSettings) },
                     projected: { fields in
                         var next = WizardPresetBridge.miniSettings(from: fields, base: miniSettings)
                         if next.lipSync, LipSyncService.rememberedKeyState == false { next.lipSync = false }

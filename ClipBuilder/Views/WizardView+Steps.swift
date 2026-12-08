@@ -227,6 +227,7 @@ extension WizardView {
     func recipeShelf(_ part: RecipeShelf.Part) -> some View {
         RecipeShelf(part: part, express: false, current: recipeCurrent,
                     runVideoIDs: recipeRunVideoIDs, write: writeRecipeSettings,
+                    live: { recipeCurrent },
                     projected: { [recipeCurrent, pastedSnapshot] fields in
                         AISettingsPreferences.wizardHeld(fields, current: recipeCurrent, pasted: !pastedSnapshot.isEmpty,
                                                          lipSyncKey: { LipSyncService.rememberedKeyState })

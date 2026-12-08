@@ -2,11 +2,13 @@ import SwiftUI
 
 /// The recipe controls of a wizard's Settings step (Express and Full), in
 /// two places. The header, above the settings tabs, names the recipe in use
-/// ("Custom" when none is) with its card, team update and asks, and Reset.
-/// The footer, under the tabs, lists every hand change with a revert per row,
-/// then Load Recipe… (a sheet: posters three to a row, the picked recipe's
-/// settings in a column beside them) and Save as Recipe… (only with changes).
+/// ("Custom" when none is) with Load Recipe… (a sheet: posters three to a
+/// row, the picked recipe's settings in a column beside them), Save as
+/// Recipe… (only with changes) and Reset, then its team update and asks.
+/// The footer, under the tabs, lists every hand change with a revert per row.
 /// Loading, and Reset, ask first when they replace settings made by hand.
+/// Loading a recipe whose overlay has replaceable texts keeps the words
+/// typed before it, or fills them from the run's footage.
 /// The wizard owns its settings; this view reads them as the Full wizard's
 /// dictionary (`current`) and hands back whole dictionaries to write.
 struct RecipeShelf: View {
@@ -23,6 +25,10 @@ struct RecipeShelf: View {
     var runVideoIDs: Set<Int64> = []
     /// Write a whole settings dictionary back into the wizard.
     let write: ([String: JSONSetting]) -> Void
+    /// The wizard's settings as they are now, for work that finishes after
+    /// a wait (`current` is the value when this view was made). It must
+    /// read the wizard's live state; nil turns off filling overlay texts.
+    var live: (() -> [String: JSONSetting])? = nil
     /// Live settings as the wizard would hold them after a write. Recipe
     /// values it cannot hold are compared as what it would make of them, so
     /// they never show as changes.
@@ -45,6 +51,8 @@ struct RecipeShelf: View {
     /// The recipe picked in the Load sheet; nil shows the one in use.
     @State private var picked: String?
     @State private var pendingLoad: PendingLoad?
+    /// Writing the overlay's words from the footage after a load.
+    @State private var fillingOverlay = false
 
     /// A load that replaces settings made by hand, waiting for a yes.
     private struct PendingLoad: Identifiable {
@@ -120,7 +128,15 @@ struct RecipeShelf: View {
     /// Every hand change, one row per setting.
     private var handChanges: [RecipeDiff.Row] {
         guard let reference else { return [] }
-        return RecipeDiff.rows(recipe: reference, current: compared)
+        return RecipeDiff.rows(recipe: reference, current: compared).filter { !Self.perRun($0.key, recipe: active) }
+    }
+
+    /// The overlay's words belong to the footage, like an asked setting,
+    /// unless the recipe writes its own: not a hand change, and loading
+    /// another recipe keeps them.
+    static func perRun(_ key: String, recipe: VideoRecipe?) -> Bool {
+        guard key == OverlayTextFill.textsKey, let recipe else { return false }
+        return (recipe.settings[key]?.string ?? "").isEmpty
     }
 
     /// Reset asks first when it loses hand changes, or when they cannot be told.
@@ -145,6 +161,7 @@ struct RecipeShelf: View {
                     RecipeVersionBadges(recipe: active)
                 }
                 Spacer(minLength: Theme.spaceS)
+                recipeButtons
                 if reset != nil {
                     Button {
                         if resetNeedsConfirmation { confirmReset = true } else { runReset() }
@@ -162,8 +179,22 @@ struct RecipeShelf: View {
                 teamUpdate(recipe)
                 asks(recipe)
             }
+            if fillingOverlay {
+                HStack(spacing: Theme.spaceS) {
+                    ProgressView().controlSize(.small)
+                    Text("Writing the overlay's text from this footage…").font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
         }
         .task(id: "\(store.activeProfile.profileName)|\(store.teamSync.syncing)") { await store.ensureVideoRecipes() }
+        .sheet(item: $saveSheet) { mode in
+            RecipeSaveSheet(mode: mode, express: express, current: current, runVideoIDs: runVideoIDs,
+                            replaceable: active?.id) { saved in
+                store.setActiveRecipe(saved, express: express)
+            }
+        }
+        .sheet(isPresented: $loadSheet) { loadSheetContent }
         .alert("Reset every setting?", isPresented: $confirmReset) {
             Button("Reset", role: .destructive) { runReset() }
             Button("Cancel", role: .cancel) {}
@@ -262,37 +293,33 @@ struct RecipeShelf: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: Theme.cardRadius))
             }
-            HStack(spacing: Theme.spaceS) {
-                Spacer(minLength: 0)
-                Button {
-                    picked = nil
-                    loadSheet = true
-                } label: {
-                    Label("Load Recipe…", systemImage: "square.and.arrow.down").lineLimit(1).fixedSize()
-                }
-                .disabled(recipes.isEmpty)
-                .help(recipes.isEmpty ? "No recipes yet: save these settings as the first one"
-                      : "Pick a recipe, see what it sets, and load it")
-                if !rows.isEmpty || reference == nil || recipes.isEmpty {
-                    Button { saveSheet = .new } label: {
-                        Label("Save as Recipe…", systemImage: "plus.rectangle.on.rectangle").lineLimit(1).fixedSize()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!store.videoRecipesReady)
-                    .help(store.videoRecipesReady ? "Save these settings as a new recipe, or into an existing one"
-                          : "Wait for the team's recipes to arrive with the next sync")
-                }
-            }
         }
         .disabled(store.isWizardRunning)
-        .task(id: "\(store.activeProfile.profileName)|\(store.teamSync.syncing)") { await store.ensureVideoRecipes() }
-        .sheet(item: $saveSheet) { mode in
-            RecipeSaveSheet(mode: mode, express: express, current: current, runVideoIDs: runVideoIDs,
-                            replaceable: active?.id) { saved in
-                store.setActiveRecipe(saved, express: express)
-            }
+    }
+
+    /// Load Recipe… and, with changes to keep, Save as Recipe… in the header.
+    @ViewBuilder
+    private var recipeButtons: some View {
+        Button {
+            picked = nil
+            loadSheet = true
+        } label: {
+            Label("Load Recipe…", systemImage: "square.and.arrow.down").lineLimit(1).fixedSize()
         }
-        .sheet(isPresented: $loadSheet) { loadSheetContent }
+        .controlSize(.small)
+        .disabled(recipes.isEmpty || store.isWizardRunning)
+        .help(recipes.isEmpty ? "No recipes yet: save these settings as the first one"
+              : "Pick a recipe, see what it sets, and load it")
+        if !handChanges.isEmpty || reference == nil || recipes.isEmpty {
+            Button { saveSheet = .new } label: {
+                Label("Save as Recipe…", systemImage: "plus.rectangle.on.rectangle").lineLimit(1).fixedSize()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(!store.videoRecipesReady || store.isWizardRunning)
+            .help(store.videoRecipesReady ? "Save these settings as a new recipe, or into an existing one"
+                  : "Wait for the team's recipes to arrive with the next sync")
+        }
     }
 
     static func changesTitle(_ count: Int, from recipe: String?) -> String {
@@ -444,7 +471,8 @@ struct RecipeShelf: View {
     /// Loading the recipe in use again puts its values back.
     private func requestLoad(_ recipe: VideoRecipe, preview: Bool = false) {
         guard !store.isWizardRunning else { return }
-        let byHand = loading(recipe).byHand
+        // Overlay words the new recipe leaves open are kept, so not lost.
+        let byHand = loading(recipe).byHand.filter { !Self.perRun($0.key, recipe: recipe) }
         if byHand.isEmpty {
             load(recipe, preview: preview)
         } else {
@@ -454,11 +482,51 @@ struct RecipeShelf: View {
 
     private func load(_ recipe: VideoRecipe, preview: Bool) {
         guard !store.isWizardRunning else { return }
-        write(VideoRecipes.applied(recipeView(recipe), over: current))
+        let before = current
+        var next = VideoRecipes.applied(recipeView(recipe), over: current)
+        // The overlay's words: the user's earlier ones when they fit the
+        // design, else the design's own until the footage's arrive.
+        let plan = live == nil ? OverlayTextFill.Plan.none : OverlayTextFill.plan(before: before, after: next, recipe: recipe.settings,
+                                                             templates: OverlayTemplateStore.list())
+        switch plan {
+        case .keep(let texts): next[OverlayTextFill.textsKey] = .string(WizardExpressExtras.joinedTexts(texts))
+        case .infer(_, let design, _): next[OverlayTextFill.textsKey] = .string(WizardExpressExtras.joinedTexts(design))
+        case .none: break
+        }
+        write(next)
         store.setActiveRecipe(recipe, express: express)
         pendingLoad = nil
         loadSheet = false
-        if preview { runPreview() }
+        if case let .infer(template, design, hints) = plan {
+            fillOverlay(template: template, design: design, hints: hints, preview: preview)
+        } else if preview {
+            runPreview()
+        }
+    }
+
+    /// Writes the overlay's words from the run's footage, then previews when
+    /// asked. Only while the overlay still shows the design's own words:
+    /// anything the user typed or chose in the meantime wins.
+    private func fillOverlay(template: String, design: [String], hints: [String], preview: Bool) {
+        guard let live else { return }
+        let videoIDs = runVideoIDs
+        let write = write
+        let store = store
+        fillingOverlay = true
+        Task { @MainActor in
+            let texts = await store.inferOverlayTexts(template: template, design: design, hints: hints, videoIDs: videoIDs)
+            fillingOverlay = false
+            let now = live()
+            if let texts, !store.isWizardRunning, now["fixedOverlayEnabled"]?.bool == true,
+               OverlayTextFill.template(named: now["fixedOverlayTemplate"]?.string, in: OverlayTemplateStore.list())?.name == template,
+               WizardExpressExtras.splitTexts(now[OverlayTextFill.textsKey]?.string) == design {
+                // The whole live dictionary: a write treats a missing key as unset.
+                var next = now
+                next[OverlayTextFill.textsKey] = .string(WizardExpressExtras.joinedTexts(texts))
+                write(next)
+            }
+            if preview { runPreview() }
+        }
     }
 
     /// Preview once the wizard holds the new settings.
