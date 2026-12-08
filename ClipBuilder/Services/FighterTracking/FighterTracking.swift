@@ -108,13 +108,15 @@ nonisolated enum FighterTracking {
         /// scoring windows' read-merge-write of one file cannot interleave.
         private static let writing = Mutex(())
 
-        init?(url: URL) {
+        /// `folder` defaults to the data folder's cache; tests pass their own,
+        /// since parallel suites swap the data folder.
+        init?(url: URL, folder: URL? = nil) {
             guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
                   let size = attributes[.size] as? Int64 ?? (attributes[.size] as? NSNumber)?.int64Value else { return nil }
             let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
             let name = "\(url.path)|\(size)|\(Int(modified))|v\(FighterTracking.cacheVersion)"
             let hash = name.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
-            file = SettingsStore.cacheDirectory.appendingPathComponent("fighter-poses", isDirectory: true)
+            file = (folder ?? SettingsStore.cacheDirectory.appendingPathComponent("fighter-poses", isDirectory: true))
                 .appendingPathComponent(String(hash, radix: 16) + ".json")
         }
 

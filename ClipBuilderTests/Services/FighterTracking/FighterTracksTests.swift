@@ -298,19 +298,23 @@ struct FighterTrackCacheTests {
     func cache() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("cache-\(UUID().uuidString).mov")
         try Data(repeating: 1, count: 100).write(to: file)
-        defer { try? FileManager.default.removeItem(at: file) }
-        let first = try #require(FighterTracking.Cache(url: file))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("poses-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let first = try #require(FighterTracking.Cache(url: file, folder: folder))
         await first.save([10: [Self.person()]])
-        let second = try #require(FighterTracking.Cache(url: file))
+        let second = try #require(FighterTracking.Cache(url: file, folder: folder))
         await second.save([20: []])
-        let loaded = await try #require(FighterTracking.Cache(url: file)).load()
+        let loaded = await try #require(FighterTracking.Cache(url: file, folder: folder)).load()
         #expect(Set(loaded.keys) == [10, 20])
         #expect(loaded[10]?.first?.box == Self.person().box)
         #expect(loaded[10]?.first?.pose.joints == Self.person().pose.joints)
         #expect(loaded[10]?.first?.shorts == FighterTracksTests.red)
 
         try Data(repeating: 1, count: 200).write(to: file)
-        #expect(await try #require(FighterTracking.Cache(url: file)).load().isEmpty)
+        #expect(await try #require(FighterTracking.Cache(url: file, folder: folder)).load().isEmpty)
         #expect(FighterTracking.Cache(url: file.appendingPathExtension("missing")) == nil)
     }
 }
