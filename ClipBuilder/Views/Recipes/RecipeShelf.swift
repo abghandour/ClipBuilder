@@ -53,6 +53,8 @@ struct RecipeShelf: View {
     @State private var pendingLoad: PendingLoad?
     /// Writing the overlay's words from the footage after a load.
     @State private var fillingOverlay = false
+    /// The footage words being written; a later load, a reset or leaving cancels it.
+    @State private var fillTask: Task<Void, Never>?
 
     /// A load that replaces settings made by hand, waiting for a yes.
     private struct PendingLoad: Identifiable {
@@ -188,6 +190,10 @@ struct RecipeShelf: View {
             }
         }
         .task(id: "\(store.activeProfile.profileName)|\(store.teamSync.syncing)") { await store.ensureVideoRecipes() }
+        // Words being written for other footage, or a wizard no longer on screen, are dropped.
+        .onChange(of: runVideoIDs) { cancelFill() }
+        .onChange(of: store.activeProfile.profileName) { cancelFill() }
+        .onDisappear { cancelFill() }
         .sheet(item: $saveSheet) { mode in
             RecipeSaveSheet(mode: mode, express: express, current: current, runVideoIDs: runVideoIDs,
                             replaceable: active?.id) { saved in
@@ -207,6 +213,7 @@ struct RecipeShelf: View {
 
     private func runReset() {
         guard !store.isWizardRunning else { return }
+        cancelFill()
         reset?()
         store.setActiveRecipe(nil, express: express)
     }
@@ -471,8 +478,11 @@ struct RecipeShelf: View {
     /// Loading the recipe in use again puts its values back.
     private func requestLoad(_ recipe: VideoRecipe, preview: Bool = false) {
         guard !store.isWizardRunning else { return }
-        // Overlay words the new recipe leaves open are kept, so not lost.
-        let byHand = loading(recipe).byHand.filter { !Self.perRun($0.key, recipe: recipe) }
+        // Overlay words the new recipe keeps are not lost; words it would
+        // drop or rewrite are, so they still ask.
+        let keepsWords: Bool
+        if case .keep = loadingPlan(recipe).plan { keepsWords = true } else { keepsWords = false }
+        let byHand = loading(recipe).byHand.filter { !(keepsWords && Self.perRun($0.key, recipe: recipe)) }
         if byHand.isEmpty {
             load(recipe, preview: preview)
         } else {
@@ -480,14 +490,28 @@ struct RecipeShelf: View {
         }
     }
 
+    /// The settings loading `recipe` writes, and what it does to the overlay's words.
+    private func loadingPlan(_ recipe: VideoRecipe) -> (next: [String: JSONSetting], plan: OverlayTextFill.Plan) {
+        let next = VideoRecipes.applied(recipeView(recipe), over: current)
+        guard live != nil else { return (next, .none) }
+        return (next, OverlayTextFill.plan(before: current, after: next, recipe: recipe.settings,
+                                           templates: OverlayTemplateStore.list()))
+    }
+
+    private func cancelFill() {
+        fillTask?.cancel()
+        fillTask = nil
+        fillingOverlay = false
+    }
+
     private func load(_ recipe: VideoRecipe, preview: Bool) {
         guard !store.isWizardRunning else { return }
-        let before = current
-        var next = VideoRecipes.applied(recipeView(recipe), over: current)
+        cancelFill()
         // The overlay's words: the user's earlier ones when they fit the
         // design, else the design's own until the footage's arrive.
-        let plan = live == nil ? OverlayTextFill.Plan.none : OverlayTextFill.plan(before: before, after: next, recipe: recipe.settings,
-                                                             templates: OverlayTemplateStore.list())
+        let loaded = loadingPlan(recipe)
+        var next = loaded.next
+        let plan = loaded.plan
         switch plan {
         case .keep(let texts): next[OverlayTextFill.textsKey] = .string(WizardExpressExtras.joinedTexts(texts))
         case .infer(_, let design, _): next[OverlayTextFill.textsKey] = .string(WizardExpressExtras.joinedTexts(design))
@@ -513,9 +537,12 @@ struct RecipeShelf: View {
         let write = write
         let store = store
         fillingOverlay = true
-        Task { @MainActor in
+        fillTask = Task { @MainActor in
             let texts = await store.inferOverlayTexts(template: template, design: design, hints: hints, videoIDs: videoIDs)
+            // A later load, a reset, leaving, or other footage cancelled it: these words are stale.
+            guard !Task.isCancelled else { return }
             fillingOverlay = false
+            fillTask = nil
             let now = live()
             if let texts, !store.isWizardRunning, now["fixedOverlayEnabled"]?.bool == true,
                OverlayTextFill.template(named: now["fixedOverlayTemplate"]?.string, in: OverlayTemplateStore.list())?.name == template,

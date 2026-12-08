@@ -26,7 +26,8 @@ nonisolated enum OverlayTextFill {
         let design = WizardFixedOverlay.dynamicTexts(in: chosen.composition)
         guard !design.isEmpty else { return .none }
         if let own = recipe[textsKey], own != .null, !(own.string ?? "").isEmpty { return .none }
-        let prior = WizardExpressExtras.splitTexts(before[textsKey]?.string)
+        // Words of an overlay that was off are left over from other footage.
+        let prior = before["fixedOverlayEnabled"]?.bool == true ? WizardExpressExtras.splitTexts(before[textsKey]?.string) : []
         let priorDesign = template(named: before["fixedOverlayTemplate"]?.string, in: templates)
             .map { WizardFixedOverlay.dynamicTexts(in: $0.composition) } ?? []
         let typed = prior.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } && prior != priorDesign
@@ -76,16 +77,17 @@ nonisolated enum OverlayTextFill {
         return lines.joined(separator: "\n")
     }
 
-    /// The model's texts, one per slot; an empty answer keeps the design's
-    /// word for that slot. Nil when the reply is unusable or says nothing new.
+    /// The model's texts, one per slot; a slot the footage gives no basis
+    /// for stays empty, never the example's word (another fighter's surname).
+    /// Nil when the reply is unusable or says nothing new.
     static func parse(_ reply: String, design: [String]) -> [String]? {
         guard let object = AIResponseParser.jsonObject(from: reply),
               let texts = object["texts"] as? [Any], texts.count == design.count else { return nil }
-        let filled = zip(texts, design).map { answer, example -> String in
-            let text = (answer as? String)?.replacingOccurrences(of: "\\n", with: "\n")
+        let filled = texts.map { answer -> String in
+            (answer as? String)?.replacingOccurrences(of: "\\n", with: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return text.isEmpty ? example : text
         }
-        return filled == design ? nil : filled
+        guard filled.contains(where: { !$0.isEmpty }), filled != design else { return nil }
+        return filled
     }
 }

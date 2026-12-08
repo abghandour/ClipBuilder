@@ -25,6 +25,10 @@ struct OverlayTextFillTests {
         // Typed words that fit the new design's slots are kept.
         #expect(OverlayTextFill.plan(before: Self.settings("Name", ["KEVIN", "NATIVIDAD"]), after: Self.settings("Name", nil),
                                      recipe: [:], templates: templates) == .keep(["KEVIN", "NATIVIDAD"]))
+        // Words left from an overlay that was off belong to other footage.
+        #expect(OverlayTextFill.plan(before: Self.settings("Name", ["KEVIN", "NATIVIDAD"], on: false), after: Self.settings("Name", nil),
+                                     recipe: [:], templates: templates)
+                == .infer(template: "Name", design: ["VIRNA", "JANDIROBA"], hints: []))
         // Typed words that do not fit become hints.
         #expect(OverlayTextFill.plan(before: Self.settings("Headline", ["KEVIN IS BACK"]), after: Self.settings("Name", nil),
                                      recipe: [:], templates: templates)
@@ -39,8 +43,8 @@ struct OverlayTextFillTests {
     @Test func parseKeepsSlotsAndRejectsEchoes() {
         let design = ["VIRNA", "JANDIROBA"]
         #expect(OverlayTextFill.parse(#"```json\n{"texts":["KEVIN","NATIVIDAD"]}\n```"#, design: design) == ["KEVIN", "NATIVIDAD"])
-        // An empty slot keeps the design's word.
-        #expect(OverlayTextFill.parse(#"{"texts":["KEVIN",""]}"#, design: design) == ["KEVIN", "JANDIROBA"])
+        // An empty slot stays empty: never the example's surname.
+        #expect(OverlayTextFill.parse(#"{"texts":["KEVIN",""]}"#, design: design) == ["KEVIN", ""])
         // Wrong count, nothing new, or no JSON: unusable.
         #expect(OverlayTextFill.parse(#"{"texts":["KEVIN"]}"#, design: design) == nil)
         #expect(OverlayTextFill.parse(#"{"texts":["",""]}"#, design: design) == nil)

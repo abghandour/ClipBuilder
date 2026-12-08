@@ -21,15 +21,16 @@ extension AppStore {
                 var item = OverlayTextFill.Footage(title: (video.filename as NSString).deletingPathExtension)
                 item.fights = research.filter { $0.videoID == video.id }.map {
                     [$0.fightLabel, $0.event, $0.fightDate].filter { !$0.isEmpty }.joined(separator: ", ")
-                }
+                }.filter { !$0.isEmpty }
                 let tags = Set(try await database.fetchScenes(videoID: video.id).flatMap(\.tags))
                 let speakers = Set(try await database.fetchSpeakerTurns(videoID: video.id).compactMap(\.personKey))
                 item.people = people.filter { tags.contains($0.tag) || speakers.contains($0.key) }.map { person in
                     [person.displayName, person.category?.label].compactMap { $0 }.filter { !$0.isEmpty }
                         .joined(separator: ", ")
-                }
+                }.filter { !$0.isEmpty }
                 let rows = try await database.fetchTranscripts(videoID: video.id).filter { !$0.isTranslation }
-                item.transcript = String(rows.map(\.text).joined(separator: " ").prefix(1200))
+                item.transcript = String(rows.map(\.text).joined(separator: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines).prefix(1200))
                 items.append(item)
             }
             footage = items
@@ -37,6 +38,7 @@ extension AppStore {
             return nil
         }
         guard footage.contains(where: { !$0.fights.isEmpty || !$0.people.isEmpty || !$0.transcript.isEmpty }) else { return nil }
+        guard !Task.isCancelled else { return nil }
         let prompt = OverlayTextFill.prompt(template: template, design: design, hints: hints, footage: footage)
         guard let reply = try? await ai.call(prompt: prompt, task: .overlayText, timeout: 30, maximumAttempts: 2) else { return nil }
         return OverlayTextFill.parse(reply.text, design: design)
