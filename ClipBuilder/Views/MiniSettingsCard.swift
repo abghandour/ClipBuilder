@@ -78,7 +78,9 @@ struct MiniSettingsCard: View {
         }
         FormCaption(settings.transition == WizardPlanRules.randomTransitionChoice
             ? "Used at every cut between clips. Random picks a different effect at each cut."
-            : "Used at every cut between clips.")
+            : settings.transition == WizardPlanRules.flashWhipChoice
+                ? "Hard cuts, with a white flash or a whip-pan at every other cut."
+                : "Used at every cut between clips.")
     }
 
     /// Everything drawn over the picture: the headline, the words, the brand.
@@ -107,6 +109,8 @@ struct MiniSettingsCard: View {
             .map { category in (category.title, TransitionCatalog.all.filter { $0.category == category }) }
         return Picker("Transition", selection: $settings.transition) {
             Text("Random").lineLimit(1).fixedSize().tag(WizardPlanRules.randomTransitionChoice)
+            Text("Flash & Whip").lineLimit(1).fixedSize().tag(WizardPlanRules.flashWhipChoice)
+                .help("Hard cuts with a white flash or a whip-pan at every other cut")
             ForEach(groups, id: \.title) { group in
                 Section(group.title) {
                     ForEach(group.effects) { effect in

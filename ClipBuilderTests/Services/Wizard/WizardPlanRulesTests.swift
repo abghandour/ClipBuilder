@@ -463,4 +463,20 @@ extension WizardPlanRulesTests {
         #expect(empty.clips.isEmpty && empty.transitions.isEmpty && empty.targetDuration == 0)
         #expect(WizardPlanRules.combinedPlan([take(firstPlan, id: 2)]).transitions.isEmpty)
     }
+
+    @Test func flashWhipMixesAccentsOnEveryOtherCut() {
+        let mix = WizardPlanRules.transitions(choice: WizardPlanRules.flashWhipChoice, allowed: ["cut"], count: 9)
+        #expect(mix == ["cut", "flash_white", "cut", "whip_left", "cut", "flash_white", "cut", "whip_right", "cut"])
+        // Fixed: the same every time, so a cached rough cut stays valid.
+        #expect(WizardPlanRules.transitions(choice: WizardPlanRules.flashWhipChoice, allowed: nil, count: 9) == mix)
+        #expect(mix.allSatisfy { $0 == "cut" || RenderEngine.allTransitions.contains($0) })
+        #expect(WizardPlanRules.transitionChoiceTitle(WizardPlanRules.flashWhipChoice) == "Flash & Whip")
+        #expect(WizardPlanRules.choosesEffects(WizardPlanRules.flashWhipChoice))
+        #expect(!WizardPlanRules.choosesEffects("whip_left"))
+        // A whip beside a drawn clip becomes the mix's flash, so the drawing keeps its pause.
+        var options = WizardOptions()
+        options.transitionChoice = WizardPlanRules.flashWhipChoice
+        #expect(WizardStrikePauses.sparingDrawings(["cut", "whip_left", "cut"], drawn: [1], options: options)
+                == ["cut", "flash_white", "cut"])
+    }
 }

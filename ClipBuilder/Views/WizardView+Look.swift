@@ -242,7 +242,10 @@ extension WizardView {
         FormCaption(transitionChoiceRaw.isEmpty
             ? "The planner's cadence: hard cuts with an allowed effect every third boundary."
             : transitionChoiceRaw == WizardPlanRules.randomTransitionChoice
-                ? "A different allowed effect at every cut." : "This effect at every cut between clips.")
+                ? "A different allowed effect at every cut."
+                : transitionChoiceRaw == WizardPlanRules.flashWhipChoice
+                    ? "Hard cuts, with a white flash or a whip-pan at every other cut."
+                    : "This effect at every cut between clips.")
         EditPacingControls(pacing: pacingBinding)
         HStack {
             Text(settingOrigin(edited: runPacing != nil, copied: copiedOptions?.pacing != nil))
@@ -344,8 +347,7 @@ extension WizardView {
             picture.append(EffectCatalog.preset(for: lookPresetRaw)?.name ?? lookPresetRaw.replacingOccurrences(of: "lut:", with: ""))
         }
         picture.append(transitionChoiceRaw.isEmpty ? "Planner's cadence"
-            : transitionChoiceRaw == WizardPlanRules.randomTransitionChoice ? "Random transitions"
-            : (TransitionCatalog.all.first { $0.name == transitionChoiceRaw }?.title ?? transitionChoiceRaw) + " transitions")
+            : WizardPlanRules.transitionChoiceTitle(transitionChoiceRaw) + " transitions")
         if lookFormPlan.step2Controls.contains(.cameraFocus) {
             picture.append(framingBinding.wrappedValue.subject.label(type: framingVideo?.type ?? .other))
         }
@@ -418,6 +420,8 @@ extension WizardView {
         return Picker("Transition at every cut", selection: $transitionChoiceRaw) {
             Text("Planner's cadence").lineLimit(1).fixedSize().tag("")
             Text("Random").lineLimit(1).fixedSize().tag(WizardPlanRules.randomTransitionChoice)
+            Text("Flash & Whip").lineLimit(1).fixedSize().tag(WizardPlanRules.flashWhipChoice)
+                .help("Hard cuts with a white flash or a whip-pan at every other cut")
             ForEach(groups, id: \.title) { group in
                 Section(group.title) {
                     ForEach(group.effects) { effect in

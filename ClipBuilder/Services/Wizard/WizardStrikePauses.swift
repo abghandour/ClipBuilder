@@ -349,16 +349,17 @@ nonisolated enum WizardStrikePauses {
         })
     }
 
-    /// Random never costs a clip its drawing: a recipe transition (which needs the
-    /// unsplit cut, so the drawing would be skipped) at either join of a drawn clip is
-    /// replaced by a plain one from the allowed pool, or a hard cut when there is none.
-    /// A transition the user chose by name is left as chosen.
+    /// Random and the mixes never cost a clip its drawing: a recipe transition (which
+    /// needs the unsplit cut, so the drawing would be skipped) at either join of a drawn
+    /// clip is replaced by a plain one from the allowed pool (a mix's own plain accents),
+    /// or a hard cut when there is none. A transition the user chose by name is left as chosen.
     static func sparingDrawings(_ transitions: [String], drawn: Set<Int>, options: WizardOptions) -> [String] {
-        guard options.transitionChoice == WizardPlanRules.randomTransitionChoice, options.drawnPauses != false,
+        guard WizardPlanRules.choosesEffects(options.transitionChoice), options.drawnPauses != false,
               !drawn.isEmpty else { return transitions }
         let valid = Set(RenderEngine.allTransitions)
         var seen = Set<String>()
-        let pool = (options.allowedTransitions ?? RenderEngine.allTransitions).filter {
+        let mix = options.transitionChoice.flatMap { WizardPlanRules.transitionMixes[$0] }
+        let pool = (mix ?? options.allowedTransitions ?? RenderEngine.allTransitions).filter {
             $0 != "cut" && valid.contains($0) && !TransitionRecipes.isRecipe($0) && seen.insert($0).inserted
         }
         var result = transitions

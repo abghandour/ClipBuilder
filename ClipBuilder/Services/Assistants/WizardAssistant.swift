@@ -700,7 +700,7 @@ nonisolated struct WizardAssistant: PageAssistant {
             choice("quality", "Quality", qualities),
             choice("canvas", "Canvas (aspect and resolution)", canvases),
             choice("look", "Effect (look graded into the footage)", looks),
-            AssistantSetting("transition", "Transition", .choice([WizardPlanRules.randomTransitionChoice] + RenderEngine.allTransitions)),
+            AssistantSetting("transition", "Transition", .choice([WizardPlanRules.randomTransitionChoice, WizardPlanRules.flashWhipChoice] + RenderEngine.allTransitions)),
             choice("framing", "Framing subject", framings),
         ]
         settings += expressToggles.filter { $0.field == "captions" }.map { AssistantSetting($0.field, $0.label, .bool) }

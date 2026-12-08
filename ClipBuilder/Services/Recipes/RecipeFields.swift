@@ -184,6 +184,7 @@ nonisolated enum RecipeFields {
             if key == "renderSettings.preset", let preset = RenderPreset(rawValue: text) { return preset.label }
             if key == "renderSettings.quality" { return text.capitalized }
             if key == "formatPreset" { return ReelRecipe.recipe(id: text)?.title ?? text }
+            if key == "transitionChoice" { return text == "cut" ? "Hard cuts" : WizardPlanRules.transitionChoiceTitle(text) }
             if let name = names["\(key)=\(text)"] { return name }
             if key.hasSuffix("LibraryPath") || key.hasSuffix("Template") { return (text as NSString).lastPathComponent }
             if key == "aiInstructions" { return text.count > 60 ? String(text.prefix(57)) + "…" : text }

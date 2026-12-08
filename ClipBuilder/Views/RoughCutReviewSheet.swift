@@ -586,6 +586,8 @@ struct RoughCutReviewSheet: View {
                                                        set: { extras.transition = $0.isEmpty ? nil : $0 })) {
             Text("None").lineLimit(1).fixedSize().tag("")
             Text("Random").lineLimit(1).fixedSize().tag(WizardPlanRules.randomTransitionChoice)
+            Text("Flash & Whip").lineLimit(1).fixedSize().tag(WizardPlanRules.flashWhipChoice)
+                .help("Hard cuts with a white flash or a whip-pan at every other cut")
             ForEach(groups, id: \.title) { group in
                 Section(group.title) {
                     ForEach(group.effects) { effect in

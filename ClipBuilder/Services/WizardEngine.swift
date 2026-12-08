@@ -3048,8 +3048,8 @@ actor WizardEngine {
             plan.transitions = WizardStrikePauses.renderTransitions(plan: plan, options: timingOptions)
             var roughTransitions = originalTiming != nil
                 ? WizardStrikePauses.renderTransitions(plan: plan, options: options) : nil
-            if timingOptions.transitionChoice == WizardPlanRules.randomTransitionChoice, timingOptions.drawnPauses != false {
-                // Random must not pick an effect that drops a clip's drawing.
+            if WizardPlanRules.choosesEffects(timingOptions.transitionChoice), timingOptions.drawnPauses != false {
+                // Random or a mix must not pick an effect that drops a clip's drawing.
                 let drawn = WizardStrikePauses.drawnClips(plan: plan, sceneMap: sceneMap,
                     drawings: try await WizardStrikePauses.drawings(plan: plan, sceneMap: sceneMap, database: database))
                 plan.transitions = WizardStrikePauses.sparingDrawings(plan.transitions, drawn: drawn, options: timingOptions)

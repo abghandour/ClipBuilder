@@ -73,7 +73,7 @@ nonisolated enum WizardRoughCut {
         // only itself; none keeps every boundary a hard cut.
         rough.allowedTransitions = extras.transition == nil ? ["cut"]
             : extras.transition == WizardPlanRules.randomTransitionChoice ? options.allowedTransitions
-            : [extras.transition!]
+            : WizardPlanRules.transitionMixes[extras.transition!] ?? [extras.transition!]
         if let overlays = extras.overlays {
             // The same round trip Express's previewOptions takes.
             var step2 = rough.step2
@@ -115,7 +115,7 @@ nonisolated enum WizardRoughCut {
         if let transition = extras.transition {
             final.transitionChoice = transition
             final.allowedTransitions = transition == WizardPlanRules.randomTransitionChoice
-                ? options.allowedTransitions : [transition]
+                ? options.allowedTransitions : WizardPlanRules.transitionMixes[transition] ?? [transition]
         } else if oneReel, final.transitionChoice == nil {
             final.allowedTransitions = ["cut"]
         }

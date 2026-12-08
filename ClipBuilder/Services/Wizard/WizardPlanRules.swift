@@ -107,6 +107,29 @@ nonisolated enum WizardPlanRules {
     }
 
     static let randomTransitionChoice = "random"
+    /// Hard cuts with a white flash or a whip-pan at every other cut, the way
+    /// fight highlight reels punctuate the music.
+    static let flashWhipChoice = "flash_whip"
+    /// Choices that mix effects in a fixed order: the accents cycle on every
+    /// other cut, the cuts between stay hard. Fixed, so a plan's transitions
+    /// (and a cached rough cut) are the same every time.
+    static let transitionMixes: [String: [String]] = [
+        flashWhipChoice: ["flash_white", "whip_left", "flash_white", "whip_right"],
+    ]
+
+    /// The words a summary or caption uses for a transition choice.
+    static func transitionChoiceTitle(_ choice: String) -> String {
+        if choice == randomTransitionChoice { return "Random" }
+        if choice == flashWhipChoice { return "Flash & Whip" }
+        return TransitionCatalog.all.first { $0.name == choice }?.title ?? choice
+    }
+
+    /// Whether the choice picks its effects itself (Random or a mix), so a
+    /// recipe effect that would drop a clip's drawing may be swapped.
+    static func choosesEffects(_ choice: String?) -> Bool {
+        guard let choice else { return false }
+        return choice == randomTransitionChoice || transitionMixes[choice] != nil
+    }
 
     /// Express transition choice: "random" draws a different allowed effect
     /// at every boundary (never the same twice in a row when it can help),
@@ -123,6 +146,10 @@ nonisolated enum WizardPlanRules {
             return transitions(allowed: allowed, count: count)
         }
         let valid = Set(RenderEngine.allTransitions)
+        if let accents = transitionMixes[choice] {
+            // Chosen by name, so the allowed list does not narrow it.
+            return (0..<count).map { index in index.isMultiple(of: 2) ? "cut" : accents[(index / 2) % accents.count] }
+        }
         if choice == randomTransitionChoice {
             var seen = Set<String>()
             let pool = (allowed ?? RenderEngine.allTransitions).filter { $0 != "cut" && valid.contains($0) && seen.insert($0).inserted }

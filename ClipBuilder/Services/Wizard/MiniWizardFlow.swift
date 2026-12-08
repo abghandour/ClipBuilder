@@ -213,8 +213,7 @@ nonisolated struct MiniWizardFlow: Sendable {
         if let look = settings.lookName {
             picture.append(EffectCatalog.preset(for: look)?.name ?? look.replacingOccurrences(of: "lut:", with: ""))
         }
-        picture.append(settings.transition == WizardPlanRules.randomTransitionChoice ? "Random transitions"
-            : (TransitionCatalog.all.first { $0.name == settings.transition }?.title ?? settings.transition) + " transitions")
+        picture.append(WizardPlanRules.transitionChoiceTitle(settings.transition) + " transitions")
         var audio: [String] = []
         if settings.removeFillerWords == true, !settings.dub { audio.append("Filler words cut") }
         if showsAudioOptions {
