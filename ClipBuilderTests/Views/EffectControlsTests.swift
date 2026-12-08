@@ -191,7 +191,8 @@ struct EffectControlsTests {
             #expect(section.rawValue == value)
             #expect(SidebarSection(rawValue: value) == section)
         }
-        #expect(SidebarSection.allCases.count == existing.count + 2, "looks and text")
+        #expect(SidebarSection.allCases.count == existing.count + 3, "looks, text and recipes")
+        #expect(SidebarSection.recipes.rawValue == "recipes")
         #expect(SidebarSection.looks.rawValue == "looks")
         #expect(SidebarSection.looks.projectDestination == .looks)
         #expect(SidebarSection.effects.title == "Transitions")
@@ -202,7 +203,7 @@ struct EffectControlsTests {
         let text = SidebarSection.resourceSections.firstIndex(of: .text)!
         #expect(SidebarSection.resourceSections[text - 1] == .bumpers)
         #expect(SidebarSection.resourceSections[text + 1] == .images)
-        #expect(SidebarSection.resourceSections.first == .screenCrops)
+        #expect(SidebarSection.resourceSections.prefix(2) == [.recipes, .screenCrops])
         #expect(SidebarSection.resourceSections.suffix(2) == [.music, .learned])
         for legacy in [SidebarSection.captions, .tags, .overlays, .fonts] {
             #expect(!SidebarSection.resourceSections.contains(legacy))
