@@ -943,7 +943,7 @@ struct CropBlockInspector: View {
             Picker("Layout", selection: Binding(
                 get: { block.layout },
                 set: { model.setCropLayout($0, for: block.uid) })) {
-                ForEach(BuilderTimelineModel.availableCropLayouts(), id: \.self) { layout in
+                ForEach(BuilderTimelineModel.availableCropLayouts(including: block.layout), id: \.self) { layout in
                     Text(layout.displayName).tag(layout)
                 }
                 if block.layout.isMissing {

@@ -1304,7 +1304,7 @@ struct CropBlockView: View {
         }
         .contextMenu {
             Menu("Change Layout") {
-                ForEach(BuilderTimelineModel.availableCropLayouts(), id: \.self) { layout in
+                ForEach(BuilderTimelineModel.availableCropLayouts(including: block.layout), id: \.self) { layout in
                     Button(layout.displayName) { model.setCropLayout(layout, for: block.uid) }
                 }
             }

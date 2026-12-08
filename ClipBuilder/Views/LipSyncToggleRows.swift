@@ -17,6 +17,7 @@ struct LipSyncToggleRows: View {
 
     private var modelBinding: Binding<LipSync.Model> {
         Binding(get: { model }, set: {
+            guard $0 != model else { return }
             var settings = store.settings.ai.lipSync ?? LipSyncSettings()
             settings.model = $0.rawValue
             store.settings.ai.lipSync = settings

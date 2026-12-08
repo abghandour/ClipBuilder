@@ -659,7 +659,7 @@ private struct CropStyleMenu: View {
         let model = store.builder
         let target = model.targetCropBlock
         Menu {
-            ForEach(BuilderTimelineModel.availableCropLayouts(), id: \.self) { layout in
+            ForEach(BuilderTimelineModel.availableCropLayouts(including: target?.layout), id: \.self) { layout in
                 Button {
                     if let target { model.setCropLayout(layout, for: target.uid) }
                 } label: {
