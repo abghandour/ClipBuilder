@@ -17,6 +17,7 @@ import CryptoKit
 //   Database+WizardHighlights.swift highlight history, Express Q&A picks
 //   Database+Generated.swift     generated videos, reviews, preferences, lessons, wizard research
 //   Database+Fights.swift        fight events, fight research
+//   Database+FightMoments.swift  Fight Moments (local only, not synced)
 //   Database+Instagram.swift     Instagram accounts, media, reports
 //
 // The trailing extensions in this file cover Google Drive media and output roles.
@@ -142,6 +143,27 @@ actor Database {
         created_at TEXT DEFAULT (datetime('now')),
         project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS fight_moments (
+        id INTEGER PRIMARY KEY,
+        video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+        rank INTEGER NOT NULL,
+        start_time REAL NOT NULL,
+        end_time REAL NOT NULL,
+        score REAL NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'other',
+        title TEXT NOT NULL DEFAULT '',
+        reason TEXT NOT NULL DEFAULT '',
+        action_signal REAL NOT NULL DEFAULT 0,
+        crowd_signal REAL NOT NULL DEFAULT 0,
+        commentary_signal REAL NOT NULL DEFAULT 0,
+        event_ids TEXT NOT NULL DEFAULT '[]',
+        judged INTEGER NOT NULL DEFAULT 0,
+        provider TEXT,
+        model TEXT,
+        created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_fight_moments_video ON fight_moments(video_id, rank);
 
     CREATE TABLE IF NOT EXISTS moments (
         id INTEGER PRIMARY KEY,

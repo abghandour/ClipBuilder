@@ -174,7 +174,9 @@ extension WizardView {
                  selection: Binding(get: { flow.openCard }, set: { open($0) }),
                  label: \.title,
                  surface: AnyShapeStyle(.quaternary.opacity(0.5)),
-                 help: { flow.summary(for: $0) }) { card in
+                 help: { flow.summary(for: $0) },
+                 // Load and Save of the Settings step sit at the end of the tabs row, as in Express.
+                 accessory: flow.openCard == .settings ? AnyView(recipeShelf(.actions)) : nil) { card in
             if card == .settings {
                 recipeShelf(.header)
             }
@@ -226,7 +228,7 @@ extension WizardView {
     /// The recipe header above the settings, or its footer under them.
     func recipeShelf(_ part: RecipeShelf.Part) -> some View {
         RecipeShelf(part: part, express: false, current: recipeCurrent,
-                    runVideoIDs: recipeRunVideoIDs, write: writeRecipeSettings,
+                    runVideoIDs: recipeRunVideoIDs, write: writeRecipeSettings, buttonsInHeader: false,
                     live: { recipeCurrent },
                     projected: { [recipeCurrent, pastedSnapshot] fields in
                         AISettingsPreferences.wizardHeld(fields, current: recipeCurrent, pasted: !pastedSnapshot.isEmpty,

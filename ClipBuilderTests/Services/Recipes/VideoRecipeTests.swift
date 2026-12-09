@@ -583,6 +583,15 @@ struct VideoRecipeTests {
         #expect(VideoRecipes.recipeFields(["fixedOverlayDuration": .null])["fixedOverlayDuration"] == .null)
     }
 
+    @Test("A stored id shows as its name, never as the id; a custom caption spot reads as percentages")
+    func idsShowAsNames() {
+        let id = "6C1B0E52-8E3A-4F1A-9C2D-1B2C3D4E5F60"
+        #expect(RecipeFields.display(.string(id), key: "captionStyleID", names: ["captionStyleID=\(id)": "Bold Yellow"]) == "Bold Yellow")
+        #expect(RecipeFields.display(.string(id.lowercased()), key: "captionStyleID", names: ["captionStyleID=\(id)": "Bold Yellow"]) == "Bold Yellow")
+        #expect(RecipeFields.display(.string(id), key: "captionStyleID") == "Style not in this profile")
+        #expect(RecipeFields.display(.string("custom:0.5,0.93"), key: "captionPosition") == "Custom · 50% across, 93% down")
+    }
+
     @Test("Round 11: an old app's document without recipes keeps the local ones")
     func mergeKeepsRecipesFromOldClient() throws {
         var local = BrandProfile(name: "Shared")

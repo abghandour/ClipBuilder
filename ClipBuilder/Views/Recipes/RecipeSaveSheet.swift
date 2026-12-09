@@ -274,7 +274,7 @@ struct RecipeSaveSheet: View {
                             ForEach(keys, id: \.self) { key in
                                 HStack(spacing: Theme.spaceS) {
                                     Text(RecipeFields.field(key).label).lineLimit(1)
-                                    Text(RecipeFields.display(fields[key], key: key)).foregroundStyle(.secondary)
+                                    Text(RecipeFields.display(fields[key], key: key, names: RecipeFields.names(profile: store.activeProfile))).foregroundStyle(.secondary)
                                         .lineLimit(1).truncationMode(.tail)
                                     Spacer(minLength: Theme.spaceS)
                                     Picker("", selection: Binding(get: { choices[key] ?? .set }, set: { choice in

@@ -303,9 +303,9 @@ struct RecipesView: View {
             ForEach(rows.prefix(12)) { row in
                 HStack(spacing: Theme.spaceXS) {
                     Text(row.label).font(.caption).lineLimit(1).frame(minWidth: 100, alignment: .leading)
-                    Text(RecipeFields.display(row.current, key: row.key)).font(.caption).lineLimit(1)
+                    Text(RecipeFields.display(row.current, key: row.key, names: RecipeFields.names(profile: store.activeProfile))).font(.caption).lineLimit(1)
                     Text("vs").font(.caption2).foregroundStyle(.tertiary)
-                    Text(RecipeFields.display(row.recipe, key: row.key)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(RecipeFields.display(row.recipe, key: row.key, names: RecipeFields.names(profile: store.activeProfile))).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             if rows.count > 12 { Text("and \(rows.count - 12) more").font(.caption2).foregroundStyle(.secondary) }
@@ -328,7 +328,7 @@ struct RecipesView: View {
                             HStack(spacing: Theme.spaceXS) {
                                 Text(RecipeFields.field(key).label).font(.caption).lineLimit(1)
                                 Spacer(minLength: Theme.spaceXS)
-                                Text(RecipeFields.display(flat[key], key: key)).font(.caption).foregroundStyle(.secondary)
+                                Text(RecipeFields.display(flat[key], key: key, names: RecipeFields.names(profile: store.activeProfile))).font(.caption).foregroundStyle(.secondary)
                                     .lineLimit(1).truncationMode(.tail)
                                 Text(asked ? "Ask" : "Set").font(.badge)
                                     .foregroundStyle(asked ? Color.orange : Color.secondary)

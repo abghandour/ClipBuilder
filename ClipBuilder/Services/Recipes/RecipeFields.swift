@@ -157,7 +157,17 @@ nonisolated enum RecipeFields {
         return shown
     }
 
+    /// Names for the ids a recipe stores, keyed "key=id" for `display`:
+    /// the profile's caption and name tag styles.
+    static func names(profile: BrandProfile) -> [String: String] {
+        var names: [String: String] = [:]
+        for style in profile.captionStyles ?? [] { names["captionStyleID=\(style.id.uuidString)"] = style.name }
+        for style in profile.tagStyles ?? [] { names["nameTagStyleID=\(style.id.uuidString)"] = style.name }
+        return names
+    }
+
     /// A short human value: "On", "Off", "9:16 · 1080p", "30 s", or the text.
+    /// Never an id: one with no name in `names` shows as a style not in this profile.
     static func display(_ value: JSONSetting?, key: String, names: [String: String] = [:]) -> String {
         guard let value else { return "Not set" }
         if key == "framing" {
@@ -185,7 +195,15 @@ nonisolated enum RecipeFields {
             if key == "renderSettings.quality" { return text.capitalized }
             if key == "formatPreset" { return ReelRecipe.recipe(id: text)?.title ?? text }
             if key == "transitionChoice" { return text == "cut" ? "Hard cuts" : WizardPlanRules.transitionChoiceTitle(text) }
-            if let name = names["\(key)=\(text)"] { return name }
+            if let name = names["\(key)=\(text)"] ?? names["\(key)=\(text.uppercased())"] { return name }
+            if UUID(uuidString: text) != nil {
+                return key.hasSuffix("StyleID") ? "Style not in this profile" : "Not in this profile"
+            }
+            if key == "captionPosition", text.hasPrefix("custom:") {
+                let parts = text.dropFirst("custom:".count).split(separator: ",").compactMap { Double($0) }
+                guard parts.count == 2 else { return "Custom" }
+                return "Custom · \(Int((parts[0] * 100).rounded()))% across, \(Int((parts[1] * 100).rounded()))% down"
+            }
             if key.hasSuffix("LibraryPath") || key.hasSuffix("Template") { return (text as NSString).lastPathComponent }
             if key == "aiInstructions" { return text.count > 60 ? String(text.prefix(57)) + "…" : text }
             return text

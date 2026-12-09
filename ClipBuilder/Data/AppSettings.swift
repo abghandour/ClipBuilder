@@ -347,6 +347,7 @@ nonisolated enum AICatalog {
         "distill": "Lesson distillation",
         "fight_lessons": "Fight scoring lessons",
         "technique": "Technique analysis",
+        "fight_moments": "Fight moments",
         "overlay": "Overlay extraction",
         "naming": "File naming",
         "curate": "AI favorites",
@@ -387,6 +388,7 @@ nonisolated enum AICatalog {
         "distill": "claude",
         "fight_lessons": "claude",
         "technique": "claude",
+        "fight_moments": "claude",
         "overlay": "claude",
         "naming": "claude",
         "curate": "claude",
@@ -468,6 +470,9 @@ nonisolated enum AICatalog {
         // Post-render critique: a multimodal judge that watches the rendered
         // frames. Deliberately leads with a DIFFERENT model than planning so
         // the planner isn't grading its own work.
+        "fight_moments": [("claude", "claude-sonnet-5-5"),
+                          ("antigravity", "gemini-3.1-pro-high"),
+                          ("gemini", "gemini-3.1-pro-preview")],
         "technique": [("claude", "claude-sonnet-5-5"),
                       ("antigravity", "gemini-3.1-pro-high"),
                       ("claude", "claude-fable-5-1"),
@@ -625,7 +630,7 @@ nonisolated enum AICatalog {
     /// Tasks that take the catalog's model for their provider when the user
     /// (or the team) has chosen none, instead of the provider's own default:
     /// a small default model fails at these outright. A chosen model still wins.
-    static let recommendedWhenUnset: Set<String> = ["route", "technique"]
+    static let recommendedWhenUnset: Set<String> = ["route", "technique", "fight_moments"]
 
     /// The model a task runs on with `provider` when none is chosen for the
     /// task; nil means the provider's own model applies.

@@ -354,6 +354,8 @@ final class AppStore {
     @ObservationIgnored var personResearchVideoIDs: [Int64: Set<Int64>] = [:]
     /// Injectable per-person operation for network-free job/trigger tests.
     @ObservationIgnored var personResearchRunner: (@Sendable (PersonResearchRequest) async throws -> PersonResearchOutcome)?
+    /// Fight Moments by video id, ranked; loaded with Express Fight metrics.
+    var fightMoments: [Int64: [FightMoment]] = [:]
     /// Scored fight-action events by video id — the pace/winning graphs
     /// under the video and scene timelines render from these.
     var fightEvents: [Int64: [FightEventRecord]] = [:] {

@@ -18,6 +18,16 @@ struct MiniFightPickView: View {
     /// The action the last double-click asked to play, while it alone is selected.
     @State private var playTarget: Int64?
 
+    /// Crowd loudness for the moments strip, per second.
+    @State private var loudness: [Double] = []
+    /// The moment last selected from its band or star.
+    @State private var selectedMoment: Int64?
+    /// A moment's own range for the draft, applied once its actions are chosen.
+    @State private var pendingMomentRange: ClosedRange<Double>?
+    /// A grid row to bring into view (a moment header).
+    @State private var scrollRequest: String?
+    @AppStorage("mini.fightMomentsOnly") private var momentsOnly = false
+
     /// The draft's owner ID can never collide with a stored pick.
     private static let draftOwnerID: Int64 = -1
 
@@ -28,6 +38,8 @@ struct MiniFightPickView: View {
     private var picks: [FightPick] { fight?.picks ?? [] }
     private var names: [String: String] { fight?.names ?? [:] }
     private var limits: ClosedRange<Double> { 0...max(run.video.duration, ProposedCutTrim.minimumSpan) }
+    /// This fight's moments in time order.
+    private var moments: [FightMoment] { (store.fightMoments[run.video.id] ?? []).sorted { $0.start < $1.start } }
 
     /// The chosen actions in time order.
     private var chosenActions: [MiniWizardFightRules.Action] {
@@ -99,8 +111,17 @@ struct MiniFightPickView: View {
             }
             .onChange(of: run.batchID) { _, _ in chosen = []; draftRange = nil }
             .onMiniReelReveal(.fightMetrics, contains: { id in picks.contains { $0.id == id } }) { selectedOwner = $0 }
+            .task(id: run.video.id) { store.loadFightMoments(videoID: run.video.id) }
+            .task(id: "\(run.video.id)|\(moments.isEmpty)") {
+                // The strip's wave only matters once there are moments; ffmpeg caches it per file.
+                guard !moments.isEmpty, run.video.isLocal, loudness.isEmpty else { return }
+                loudness = await Analyzer.cachedLoudnessCurve(url: run.video.url)
+            }
             .onChange(of: chosen) { _, _ in
-                draftRange = nil
+                // A selection made by hand is no longer the moment's.
+                if pendingMomentRange == nil { selectedMoment = nil }
+                draftRange = pendingMomentRange
+                pendingMomentRange = nil
                 if !chosen.isEmpty { selectedOwner = Self.draftOwnerID }
                 // Something else is selected now: a double-click still waiting to play was not for it.
                 if let target = playTarget, chosen != [target] { playTarget = nil }
@@ -125,63 +146,34 @@ struct MiniFightPickView: View {
     private var grid: some View {
         let pickedIDs = Set(picks.flatMap(\.eventIDs))
         return VStack(alignment: .leading, spacing: 0) {
-            gridRow(time: "Time", fighter: "Fighter", action: "Action", header: true)
-                .padding(.leading, 20 + Theme.spaceXS)
-                .padding(.horizontal, Theme.spaceS)
-                .padding(.vertical, Theme.spaceXS)
+            if !moments.isEmpty { momentsStrip }
+            if !(momentsOnly && !moments.isEmpty) {
+                gridRow(time: "Time", fighter: "Fighter", action: "Action", header: true)
+                    .padding(.leading, 20 + Theme.spaceXS)
+                    .padding(.horizontal, Theme.spaceS)
+                    .padding(.vertical, Theme.spaceXS)
+            }
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(actions) { action in
-                            let selected = chosen.contains(action.id)
-                            let picked = pickedIDs.contains(action.id)
-                            // No gap and no outer padding: every point of the row
-                            // belongs to the tick or to the row's own click.
-                            HStack(spacing: 0) {
-                                // Ticking adds the row to the selection; a click on the row selects it alone.
-                                Button { toggle(action.id) } label: {
-                                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(selected ? Color.white : Color.secondary)
-                                        .frame(width: 20, height: 20)
-                                        .padding(.leading, Theme.spaceS)
-                                        .padding(.vertical, 3)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .help(selected ? "Take this action out of the selection" : "Add this action to the selection")
-                                .accessibilityLabel(selected ? "Deselect" : "Select")
-                                // The row's click and double-click stop short of the tick,
-                                // so two quick ticks never play the action.
-                                HStack(spacing: Theme.spaceXS) {
-                                    gridRow(time: action.time.timecode,
-                                            fighter: names[action.fighterKey] ?? (action.fighterKey.isEmpty ? "—" : action.fighterKey),
-                                            action: action.label, header: false)
-                                    if picked {
-                                        Image(systemName: "film")
-                                            .foregroundStyle(selected ? .white : .secondary)
-                                            .help("Already in a pick")
-                                            .accessibilityLabel("Already in a pick")
-                                    }
-                                }
-                                .padding(.vertical, 5)
-                                .padding(.leading, Theme.spaceXS)
-                                .padding(.trailing, Theme.spaceS)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                                .onTapGesture { click(action.id) }
-                                .simultaneousGesture(TapGesture(count: 2).onEnded { play(action.id) })
+                        ForEach(gridEntries) { entry in
+                            switch entry.kind {
+                            case .moment(let moment):
+                                momentHeader(moment, pickedIDs: pickedIDs)
+                                    .id(entry.id)
+                            case .action(let action, let moment):
+                                actionRow(action, moment: moment, pickedIDs: pickedIDs)
+                                    .id(entry.id)
                             }
-                            .foregroundStyle(selected ? Color.white : picked ? Color.secondary : Color.primary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(selected ? Color.accentColor : Color.clear)
-                            .id(action.id)
-                            .accessibilityElement(children: .combine)
-                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
                 }
                 .onChange(of: chosenScrollTarget) { _, target in
-                    if let target { proxy.scrollTo(target) }
+                    if let target { proxy.scrollTo(GridEntry.actionID(target)) }
+                }
+                .onChange(of: scrollRequest) { _, target in
+                    if let target { withAnimation { proxy.scrollTo(target, anchor: .top) } }
+                    scrollRequest = nil
                 }
             }
             HStack(spacing: Theme.spaceS) {
@@ -197,13 +189,157 @@ struct MiniFightPickView: View {
                 .disabled(actions.allSatisfy { pickedIDs.contains($0.id) })
                 .help("Select every action that is not in a pick yet")
                 if !chosen.isEmpty {
-                    Button { chosen = [] } label: { Text("Clear").lineLimit(1).fixedSize() }
+                    Button { chosen = []; selectedMoment = nil } label: { Text("Clear").lineLimit(1).fixedSize() }
                         .controlSize(.small)
                         .help("Deselect every action")
                 }
             }
             .padding(Theme.spaceS)
         }
+    }
+
+    /// The whole fight at a glance, with the moments count and the
+    /// Moments only switch.
+    private var momentsStrip: some View {
+        VStack(alignment: .leading, spacing: Theme.spaceXS) {
+            HStack(spacing: Theme.spaceS) {
+                Image(systemName: "star.fill").foregroundStyle(.yellow)
+                Text(moments.count == 1 ? "1 moment" : "\(moments.count) moments")
+                    .font(.caption.weight(.semibold)).lineLimit(1).fixedSize()
+                if moments.allSatisfy({ !$0.judged }) {
+                    Text("Ranked from crowd and commentary only").font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.tail)
+                        .help("No model could look at the stills, so the moments come from the crowd, the commentary and the scored actions alone")
+                }
+                Spacer(minLength: Theme.spaceS)
+                Toggle(isOn: $momentsOnly) { Text("Moments only").lineLimit(1).fixedSize() }
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .help("Show only the moments in the grid, not every scored action")
+            }
+            FightMomentStrip(duration: run.video.duration, loudness: loudness, actionTimes: actions.map(\.time),
+                             moments: moments, selected: selectedMoment) { selectMoment($0) }
+        }
+        .padding(.horizontal, Theme.spaceS)
+        .padding(.top, Theme.spaceXS)
+        .padding(.bottom, Theme.spaceS)
+    }
+
+    /// One grid line: a moment's header, or an action (inside a moment's band or not).
+    private struct GridEntry: Identifiable {
+        enum Kind {
+            case moment(FightMoment)
+            case action(MiniWizardFightRules.Action, FightMoment?)
+        }
+        var kind: Kind
+        var id: String {
+            switch kind {
+            case .moment(let moment): Self.momentID(moment.id)
+            case .action(let action, _): Self.actionID(action.id)
+            }
+        }
+        static func momentID(_ id: Int64) -> String { "m\(id)" }
+        static func actionID(_ id: Int64) -> String { "a\(id)" }
+    }
+
+    /// Actions in time order, each moment's header before its first action
+    /// and its actions banded under it. Moments only keeps the headers.
+    private var gridEntries: [GridEntry] {
+        let moments = moments
+        var entries: [GridEntry] = []
+        var shown: Set<Int64> = []
+        for action in actions {
+            for moment in moments where !shown.contains(moment.id) && action.time >= moment.start {
+                entries.append(GridEntry(kind: .moment(moment)))
+                shown.insert(moment.id)
+            }
+            guard !(momentsOnly && !moments.isEmpty) else { continue }
+            let band = moments.first { action.time >= $0.start && action.time <= $0.end }
+            entries.append(GridEntry(kind: .action(action, band)))
+        }
+        for moment in moments where !shown.contains(moment.id) { entries.append(GridEntry(kind: .moment(moment))) }
+        return entries
+    }
+
+    private func momentActions(_ moment: FightMoment) -> [MiniWizardFightRules.Action] {
+        let inRange = actions.filter { $0.time >= moment.start && $0.time <= moment.end }
+        return inRange.isEmpty ? actions.filter { moment.eventIDs.contains($0.id) } : inRange
+    }
+
+    private func momentHeader(_ moment: FightMoment, pickedIDs: Set<Int64>) -> some View {
+        let ids = momentActions(moment).map(\.id)
+        return FightMomentHeader(moment: moment, picked: !ids.isEmpty && ids.allSatisfy { pickedIDs.contains($0) },
+                                 select: { selectMoment(moment) },
+                                 add: { add([(range: moment.range, eventIDs: ids)]) })
+            .background(Color.yellow.opacity(selectedMoment == moment.id ? 0.2 : 0.1))
+            .overlay(alignment: .leading) { Rectangle().fill(Color.yellow.opacity(0.8)).frame(width: 3) }
+            .padding(.top, Theme.spaceXS)
+            .disabled(store.isWizardRunning)
+    }
+
+    /// Select every action of a moment, preview its own range, and bring its band into view.
+    private func selectMoment(_ moment: FightMoment) {
+        let ids = Set(momentActions(moment).map(\.id))
+        selectedMoment = moment.id
+        if ids == chosen {
+            draftRange = moment.range
+        } else {
+            pendingMomentRange = moment.range
+            chosen = ids
+        }
+        anchor = momentActions(moment).first?.id
+        selectedOwner = Self.draftOwnerID
+        scrollRequest = GridEntry.momentID(moment.id)
+    }
+
+    private func actionRow(_ action: MiniWizardFightRules.Action, moment: FightMoment?, pickedIDs: Set<Int64>) -> some View {
+        let selected = chosen.contains(action.id)
+        let picked = pickedIDs.contains(action.id)
+        // No gap and no outer padding: every point of the row
+        // belongs to the tick or to the row's own click.
+        return HStack(spacing: 0) {
+            // Ticking adds the row to the selection; a click on the row selects it alone.
+            Button { toggle(action.id) } label: {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected ? Color.white : Color.secondary)
+                    .frame(width: 20, height: 20)
+                    .padding(.leading, Theme.spaceS)
+                    .padding(.vertical, 3)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(selected ? "Take this action out of the selection" : "Add this action to the selection")
+            .accessibilityLabel(selected ? "Deselect" : "Select")
+            // The row's click and double-click stop short of the tick,
+            // so two quick ticks never play the action.
+            HStack(spacing: Theme.spaceXS) {
+                gridRow(time: action.time.timecode,
+                        fighter: names[action.fighterKey] ?? (action.fighterKey.isEmpty ? "—" : action.fighterKey),
+                        action: action.label, header: false)
+                if picked {
+                    Image(systemName: "film")
+                        .foregroundStyle(selected ? .white : .secondary)
+                        .help("Already in a pick")
+                        .accessibilityLabel("Already in a pick")
+                }
+            }
+            .padding(.vertical, 5)
+            .padding(.leading, Theme.spaceXS)
+            .padding(.trailing, Theme.spaceS)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { click(action.id) }
+            .simultaneousGesture(TapGesture(count: 2).onEnded { play(action.id) })
+        }
+        .foregroundStyle(selected ? Color.white : picked ? Color.secondary : Color.primary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(selected ? Color.accentColor : moment != nil ? Color.yellow.opacity(0.06) : Color.clear)
+        .overlay(alignment: .leading) {
+            if moment != nil { Rectangle().fill(Color.yellow.opacity(0.8)).frame(width: 3) }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityValue(moment.map { "In moment \($0.rank)" } ?? "")
     }
 
     /// Three aligned columns: a fixed time, a fighter column, the action taking the rest.

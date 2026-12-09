@@ -3,16 +3,20 @@ import SwiftUI
 /// The recipe controls of a wizard's Settings step (Express and Full), in
 /// two places. The header, above the settings tabs, names the recipe in use
 /// ("Custom" when none is) with Load Recipe… (a sheet: posters three to a
-/// row, the picked recipe's settings in a column beside them), Save as
-/// Recipe… (only with changes) and Reset, then its team update and asks.
+/// row, a wide one across the row, the picked recipe's settings in a column
+/// beside them), Save as Recipe… (only with changes) and Reset, then its
+/// team update and asks.
 /// The footer, under the tabs, lists every hand change with a revert per row.
+/// Both wizards show the buttons as `.actions` at the end of the step tabs
+/// row instead (beside New in Express), and the header (`buttonsInHeader`
+/// false) only names the recipe.
 /// Loading, and Reset, ask first when they replace settings made by hand.
 /// Loading a recipe whose overlay has replaceable texts keeps the words
 /// typed before it, or fills them from the run's footage.
 /// The wizard owns its settings; this view reads them as the Full wizard's
 /// dictionary (`current`) and hands back whole dictionaries to write.
 struct RecipeShelf: View {
-    enum Part { case header, footer }
+    enum Part { case header, footer, actions }
 
     @Environment(AppStore.self) private var store
     let part: Part
@@ -25,6 +29,8 @@ struct RecipeShelf: View {
     var runVideoIDs: Set<Int64> = []
     /// Write a whole settings dictionary back into the wizard.
     let write: ([String: JSONSetting]) -> Void
+    /// False when the buttons sit elsewhere as the `.actions` part.
+    var buttonsInHeader = true
     /// The wizard's settings as they are now, for work that finishes after
     /// a wait (`current` is the value when this view was made). It must
     /// read the wizard's live state; nil turns off filling overlay texts.
@@ -148,13 +154,43 @@ struct RecipeShelf: View {
         switch part {
         case .header: headerPart
         case .footer: footerPart
+        case .actions: actionsPart
         }
     }
+
+    /// Load, Save and Reset on their own, for a tabs row: regular size, to
+    /// match the buttons beside them.
+    private var actionsPart: some View {
+        attachLifecycle(HStack(spacing: Theme.spaceS) {
+            if fillingOverlay {
+                ProgressView().controlSize(.small)
+                    .help("Writing the overlay's text from this footage…")
+            }
+            recipeButtons
+            resetButton
+        })
+    }
+
+    @ViewBuilder
+    private var resetButton: some View {
+        if reset != nil {
+            Button {
+                if resetNeedsConfirmation { confirmReset = true } else { runReset() }
+            } label: {
+                Label("Reset", systemImage: "arrow.counterclockwise").lineLimit(1).fixedSize()
+            }
+            .controlSize(buttonSize)
+            .help("Restore every setting to its default and follow no recipe")
+            .disabled(store.isWizardRunning)
+        }
+    }
+
+    private var buttonSize: ControlSize { part == .actions ? .regular : .small }
 
     // MARK: - Header
 
     private var headerPart: some View {
-        VStack(alignment: .leading, spacing: Theme.spaceS) {
+        attachLifecycle(VStack(alignment: .leading, spacing: Theme.spaceS) {
             HStack(spacing: Theme.spaceS) {
                 Text("Recipe - \(active?.name ?? "Custom")").font(.headline)
                     .lineLimit(1).truncationMode(.tail)
@@ -163,16 +199,9 @@ struct RecipeShelf: View {
                     RecipeVersionBadges(recipe: active)
                 }
                 Spacer(minLength: Theme.spaceS)
-                recipeButtons
-                if reset != nil {
-                    Button {
-                        if resetNeedsConfirmation { confirmReset = true } else { runReset() }
-                    } label: {
-                        Label("Reset", systemImage: "arrow.counterclockwise").lineLimit(1).fixedSize()
-                    }
-                    .controlSize(.small)
-                    .help("Restore every setting to its default and follow no recipe")
-                    .disabled(store.isWizardRunning)
+                if buttonsInHeader {
+                    recipeButtons
+                    resetButton
                 }
             }
             // The settings below and the summary column already say what the
@@ -188,7 +217,12 @@ struct RecipeShelf: View {
                         .lineLimit(1)
                 }
             }
-        }
+        })
+    }
+
+    /// The loading, sheets and alerts behind the buttons, for each part that shows them.
+    private func attachLifecycle(_ content: some View) -> some View {
+        content
         .task(id: "\(store.activeProfile.profileName)|\(store.teamSync.syncing)") { await store.ensureVideoRecipes() }
         // Words being written for other footage, or a wizard no longer on screen, are dropped.
         .onChange(of: runVideoIDs) { cancelFill() }
@@ -207,7 +241,7 @@ struct RecipeShelf: View {
         } message: {
             Text("It puts every setting back to the profile's defaults and follows no recipe. "
                  + (handChanges.isEmpty ? "Settings you changed by hand are lost. This can't be undone."
-                    : Self.byHandMessage(handChanges, display: { RecipeFields.display($0.current, key: $0.key) })))
+                    : Self.byHandMessage(handChanges, display: { RecipeFields.display($0.current, key: $0.key, names: RecipeFields.names(profile: store.activeProfile)) })))
         }
     }
 
@@ -279,10 +313,10 @@ struct RecipeShelf: View {
                     ForEach(rows) { row in
                         HStack(spacing: Theme.spaceS) {
                             Text(row.label).font(.callout).lineLimit(1).frame(minWidth: 110, alignment: .leading)
-                            Text(RecipeFields.display(row.recipe, key: row.key)).strikethrough()
+                            Text(RecipeFields.display(row.recipe, key: row.key, names: RecipeFields.names(profile: store.activeProfile))).strikethrough()
                                 .foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                             Image(systemName: "arrow.right").font(.caption2).foregroundStyle(.tertiary)
-                            Text(RecipeFields.display(row.current, key: row.key)).bold()
+                            Text(RecipeFields.display(row.current, key: row.key, names: RecipeFields.names(profile: store.activeProfile))).bold()
                                 .lineLimit(1).truncationMode(.tail)
                             Spacer(minLength: Theme.spaceS)
                             Button {
@@ -313,7 +347,7 @@ struct RecipeShelf: View {
         } label: {
             Label("Load Recipe…", systemImage: "square.and.arrow.down").lineLimit(1).fixedSize()
         }
-        .controlSize(.small)
+        .controlSize(buttonSize)
         .disabled(recipes.isEmpty || store.isWizardRunning)
         .help(recipes.isEmpty ? "No recipes yet: save these settings as the first one"
               : "Pick a recipe, see what it sets, and load it")
@@ -322,7 +356,7 @@ struct RecipeShelf: View {
                 Label("Save as Recipe…", systemImage: "plus.rectangle.on.rectangle").lineLimit(1).fixedSize()
             }
             .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .controlSize(buttonSize)
             .disabled(!store.videoRecipesReady || store.isWizardRunning)
             .help(store.videoRecipesReady ? "Save these settings as a new recipe, or into an existing one"
                   : "Wait for the team's recipes to arrive with the next sync")
@@ -341,10 +375,26 @@ struct RecipeShelf: View {
         return active ?? recipes.first
     }
 
+    /// One poster in the Load sheet: a click picks it, a double-click loads it.
+    private func loadTile(_ recipe: VideoRecipe, fitting: CGSize) -> some View {
+        RecipeShelfTile(recipe: recipe, selected: recipe.id == shownRecipe?.id,
+                        applied: recipe.id == active?.id,
+                        source: snapshotSource, runVideoIDs: runVideoIDs,
+                        previewHelp: preview == nil ? "Double-click to load it"
+                            : previewBlocked.map { "Double-click to load it. \($0)" }
+                            ?? "Double-click to load it and preview 10 s",
+                        fitting: fitting) {
+            picked = recipe.id
+        } doubleClick: {
+            if !store.isWizardRunning { requestLoad(recipe, preview: true) }
+        }
+    }
+
     private var loadSheetContent: some View {
         let width: CGFloat = 1020
         let gridWidth = (width - Theme.spaceL * 2 - Theme.spaceM) * 2 / 3
         let tileWidth = (gridWidth - Theme.spaceS * 2 - 16) / 3
+        let rowWidth = tileWidth * 3 + Theme.spaceS * 2
         return VStack(alignment: .leading, spacing: Theme.spaceM) {
             HStack(alignment: .firstTextBaseline, spacing: Theme.spaceS) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -361,19 +411,18 @@ struct RecipeShelf: View {
             }
             HStack(alignment: .top, spacing: Theme.spaceM) {
                 ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(tileWidth), spacing: Theme.spaceS, alignment: .top), count: 3),
-                              alignment: .leading, spacing: Theme.spaceM) {
-                        ForEach(recipes) { recipe in
-                            RecipeShelfTile(recipe: recipe, selected: recipe.id == shownRecipe?.id,
-                                            applied: recipe.id == active?.id,
-                                            source: snapshotSource, runVideoIDs: runVideoIDs,
-                                            previewHelp: preview == nil ? "Double-click to load it"
-                                                : previewBlocked.map { "Double-click to load it. \($0)" }
-                                                ?? "Double-click to load it and preview 10 s",
-                                            fitting: CGSize(width: tileWidth, height: tileWidth * 16 / 9)) {
-                                picked = recipe.id
-                            } doubleClick: {
-                                if !store.isWizardRunning { requestLoad(recipe, preview: true) }
+                    LazyVStack(alignment: .leading, spacing: Theme.spaceM) {
+                        ForEach(Array(RecipeShelfRows.rows(aspects: recipes.map(\.aspect)).enumerated()), id: \.offset) { _, row in
+                            switch row {
+                            case .wide(let index):
+                                // Landscape across all three columns.
+                                loadTile(recipes[index], fitting: CGSize(width: rowWidth, height: rowWidth / max(recipes[index].aspect, 0.1)))
+                            case .tiles(let indices):
+                                HStack(alignment: .top, spacing: Theme.spaceS) {
+                                    ForEach(indices, id: \.self) { index in
+                                        loadTile(recipes[index], fitting: CGSize(width: tileWidth, height: tileWidth * 16 / 9))
+                                    }
+                                }
                             }
                         }
                     }
@@ -431,10 +480,10 @@ struct RecipeShelf: View {
                             }
                         }
                         HStack(spacing: 4) {
-                            Text(RecipeFields.display(row.current, key: row.key))
+                            Text(RecipeFields.display(row.current, key: row.key, names: RecipeFields.names(profile: store.activeProfile)))
                                 .foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                             Image(systemName: "arrow.right").font(.caption2).foregroundStyle(.tertiary)
-                            Text(RecipeFields.display(row.recipe, key: row.key)).bold()
+                            Text(RecipeFields.display(row.recipe, key: row.key, names: RecipeFields.names(profile: store.activeProfile))).bold()
                                 .lineLimit(1).truncationMode(.tail)
                         }
                         .font(.callout)
@@ -464,7 +513,7 @@ struct RecipeShelf: View {
 
     private func pendingMessage(_ pending: PendingLoad) -> some View {
         Text(Self.byHandMessage(pending.byHand, known: pending.known,
-                                display: { RecipeFields.display($0.current, key: $0.key) }))
+                                display: { RecipeFields.display($0.current, key: $0.key, names: RecipeFields.names(profile: store.activeProfile)) }))
     }
 
     /// What loading `recipe` replaces, and which of that was set by hand:

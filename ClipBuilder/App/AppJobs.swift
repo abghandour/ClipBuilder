@@ -23,6 +23,8 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
     case voiceOver
     /// AI breakdown of fight footage into drawings with commentary.
     case techniqueAnalysis
+    /// Fight Moments: the highlight moments of a fight, ranked.
+    case fightMoments
     /// Crops and saves every person's avatar, for files not on this Mac and for Asset Sync.
     case saveAvatars
 
@@ -74,6 +76,7 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
         case .hookVariants: "Hook Variants"
         case .fightStory: "Fight Story"
         case .techniqueAnalysis: "Technique Analysis"
+        case .fightMoments: "Fight Moments"
         case .openInEditor: "Open in Editor"
         case .roughCut: "Rough Cut"
         case .voiceClone: "Voice Clone"

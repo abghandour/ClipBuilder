@@ -42,6 +42,7 @@ struct MiniFootageCard: View {
     /// result card, built into one Builder timeline.
     private var fightStoryRow: some View {
         HStack(spacing: Theme.spaceS) {
+            momentsControls
             Spacer()
             Button {
                 showFightStory = true
@@ -52,6 +53,66 @@ struct MiniFootageCard: View {
             .help("Build one timeline from an interview claim, these fight picks and a result card")
         }
         .sheet(isPresented: $showFightStory) { FightStorySheet(fightVideo: run.video) }
+    }
+
+    /// Fight Moments: find the highlight moments (a background job), and
+    /// add every moment as a pick in rank order.
+    @ViewBuilder
+    private var momentsControls: some View {
+        let videoID = run.video.id
+        let moments = store.fightMoments[videoID] ?? []
+        let finding = store.isFindingFightMoments(videoID: videoID)
+        let stale = store.fightMomentsAreStale(videoID: videoID)
+        Button {
+            store.startFightMoments(video: run.video)
+        } label: {
+            Label(finding ? "Finding Moments…" : moments.isEmpty ? "Find Moments" : "Find Again", systemImage: "star.circle")
+                .lineLimit(1).fixedSize()
+        }
+        .disabled(finding || store.isWizardRunning || (store.fightEvents[videoID] ?? []).isEmpty)
+        .help(moments.isEmpty
+              ? "Find the moments worth a highlight from the strikes in the frames, the crowd's roar and the commentators' reactions. Runs in the background."
+              : "Look for the moments again, replacing these")
+        if !moments.isEmpty {
+            Button {
+                addAllMoments(moments)
+            } label: {
+                Label("Add All Moments", systemImage: "star.square.on.square").lineLimit(1).fixedSize()
+            }
+            .disabled(store.isWizardRunning || allMomentsPicked(moments))
+            .help("Add one pick per moment, best first")
+        }
+        if stale {
+            Text("Found before the fight was scored again").font(.caption).foregroundStyle(.orange)
+                .lineLimit(1).truncationMode(.tail)
+                .help("The scored actions changed since these moments were found. Find Again to match them.")
+        }
+    }
+
+    private func momentEventIDs(_ moment: FightMoment) -> [Int64] {
+        let actions = run.fight?.actions ?? store.miniRuns[.fightMetrics]?.fight?.actions ?? []
+        let inRange = actions.filter { $0.time >= moment.start && $0.time <= moment.end }.map(\.id)
+        return inRange.isEmpty ? moment.eventIDs : inRange
+    }
+
+    private func pickedEventIDs() -> Set<Int64> {
+        Set((store.miniRuns[.fightMetrics]?.fight?.picks ?? run.fight?.picks ?? []).flatMap(\.eventIDs))
+    }
+
+    private func allMomentsPicked(_ moments: [FightMoment]) -> Bool {
+        let picked = pickedEventIDs()
+        return moments.allSatisfy { moment in momentEventIDs(moment).allSatisfy { picked.contains($0) } }
+    }
+
+    /// One pick per moment not already fully picked, in rank order.
+    private func addAllMoments(_ moments: [FightMoment]) {
+        let picked = pickedEventIDs()
+        let fresh = moments.sorted { $0.rank < $1.rank }.compactMap { moment -> (range: ClosedRange<Double>, eventIDs: [Int64])? in
+            let ids = momentEventIDs(moment)
+            guard !ids.allSatisfy({ picked.contains($0) }) else { return nil }
+            return (range: moment.range, eventIDs: ids)
+        }
+        if !fresh.isEmpty { store.addMiniFightPicks(fresh) }
     }
 
     /// The review at the remembered height with a grab bar under it; dragging

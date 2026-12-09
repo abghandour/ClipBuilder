@@ -554,7 +554,13 @@ struct MiniWizardView: View {
                         label: stepLabel,
                         surface: AnyShapeStyle(.quaternary.opacity(0.5)),
                         help: stepSummary,
-                        accessory: AnyView(MiniStartOverButton(hasChanges: hasChangesToReset, startOver: startOver))) { card in
+                        accessory: AnyView(HStack(spacing: Theme.spaceS) {
+                            // Load, Save and Reset of the Settings step sit beside New.
+                            if current == .settings, settingsProfile == profileName {
+                                recipeShelf(.actions, flow: flow)
+                            }
+                            MiniStartOverButton(hasChanges: hasChangesToReset, startOver: startOver)
+                        })) { card in
             stepContents(card, pageHeight: pageHeight)
         }
     }
@@ -616,6 +622,7 @@ struct MiniWizardView: View {
                     comparedKeys: Self.recipeKeys,
                     runVideoIDs: selectedVideo.map { [$0.id] } ?? [],
                     write: writeRecipeSettings,
+                    buttonsInHeader: false,
                     live: { WizardPresetBridge.wizardFields(from: miniSettings) },
                     projected: { fields in
                         var next = WizardPresetBridge.miniSettings(from: fields, base: miniSettings)

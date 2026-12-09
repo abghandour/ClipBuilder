@@ -136,6 +136,10 @@ nonisolated enum AITask: String, CaseIterable, Sendable, Codable {
     /// Prompt: `TechniqueAnalysis.prompt(window:fighters:hints:focus:)`;
     /// parsed by `TechniqueAnalysis.parse`. Needs images.
     case technique
+    /// Judges candidate fight moments for a highlight reel from stills, the
+    /// crowd and commentary signals. Prompt: `FightMoments.prompt`; parsed by
+    /// `FightMoments.parse`. Needs images. See docs/Fight-Moments-Plan.md.
+    case fightMoments = "fight_moments"
     /// Profile starter: writes a brand's founding rubric. Prompt:
     /// `ProfileStarter`.
     case onboard
