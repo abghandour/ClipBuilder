@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// One moment of a fight worth a highlight, as stored and shown in Express
@@ -22,6 +23,8 @@ nonisolated struct FightMoment: Identifiable, Sendable, Equatable {
     var judged: Bool
     var provider: String?
     var model: String?
+    /// `FightMoments.actionsKey` of the scored actions the moment was found from.
+    var actionsKey: String? = nil
 
     var range: ClosedRange<Double> { start...max(start, end) }
 }
@@ -226,6 +229,29 @@ nonisolated enum FightMoments {
         if candidate.crowd >= 0.3 { parts.append("the crowd gets loud") }
         if !candidate.hype.isEmpty { parts.append("commentators: \(candidate.hype.prefix(3).joined(separator: ", "))") }
         return parts.joined(separator: "; ").capitalizedFirstLetter + "."
+    }
+
+    /// A fingerprint of a video's scored actions (id, time, action). Row ids
+    /// alone cannot tell a new scoring pass apart: SQLite reuses the ids a
+    /// re-score deletes, so the times and actions go in too.
+    static func actionsKey(_ events: [FightEventRecord]) -> String {
+        let text = events.sorted { $0.id < $1.id }
+            .map { "\($0.id):\(String(format: "%.2f", $0.time)):\($0.action)" }
+            .joined(separator: "|")
+        return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The scored actions a moment covers: what picking it adds. Those that
+    /// overlap its range (an action can start before a range the judge
+    /// tightened to the finish); else, while the scoring it was found from
+    /// still stands (`fresh`), the actions it was found from. None when a
+    /// later scoring pass left the range empty.
+    static func actionIDs(of moment: FightMoment, in actions: [MiniWizardFightRules.Action], fresh: Bool) -> [Int64] {
+        let overlapping = actions.filter { max($0.time, $0.endTime ?? $0.time) >= moment.start && $0.time <= moment.end }
+        if !overlapping.isEmpty { return overlapping.map(\.id) }
+        guard fresh else { return [] }
+        let stored = Set(moment.eventIDs)
+        return actions.filter { stored.contains($0.id) }.map(\.id)
     }
 
     /// The SF Symbol for a moment's kind.

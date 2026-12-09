@@ -40,14 +40,16 @@ struct FightMomentStrip: View {
                 .stroke(Color.primary.opacity(0.55), lineWidth: 1)
                 .allowsHitTesting(false)
                 ForEach(moments) { moment in
+                    // Everything before `position`, which grows the view to the whole strip.
                     FightMomentStar(rank: moment.rank, selected: moment.id == selected)
-                        .position(x: min(max(x((moment.start + moment.end) / 2), 14), width - 14), y: 13)
+                        .contentShape(Rectangle())
                         .onTapGesture { select(moment) }
                         .help("★\(moment.rank) \(moment.title) · \(moment.start.timecode)–\(moment.end.timecode)\n\(moment.reason)")
                         .accessibilityElement()
                         .accessibilityLabel("Moment \(moment.rank): \(moment.title)")
                         .accessibilityAddTraits(.isButton)
                         .accessibilityAction { select(moment) }
+                        .position(x: min(max(x((moment.start + moment.end) / 2), 14), width - 14), y: 13)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: Theme.mediaRadius))
@@ -99,6 +101,8 @@ struct FightMomentStar: View {
 struct FightMomentHeader: View {
     let moment: FightMoment
     var picked = false
+    /// False when a later scoring pass left no action in the moment's range.
+    var canAdd = true
     let select: () -> Void
     let add: () -> Void
 
@@ -120,8 +124,9 @@ struct FightMomentHeader: View {
                 Text(picked ? "Added" : "Add Pick").lineLimit(1).fixedSize()
             }
             .controlSize(.small)
-            .disabled(picked)
-            .help(picked ? "Every action of this moment is in a pick" : "Add this moment as one pick")
+            .disabled(picked || !canAdd)
+            .help(picked ? "Every action of this moment is in a pick"
+                  : canAdd ? "Add this moment as one pick" : "No scored action is left in this moment. Find Again to match the new scoring.")
         }
         .padding(.vertical, 5)
         .padding(.horizontal, Theme.spaceS)
@@ -132,7 +137,7 @@ struct FightMomentHeader: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Moment \(moment.rank): \(moment.title), \(moment.reason)")
         .accessibilityAction(named: "Select") { select() }
-        .accessibilityAction(named: "Add Pick") { add() }
+        .accessibilityAction(named: "Add Pick") { if !picked && canAdd { add() } }
     }
 
     /// One kind of evidence, brighter the stronger it is.

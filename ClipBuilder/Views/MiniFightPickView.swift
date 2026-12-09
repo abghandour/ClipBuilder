@@ -262,13 +262,15 @@ struct MiniFightPickView: View {
     }
 
     private func momentActions(_ moment: FightMoment) -> [MiniWizardFightRules.Action] {
-        let inRange = actions.filter { $0.time >= moment.start && $0.time <= moment.end }
-        return inRange.isEmpty ? actions.filter { moment.eventIDs.contains($0.id) } : inRange
+        let fresh = moment.actionsKey == FightMoments.actionsKey(store.fightEvents[run.video.id] ?? [])
+        let ids = Set(FightMoments.actionIDs(of: moment, in: actions, fresh: fresh))
+        return actions.filter { ids.contains($0.id) }
     }
 
     private func momentHeader(_ moment: FightMoment, pickedIDs: Set<Int64>) -> some View {
         let ids = momentActions(moment).map(\.id)
         return FightMomentHeader(moment: moment, picked: !ids.isEmpty && ids.allSatisfy { pickedIDs.contains($0) },
+                                 canAdd: !ids.isEmpty,
                                  select: { selectMoment(moment) },
                                  add: { add([(range: moment.range, eventIDs: ids)]) })
             .background(Color.yellow.opacity(selectedMoment == moment.id ? 0.2 : 0.1))

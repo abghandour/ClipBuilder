@@ -157,7 +157,7 @@ nonisolated enum AITask: String, CaseIterable, Sendable, Codable {
     /// Order is the Settings order.
     static let configurable: [AITask] = [
         .analysis, .people, .exchanges, .highlights, .proofread, .framing, .broll, .wizard, .critique, .research, .fightResearch, .personResearch,
-        .parse, .captions, .hooks, .tagText, .overlayText, .storyCard, .distill, .fightLessons, .technique, .overlay, .naming, .curate, .search, .soundbites, .cover, .dedupe, .trim,
+        .parse, .captions, .hooks, .tagText, .overlayText, .storyCard, .distill, .fightLessons, .technique, .fightMoments, .overlay, .naming, .curate, .search, .soundbites, .cover, .dedupe, .trim,
         .gap, .report, .assist, .onboard, .route,
     ]
     // `.imageGeneration` is not routable: it only runs through the Gemini CLI's

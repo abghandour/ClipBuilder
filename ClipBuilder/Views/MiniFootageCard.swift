@@ -91,8 +91,8 @@ struct MiniFootageCard: View {
 
     private func momentEventIDs(_ moment: FightMoment) -> [Int64] {
         let actions = run.fight?.actions ?? store.miniRuns[.fightMetrics]?.fight?.actions ?? []
-        let inRange = actions.filter { $0.time >= moment.start && $0.time <= moment.end }.map(\.id)
-        return inRange.isEmpty ? moment.eventIDs : inRange
+        let fresh = moment.actionsKey == FightMoments.actionsKey(store.fightEvents[run.video.id] ?? [])
+        return FightMoments.actionIDs(of: moment, in: actions, fresh: fresh)
     }
 
     private func pickedEventIDs() -> Set<Int64> {
@@ -101,6 +101,7 @@ struct MiniFootageCard: View {
 
     private func allMomentsPicked(_ moments: [FightMoment]) -> Bool {
         let picked = pickedEventIDs()
+        // A moment with no scored action left in its range cannot be added.
         return moments.allSatisfy { moment in momentEventIDs(moment).allSatisfy { picked.contains($0) } }
     }
 
@@ -109,7 +110,7 @@ struct MiniFootageCard: View {
         let picked = pickedEventIDs()
         let fresh = moments.sorted { $0.rank < $1.rank }.compactMap { moment -> (range: ClosedRange<Double>, eventIDs: [Int64])? in
             let ids = momentEventIDs(moment)
-            guard !ids.allSatisfy({ picked.contains($0) }) else { return nil }
+            guard !ids.isEmpty, !ids.allSatisfy({ picked.contains($0) }) else { return nil }
             return (range: moment.range, eventIDs: ids)
         }
         if !fresh.isEmpty { store.addMiniFightPicks(fresh) }

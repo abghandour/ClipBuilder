@@ -25,7 +25,7 @@ nonisolated enum FightMomentSignals {
     static let candidateLimit = 12
 
     /// Hype in a commentator's words. Matched as whole lowercased tokens;
-    /// two-word phrases are matched on adjacent tokens.
+    /// phrases are matched on runs of adjacent tokens.
     static let hypeWords: Set<String> = [
         "oh", "ohh", "ohhh", "wow", "whoa", "woah", "hurt", "down", "dropped", "drops", "huge", "rocked",
         "wobbled", "stunned", "buckled", "massive", "brutal", "monster", "bomb", "bombs", "flurry",
@@ -34,6 +34,9 @@ nonisolated enum FightMomentSignals {
     ]
     static let hypePhrases: Set<String> = ["big shot", "he's hurt", "hes hurt", "lands clean", "right on the chin",
                                            "big right", "big left", "off his feet", "in trouble"]
+
+    /// The word counts of the phrases, for matching runs of tokens.
+    static let phraseLengths = Set(hypePhrases.map { $0.split(separator: " ").count }).sorted()
 
     /// One scored action, as the grid counts it (deduplicated).
     struct Event: Sendable, Equatable {
@@ -165,8 +168,9 @@ nonisolated enum FightMomentSignals {
         var hype: [String] = []
         for (index, word) in tokens.enumerated() {
             if hypeWords.contains(word) { hype.append(word) }
-            if index + 1 < tokens.count, hypePhrases.contains(word + " " + tokens[index + 1]) {
-                hype.append(word + " " + tokens[index + 1])
+            for length in phraseLengths where index + length <= tokens.count {
+                let phrase = tokens[index..<(index + length)].joined(separator: " ")
+                if hypePhrases.contains(phrase) { hype.append(phrase) }
             }
         }
         var repeats = 0

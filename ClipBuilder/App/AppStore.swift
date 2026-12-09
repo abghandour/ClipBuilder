@@ -1339,6 +1339,7 @@ final class AppStore {
         personResearchVideoIDs = [:]
         personTagFieldsVersion &+= 1
         fightEvents = [:]
+        fightMoments = [:]
         fightRetryResults = [:]
         fightScoringJobsInFlight = []
         strikeHighlightsBecomingHD = [:]

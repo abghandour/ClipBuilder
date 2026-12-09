@@ -24,8 +24,8 @@ extension AppStore {
     /// The moments were found from scored actions that a later scoring pass replaced.
     func fightMomentsAreStale(videoID: Int64) -> Bool {
         guard let moments = fightMoments[videoID], !moments.isEmpty else { return false }
-        let current = Set((fightEvents[videoID] ?? []).map(\.id))
-        return moments.contains { moment in moment.eventIDs.contains { !current.contains($0) } }
+        let current = FightMoments.actionsKey(fightEvents[videoID] ?? [])
+        return moments.contains { $0.actionsKey != current }
     }
 
     func startFightMoments(video: VideoRecord) {
@@ -44,6 +44,7 @@ extension AppStore {
             FightMomentSignals.Event(id: $0.id, time: $0.time, end: $0.endTime ?? $0.time, action: $0.action,
                                      fighterKey: $0.fighterKey, headShot: StrikeDetail($0.detail)?.target == .head)
         }
+        let actionsKey = FightMoments.actionsKey(fightEvents[video.id] ?? [])
         let generation = profileGeneration
         let ai = ai
         let url = video.url
@@ -109,7 +110,8 @@ extension AppStore {
             }
             let provenance = judged.compactMap(\.provenance).first
             let saved = try await database.replaceFightMoments(videoID: video.id, drafts: drafts,
-                                                               provider: provenance?.provider, model: provenance?.model)
+                                                               provider: provenance?.provider, model: provenance?.model,
+                                                               actionsKey: actionsKey)
             log("\(saved.count) moment\(saved.count == 1 ? "" : "s") found.")
             guard let self, self.profileGeneration == generation else { return nil }
             self.fightMoments[video.id] = saved

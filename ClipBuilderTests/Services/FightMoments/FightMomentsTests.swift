@@ -131,6 +131,40 @@ struct FightMomentsTests {
         #expect(failed.map(\.judged) == [true, false])
     }
 
+    @Test("Longer hype phrases match on runs of words")
+    func longPhrases() {
+        let heard = Signals.commentary(words: Self.words("he took that right on the chin and went off his feet", at: 0),
+                                       from: 0, to: 5, baseRate: nil).hype
+        #expect(heard.contains("right on the chin"))
+        #expect(heard.contains("off his feet"))
+    }
+
+    @Test("A re-score that reuses row ids still changes the actions key")
+    func actionsKey() {
+        let first = [FightEventRecord(id: 1, videoID: 5, time: 3.0, fighterKey: "a", action: "strike", points: 1),
+                     FightEventRecord(id: 2, videoID: 5, time: 8.0, fighterKey: "b", action: "takedown", points: 2)]
+        var rescored = first
+        rescored[1].time = 40
+        #expect(FightMoments.actionsKey(first) == FightMoments.actionsKey(first.reversed()))
+        #expect(FightMoments.actionsKey(first) != FightMoments.actionsKey(rescored))
+    }
+
+    @Test("A moment covers the actions overlapping it, and its own while the scoring stands")
+    func momentActionIDs() {
+        func action(_ id: Int64, _ time: Double, end: Double? = nil) -> MiniWizardFightRules.Action {
+            MiniWizardFightRules.Action(id: id, time: time, endTime: end, fighterKey: "a", action: "strike",
+                                        outcome: nil, detail: nil, range: time...(end ?? time))
+        }
+        // Tightened to the finish of a submission attempt that started before it.
+        let moment = FightMoment(id: 1, videoID: 5, rank: 1, start: 12, end: 18, score: 8, kind: "near_finish",
+                                 title: "", reason: "", action: 1, crowd: 0, commentary: 0, eventIDs: [7, 8], judged: true)
+        #expect(FightMoments.actionIDs(of: moment, in: [action(7, 10, end: 16), action(9, 30)], fresh: false) == [7])
+        // Nothing overlaps: the moment's own actions while fresh, none once re-scored.
+        let actions = [action(7, 3), action(8, 4), action(9, 30)]
+        #expect(FightMoments.actionIDs(of: moment, in: actions, fresh: true) == [7, 8])
+        #expect(FightMoments.actionIDs(of: moment, in: actions, fresh: false).isEmpty)
+    }
+
     @Test("Stills run from just before the first action through the reaction")
     func stillTimes() {
         let times = FightMoments.stillTimes(Self.candidate(10, 20, ids: [1]))

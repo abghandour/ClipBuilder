@@ -57,10 +57,11 @@ struct RecipeShelf: View {
     /// The recipe picked in the Load sheet; nil shows the one in use.
     @State private var picked: String?
     @State private var pendingLoad: PendingLoad?
-    /// Writing the overlay's words from the footage after a load.
-    @State private var fillingOverlay = false
-    /// The footage words being written; a later load, a reset or leaving cancels it.
-    @State private var fillTask: Task<Void, Never>?
+    /// Writing the overlay's words from the footage after a load. Shared by
+    /// every part of this wizard's shelf: the actions part starts a fill and
+    /// the header part shows it, and a load from either cancels the other's.
+    private var fill: RecipeOverlayFill { express ? .express : .full }
+    private var fillingOverlay: Bool { fill.task != nil }
 
     /// A load that replaces settings made by hand, waiting for a yes.
     private struct PendingLoad: Identifiable {
@@ -410,17 +411,21 @@ struct RecipeShelf: View {
                 .help("Original reel: the frames of the reel a recipe was made from, or the profile's analyzed moments when it has none. This run's footage: every recipe rendered on the clips kept in this run.")
             }
             HStack(alignment: .top, spacing: Theme.spaceM) {
+                // One snapshot for the rows and the tiles: a Team Sync pull can
+                // drop a recipe while the sheet is open, and a live read could
+                // then be shorter than the indices the rows were built from.
+                let list = recipes
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: Theme.spaceM) {
-                        ForEach(Array(RecipeShelfRows.rows(aspects: recipes.map(\.aspect)).enumerated()), id: \.offset) { _, row in
+                        ForEach(Array(RecipeShelfRows.rows(aspects: list.map(\.aspect)).enumerated()), id: \.offset) { _, row in
                             switch row {
                             case .wide(let index):
                                 // Landscape across all three columns.
-                                loadTile(recipes[index], fitting: CGSize(width: rowWidth, height: rowWidth / max(recipes[index].aspect, 0.1)))
+                                loadTile(list[index], fitting: CGSize(width: rowWidth, height: rowWidth / max(list[index].aspect, 0.1)))
                             case .tiles(let indices):
                                 HStack(alignment: .top, spacing: Theme.spaceS) {
                                     ForEach(indices, id: \.self) { index in
-                                        loadTile(recipes[index], fitting: CGSize(width: tileWidth, height: tileWidth * 16 / 9))
+                                        loadTile(list[index], fitting: CGSize(width: tileWidth, height: tileWidth * 16 / 9))
                                     }
                                 }
                             }
@@ -548,9 +553,8 @@ struct RecipeShelf: View {
     }
 
     private func cancelFill() {
-        fillTask?.cancel()
-        fillTask = nil
-        fillingOverlay = false
+        fill.task?.cancel()
+        fill.task = nil
     }
 
     private func load(_ recipe: VideoRecipe, preview: Bool) {
@@ -585,13 +589,12 @@ struct RecipeShelf: View {
         let videoIDs = runVideoIDs
         let write = write
         let store = store
-        fillingOverlay = true
-        fillTask = Task { @MainActor in
+        let fill = fill
+        fill.task = Task { @MainActor in
             let texts = await store.inferOverlayTexts(template: template, design: design, hints: hints, videoIDs: videoIDs)
             // A later load, a reset, leaving, or other footage cancelled it: these words are stale.
             guard !Task.isCancelled else { return }
-            fillingOverlay = false
-            fillTask = nil
+            fill.task = nil
             let now = live()
             if let texts, !store.isWizardRunning, now["fixedOverlayEnabled"]?.bool == true,
                OverlayTextFill.template(named: now["fixedOverlayTemplate"]?.string, in: OverlayTemplateStore.list())?.name == template,
@@ -786,4 +789,13 @@ struct RecipeAskControl: View {
             Spacer(minLength: 0)
         }
     }
+}
+
+/// The overlay words being written from the footage after a recipe load,
+/// one per wizard; a later load, a reset or leaving cancels it.
+@Observable
+final class RecipeOverlayFill {
+    static let express = RecipeOverlayFill()
+    static let full = RecipeOverlayFill()
+    var task: Task<Void, Never>?
 }

@@ -10,21 +10,23 @@ extension Database {
 
     /// Replaces the video's moments with `drafts`, ranked in the order given.
     @discardableResult
-    func replaceFightMoments(videoID: Int64, drafts: [FightMoments.Draft], provider: String?, model: String?) throws -> [FightMoment] {
+    func replaceFightMoments(videoID: Int64, drafts: [FightMoments.Draft], provider: String?, model: String?,
+                             actionsKey: String? = nil) throws -> [FightMoment] {
         try connection.transaction {
             try connection.execute("DELETE FROM fight_moments WHERE video_id = ?", [.integer(videoID)])
             for (index, draft) in drafts.enumerated() {
                 let ids = String(data: try JSONEncoder().encode(draft.eventIDs), encoding: .utf8) ?? "[]"
                 try connection.execute("""
                     INSERT INTO fight_moments (video_id, rank, start_time, end_time, score, kind, title, reason,
-                        action_signal, crowd_signal, commentary_signal, event_ids, judged, provider, model)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        action_signal, crowd_signal, commentary_signal, event_ids, judged, provider, model, actions_key)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, [.integer(videoID), .integer(Int64(index + 1)), .real(draft.start), .real(draft.end),
                           .real(draft.score), .text(draft.kind), .text(draft.title), .text(draft.reason),
                           .real(draft.action), .real(draft.crowd), .real(draft.commentary), .text(ids),
                           .integer(draft.judged ? 1 : 0),
                           draft.judged ? provider.map(SQLValue.text) ?? .null : .null,
-                          draft.judged ? model.map(SQLValue.text) ?? .null : .null])
+                          draft.judged ? model.map(SQLValue.text) ?? .null : .null,
+                          actionsKey.map(SQLValue.text) ?? .null])
             }
             return try fetchFightMoments(videoID: videoID)
         }
@@ -48,6 +50,7 @@ extension Database {
                            eventIDs: ids,
                            judged: (row["judged"]?.intValue ?? 0) != 0,
                            provider: row["provider"]?.stringValue,
-                           model: row["model"]?.stringValue)
+                           model: row["model"]?.stringValue,
+                           actionsKey: row["actions_key"]?.stringValue)
     }
 }

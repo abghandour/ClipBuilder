@@ -161,6 +161,7 @@ actor Database {
         judged INTEGER NOT NULL DEFAULT 0,
         provider TEXT,
         model TEXT,
+        actions_key TEXT,
         created_at TEXT DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_fight_moments_video ON fight_moments(video_id, rank);
@@ -996,6 +997,10 @@ actor Database {
         }
         if try !connection.columnNames(of: "fight_correction_originals").contains("added_siblings_json") {
             try connection.execute("ALTER TABLE fight_correction_originals ADD COLUMN added_siblings_json TEXT")
+        }
+        // Added the day the table shipped to Debug builds; no version bump.
+        if try !connection.columnNames(of: "fight_moments").contains("actions_key") {
+            try connection.execute("ALTER TABLE fight_moments ADD COLUMN actions_key TEXT")
         }
         if stamped != Self.schemaVersion {
             try Self.migrate(connection)
