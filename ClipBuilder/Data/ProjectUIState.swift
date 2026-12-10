@@ -5,6 +5,8 @@ nonisolated struct ProjectUIState: Codable, Sendable, Equatable {
     var openTimelineID: Int64?
     var playhead = 0.0
     var zoom = 60.0
+    /// Legacy: the old Scenes mode ("all" / "curated"); decoded so old
+    /// state still opens, no longer driven by the app.
     var sceneFilter = "all"
     var outputsSort = "newest"
     var outputsScrollID: Int64?
@@ -20,6 +22,7 @@ nonisolated struct ProjectUIState: Codable, Sendable, Equatable {
     var sceneSortByScore = false
     var sceneMinimumScore = 0.0
     var sceneShowSequenceParts = false
+    var sceneFavoritesOnly = false
     var timelineSelection: TimelineSelection?
     var timelineFocusedTrack: Int?
     var timelineScrollX = 0.0
@@ -44,6 +47,7 @@ nonisolated struct ProjectUIState: Codable, Sendable, Equatable {
         sceneSortByScore: Bool = false,
         sceneMinimumScore: Double = 0,
         sceneShowSequenceParts: Bool = false,
+        sceneFavoritesOnly: Bool = false,
         timelineSelection: TimelineSelection? = nil,
         timelineFocusedTrack: Int? = nil,
         timelineScrollX: Double = 0,
@@ -67,6 +71,7 @@ nonisolated struct ProjectUIState: Codable, Sendable, Equatable {
         self.sceneSortByScore = sceneSortByScore
         self.sceneMinimumScore = sceneMinimumScore
         self.sceneShowSequenceParts = sceneShowSequenceParts
+        self.sceneFavoritesOnly = sceneFavoritesOnly
         self.timelineSelection = timelineSelection
         self.timelineFocusedTrack = timelineFocusedTrack
         self.timelineScrollX = timelineScrollX
@@ -95,6 +100,7 @@ nonisolated struct ProjectUIState: Codable, Sendable, Equatable {
             ?? ((try values.decodeIfPresent(String.self, forKey: .sceneSort)) == "score")
         sceneMinimumScore = try values.decodeIfPresent(Double.self, forKey: .sceneMinimumScore) ?? 0
         sceneShowSequenceParts = try values.decodeIfPresent(Bool.self, forKey: .sceneShowSequenceParts) ?? false
+        sceneFavoritesOnly = try values.decodeIfPresent(Bool.self, forKey: .sceneFavoritesOnly) ?? false
         timelineSelection = try values.decodeIfPresent(TimelineSelection.self, forKey: .timelineSelection)
         timelineFocusedTrack = try values.decodeIfPresent(Int.self, forKey: .timelineFocusedTrack)
         timelineScrollX = try values.decodeIfPresent(Double.self, forKey: .timelineScrollX) ?? 0
@@ -121,6 +127,7 @@ nonisolated struct ProjectUIState: Codable, Sendable, Equatable {
         try values.encode(sceneSortByScore, forKey: .sceneSortByScore)
         try values.encode(sceneMinimumScore, forKey: .sceneMinimumScore)
         try values.encode(sceneShowSequenceParts, forKey: .sceneShowSequenceParts)
+        try values.encode(sceneFavoritesOnly, forKey: .sceneFavoritesOnly)
         try values.encodeIfPresent(timelineSelection, forKey: .timelineSelection)
         try values.encodeIfPresent(timelineFocusedTrack, forKey: .timelineFocusedTrack)
         try values.encode(timelineScrollX, forKey: .timelineScrollX)
@@ -131,6 +138,6 @@ nonisolated struct ProjectUIState: Codable, Sendable, Equatable {
         case section, openTimelineID, playhead, zoom, sceneFilter, sceneSort, outputsSort, outputsScrollID
         case sourceSelection, sourceScrollID, sceneSelection, sceneScrollID, sceneRunSelection
         case sceneTagFilter, sceneSearchText, sceneShowHidden, sceneSortByScore, sceneMinimumScore
-        case sceneShowSequenceParts, timelineSelection, timelineFocusedTrack, timelineScrollX, timelineScrollY
+        case sceneShowSequenceParts, sceneFavoritesOnly, timelineSelection, timelineFocusedTrack, timelineScrollX, timelineScrollY
     }
 }

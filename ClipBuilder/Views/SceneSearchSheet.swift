@@ -14,6 +14,12 @@ struct SceneSearchSheet: View {
     @State private var availableProviders = Set(AICatalog.providers.map(\.key))
     @FocusState private var queryFocused: Bool
 
+    /// An example matched to the footage being searched.
+    private var placeholder: String {
+        let types = Dictionary(store.videos.map { ($0.id, $0.type) }, uniquingKeysWith: { first, _ in first })
+        return SceneSearchExamples.placeholder(types: candidates.map { types[$0.videoID] ?? nil })
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.spaceM) {
             Text("Ask the Library")
@@ -23,8 +29,7 @@ struct SceneSearchSheet: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            TextField("e.g. the moment Ulberg hurts Błachowicz against the fence",
-                      text: $query)
+            TextField(placeholder, text: $query)
                 .textFieldStyle(.roundedBorder)
                 .focused($queryFocused)
                 .onSubmit { run() }

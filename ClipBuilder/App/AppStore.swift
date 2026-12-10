@@ -152,9 +152,6 @@ final class AppStore {
     }
     var isShowingProjectsHome = false { didSet { updateBugReportContext() } }
     var openTimelineID: Int64?
-    var sceneMode = "all" {
-        didSet { scheduleProjectStateSave() }
-    }
     var outputsSort = "newest" {
         didSet { scheduleProjectStateSave() }
     }
@@ -183,6 +180,9 @@ final class AppStore {
         didSet { scheduleProjectStateSave() }
     }
     var sceneShowHidden = false {
+        didSet { scheduleProjectStateSave() }
+    }
+    var sceneFavoritesOnly = false {
         didSet { scheduleProjectStateSave() }
     }
     var sceneSortByScore = false {

@@ -258,6 +258,15 @@ struct ScenesView: View {
                     aiSearchBanner(aiMatches)
                     Divider()
                 }
+                if hasFilterChips {
+                    filterChipRow
+                    Divider()
+                }
+                let selection = orderedSelection(in: filtered)
+                if selection.count > 1 {
+                    selectionBar(selection, in: filtered)
+                    Divider()
+                }
                 sceneGrid(contents)
             }
             .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
@@ -311,9 +320,20 @@ struct ScenesView: View {
                     Menu {
                         Picker("Tag", selection: $tagFilter) {
                             Text("All Tags").tag(String?.none)
-                            ForEach(allTags, id: \.self) { tag in
+                            ForEach(allTags.filter { !isPersonTag($0) }, id: \.self) { tag in
                                 Text(tag).tag(String?.some(tag))
                             }
+                        }
+                        .pickerStyle(.menu)
+                        let personTags = allTags.filter(isPersonTag)
+                        if !personTags.isEmpty {
+                            Picker("Person", selection: $tagFilter) {
+                                Text("Anyone").tag(String?.none)
+                                ForEach(personTags.sorted { tagLabel($0) < tagLabel($1) }, id: \.self) { tag in
+                                    Text(tagLabel(tag)).tag(String?.some(tag))
+                                }
+                            }
+                            .pickerStyle(.menu)
                         }
                         Picker("Order", selection: $sortByScore) {
                             Label("By time", systemImage: "clock").tag(false)
@@ -330,13 +350,7 @@ struct ScenesView: View {
                         Toggle("Show Hidden Scenes", isOn: $showHidden)
                         if filtersActive {
                             Divider()
-                            Button("Reset Filters") {
-                                tagFilter = nil
-                                sortByScore = false
-                                minScore = 0
-                                showSequenceParts = false
-                                showHidden = false
-                            }
+                            Button("Reset Filters", action: clearFilters)
                         }
                     } label: {
                         ToolbarBubbleLabel(
@@ -737,7 +751,19 @@ struct ScenesView: View {
                         set: { store.sceneScrollID = $0 }
                     ))
                     .focusable()
+                    // The system ring would wrap the whole scroll view; this
+                    // thinner one still tells the grid's keys (⌫ hides
+                    // scenes) from the batch list's (⌫ deletes a batch).
                     .focusEffectDisabled()
+                    .overlay {
+                        if gridFocused {
+                            RoundedRectangle(cornerRadius: Theme.cardRadius)
+                                .strokeBorder(Color.accentColor.opacity(0.55), lineWidth: 2)
+                                .padding(2)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
                     .focused($gridFocused)
                     .onMoveCommand { direction in
                         moveSelection(direction, in: filtered, proxy: proxy)
@@ -766,6 +792,7 @@ struct ScenesView: View {
         var sortByScore: Bool
         var minimumScore: Double
         var showSequenceParts: Bool
+        var favoritesOnly: Bool
     }
 
     private var persistedSceneState: PersistedSceneState {
@@ -777,7 +804,8 @@ struct ScenesView: View {
             showHidden: showHidden,
             sortByScore: sortByScore,
             minimumScore: minScore,
-            showSequenceParts: showSequenceParts
+            showSequenceParts: showSequenceParts,
+            favoritesOnly: favoritesOnly
         )
     }
 
@@ -792,6 +820,7 @@ struct ScenesView: View {
         store.sceneSortByScore = sortByScore
         store.sceneMinimumScore = minScore
         store.sceneShowSequenceParts = showSequenceParts
+        store.sceneFavoritesOnly = favoritesOnly
     }
 
     private func restoreProjectState() {
@@ -810,6 +839,7 @@ struct ScenesView: View {
         sortByScore = store.sceneSortByScore
         minScore = store.sceneMinimumScore
         showSequenceParts = store.sceneShowSequenceParts
+        favoritesOnly = store.sceneFavoritesOnly
     }
 
     /// One selectable grid cell: the card, its selection ring, and the
@@ -866,8 +896,10 @@ struct ScenesView: View {
             .accessibilityAction(named: "Select Scene") {
                 handleCardClick(scene, in: filtered)
             }
-            .accessibilityAction(named: "Choose Similar Scene") {
-                if stack != nil { stackPickerID = scene.id }
+            .accessibilityActions {
+                if stack != nil {
+                    Button("Choose Similar Scene") { stackPickerID = scene.id }
+                }
             }
     }
 
@@ -1009,6 +1041,111 @@ struct ScenesView: View {
 
     private func bulkAddToBuilder(in filtered: [SceneRecord]) {
         store.addScenesToBuilder(orderedSelection(in: filtered))
+    }
+
+    /// "Make it so": any unmarked scene in the selection → mark them all.
+    private func bulkSetBRoll(in filtered: [SceneRecord]) {
+        let selection = orderedSelection(in: filtered)
+        guard selection.allSatisfy(\.isPresent) else { store.presentError(VideoRecord.notPresentReason); return }
+        let mark = selection.contains { !$0.isBRoll }
+        store.setScenesBRoll(selection.filter { $0.isBRoll != mark }, isBRoll: mark)
+    }
+
+    // MARK: - Selection bar and filter chips
+
+    /// Bulk actions for a multi-selection, in view whenever 2+ cards are
+    /// selected, so none of them hides behind the context menu or a key.
+    private func selectionBar(_ selection: [SceneRecord], in filtered: [SceneRecord]) -> some View {
+        let allFavorite = selection.allSatisfy(\.favorite)
+        let allHidden = selection.allSatisfy(\.excluded)
+        let allBRoll = selection.allSatisfy(\.isBRoll)
+        return HStack(spacing: Theme.spaceS) {
+            Text("\(selection.count) selected")
+                .font(.callout.weight(.semibold))
+                .lineLimit(1).fixedSize()
+            Divider().frame(height: 16)
+            Button(allFavorite ? "Unfavorite" : "Favorite",
+                   systemImage: allFavorite ? "heart.slash" : "heart") { bulkToggleFavorite(in: filtered) }
+                .help(allFavorite ? "Remove the selected scenes from Favorites (F)" : "Add the selected scenes to Favorites (F)")
+            Button("Good", systemImage: "hand.thumbsup") { bulkGrade(5, in: filtered) }
+                .help("Grade the selected scenes good (G)")
+            Button("Bad", systemImage: "hand.thumbsdown") { bulkGrade(1, in: filtered) }
+                .help("Grade the selected scenes bad (B)")
+            Button("Clear Grade", systemImage: "hand.raised.slash") { bulkGrade(nil, in: filtered) }
+                .help("Remove the grade from the selected scenes")
+            Button(allHidden ? "Unhide" : "Hide",
+                   systemImage: allHidden ? "eye" : "eye.slash") { bulkSetHidden(in: filtered) }
+                .help(allHidden ? "Unhide the selected scenes (H)" : "Hide the selected scenes (H)")
+            Button(allBRoll ? "Remove B-roll" : "B-roll",
+                   systemImage: allBRoll ? "rectangle.fill.on.rectangle.fill" : "rectangle.on.rectangle") {
+                bulkSetBRoll(in: filtered)
+            }
+            .help(allBRoll ? "Remove the B-roll mark from the selected scenes" : "Mark the selected scenes as B-roll")
+            Button("Add to Builder", systemImage: "hammer") { bulkAddToBuilder(in: filtered) }
+                .help("Add the selected scenes to the open Builder timeline")
+            Spacer(minLength: 0)
+            Button("Deselect") {
+                selectedSceneIDs = []
+                selectionAnchorID = nil
+            }
+            .help("Clear the selection (Esc)")
+        }
+        .lineLimit(1)
+        .fixedSize(horizontal: false, vertical: true)
+        .buttonStyle(.borderlessHover)
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    private var hasFilterChips: Bool {
+        favoritesOnly || tagFilter != nil || minScore > 0 || sortByScore
+            || showSequenceParts || showHidden || !searchText.isEmpty
+    }
+
+    /// The active grid filters, each removable on its own.
+    private var filterChipRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Theme.spaceXS) {
+                if favoritesOnly { filterChip("Favorites") { favoritesOnly = false } }
+                if !searchText.isEmpty { filterChip("\u{201C}\(searchText)\u{201D}") { searchText = "" } }
+                if let tagFilter { filterChip(tagLabel(tagFilter)) { self.tagFilter = nil } }
+                if minScore > 0 { filterChip("Score ≥ \(Int(minScore))") { minScore = 0 } }
+                if sortByScore { filterChip("Top scored first") { sortByScore = false } }
+                if showSequenceParts { filterChip("Sequence actions shown") { showSequenceParts = false } }
+                if showHidden { filterChip("Hidden scenes shown") { showHidden = false } }
+                Button("Clear All", action: clearFilters)
+                    .controlSize(.mini)
+                    .help("Turn every grid filter off")
+            }
+            .padding(.vertical, 1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+    }
+
+    private func filterChip(_ title: String, clear: @escaping () -> Void) -> some View {
+        Button(action: clear) {
+            Label(title, systemImage: "xmark")
+                .lineLimit(1)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.mini)
+        .help("Remove the \(title) filter")
+    }
+
+    private func isPersonTag(_ tag: String) -> Bool {
+        tag.hasPrefix("person:") || tag.hasPrefix("framed:")
+    }
+
+    /// A tag as people read it: person: and framed: tags show the person's name.
+    private func tagLabel(_ tag: String) -> String {
+        for prefix in ["person:", "framed:"] where tag.hasPrefix(prefix) {
+            let name = store.people.first { $0.tag == "person:" + tag.dropFirst(prefix.count) }?.displayName
+                ?? String(tag.dropFirst(prefix.count))
+            return prefix == "framed:" ? "\(name) (framed)" : name
+        }
+        return tag
     }
 }
 
@@ -1181,8 +1318,9 @@ struct SceneCard: View {
                 .overlay(alignment: .topLeading) {
                     HStack(spacing: 4) {
                         if let score = scene.score {
+                            // Hit-testable so the tooltip shows; a click on a
+                            // badge does not start the preview.
                             ScoreBadge(score: score)
-                                .allowsHitTesting(false)
                                 .help(scene.narrative ?? "Entertainment score")
                         }
                         AIInfoButton(size: 11, plated: true, scene: scene)
@@ -1204,11 +1342,11 @@ struct SceneCard: View {
                         }
                         if stackedCount > 0 {
                             SceneStackBadge(count: stackedCount + 1,
-                                            userPicked: scene.stackChoice)
+                                            userPicked: scene.stackChoice,
+                                            action: onPickFromStack)
                         }
                     }
                     .padding(6)
-                    .allowsHitTesting(false)
                 }
                 .overlay(alignment: .bottomLeading) {
                     if (scene.excitement ?? 0) >= 0.35 {
@@ -1218,7 +1356,6 @@ struct SceneCard: View {
                             .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
                             .foregroundStyle(.orange)
                             .padding(6)
-                            .allowsHitTesting(false)
                             .help("The crowd reacted here — audio excitement boosted this scene's score")
                     }
                 }

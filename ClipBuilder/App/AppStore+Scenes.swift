@@ -97,15 +97,16 @@ extension AppStore {
     }
 
     func setSceneBRoll(_ scene: SceneRecord, isBRoll: Bool) {
-        guard let database else { return }
+        setScenesBRoll([scene], isBRoll: isBRoll)
+    }
+
+    func setScenesBRoll(_ selectedScenes: [SceneRecord], isBRoll: Bool) {
+        guard let database, !selectedScenes.isEmpty else { return }
+        let sceneIDs = Set(selectedScenes.map(\.id))
         Task {
             do {
-                if isBRoll {
-                    try await database.addSceneTag(sceneID: scene.id, tag: "b-roll")
-                } else {
-                    try await database.removeSceneTags(sceneID: scene.id, withPrefix: "b-roll")
-                }
-                updateScene(scene.id) { changed in
+                try await database.setScenesBRoll(Array(sceneIDs), isBRoll: isBRoll)
+                updateScenes(sceneIDs) { changed in
                     changed.tags.removeAll { $0 == "b-roll" }
                     if isBRoll { changed.tags.append("b-roll") }
                 }

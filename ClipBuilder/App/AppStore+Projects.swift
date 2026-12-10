@@ -90,7 +90,6 @@ extension AppStore {
             }
             selectedSection = state.section == "curated" ? .scenes
                 : SidebarSection(rawValue: state.section)?.projectDestination ?? .sources
-            sceneMode = "all"
             outputsSort = state.outputsSort
             outputsScrollID = state.outputsScrollID
             sourceSelection = state.sourceSelection.intersection(Set(videos.map(\.id)))
@@ -103,6 +102,7 @@ extension AppStore {
             sceneTagFilter = state.sceneTagFilter
             sceneSearchText = state.sceneSearchText
             sceneShowHidden = state.sceneShowHidden
+            sceneFavoritesOnly = state.sceneFavoritesOnly
             sceneSortByScore = state.sceneSortByScore
             sceneMinimumScore = state.sceneMinimumScore
             sceneShowSequenceParts = state.sceneShowSequenceParts
@@ -405,7 +405,6 @@ extension AppStore {
             openTimelineID: openTimelineID,
             playhead: builder.playhead,
             zoom: Double(builder.pointsPerSecond),
-            sceneFilter: sceneMode,
             outputsSort: outputsSort,
             outputsScrollID: outputsScrollID,
             sourceSelection: sourceSelection,
@@ -419,6 +418,7 @@ extension AppStore {
             sceneSortByScore: sceneSortByScore,
             sceneMinimumScore: sceneMinimumScore,
             sceneShowSequenceParts: sceneShowSequenceParts,
+            sceneFavoritesOnly: sceneFavoritesOnly,
             timelineSelection: builder.selection,
             timelineFocusedTrack: builder.focusedTrack,
             timelineScrollX: timelineScrollX,

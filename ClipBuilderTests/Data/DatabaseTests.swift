@@ -560,6 +560,23 @@ struct DatabaseTests {
         #expect(scenes.first { $0.id == ids[1] }?.lastGrade == 1)
     }
 
+    @Test("bulk B-roll marks and unmarks only the b-roll tag")
+    func bulkBRoll() async throws {
+        let temp = try await TempDatabase()
+        let videoID = try await temp.seedVideo(sceneCount: 2)
+        let ids = try await temp.database.fetchScenes(videoID: videoID).map(\.id)
+        try await temp.database.setScenesBRoll(ids, isBRoll: true)
+        try await temp.database.setScenesBRoll(ids, isBRoll: true)
+        var scenes = try await temp.database.fetchScenes(videoID: videoID)
+        #expect(scenes.allSatisfy { $0.isBRoll && $0.tags.filter { $0 == "b-roll" }.count == 1 })
+        try await temp.database.setScenesBRoll([ids[0]], isBRoll: false)
+        scenes = try await temp.database.fetchScenes(videoID: videoID)
+        let unmarked = try #require(scenes.first { $0.id == ids[0] })
+        #expect(!unmarked.isBRoll)
+        #expect(unmarked.tags.contains("fixture"))
+        #expect(scenes.first { $0.id == ids[1] }?.isBRoll == true)
+    }
+
     @Test("project-scoped scenes retain only their tags and grade aggregates")
     func projectSceneAggregates() async throws {
         let temp = try await TempDatabase()
@@ -1091,6 +1108,7 @@ struct DatabaseTests {
             sceneSortByScore: true,
             sceneMinimumScore: 7,
             sceneShowSequenceParts: true,
+            sceneFavoritesOnly: true,
             timelineSelection: .clip(clipID),
             timelineFocusedTrack: 2,
             timelineScrollX: 140,

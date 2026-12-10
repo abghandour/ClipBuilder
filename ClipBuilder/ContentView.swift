@@ -558,7 +558,6 @@ struct MainWindowView: View {
         if requested == .projects {
             store.showProjectsHome()
         } else {
-            if requested == .scenes { store.sceneMode = "all" }
             store.selectSection(requested)
         }
     }

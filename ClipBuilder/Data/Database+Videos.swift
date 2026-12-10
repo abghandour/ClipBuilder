@@ -384,6 +384,21 @@ extension Database {
                                [.integer(sceneID), .text(tag)])
     }
 
+    /// Marks or unmarks scenes as B-roll (the "b-roll" tag) in one transaction.
+    func setScenesBRoll(_ sceneIDs: [Int64], isBRoll: Bool) throws {
+        guard !sceneIDs.isEmpty else { return }
+        try connection.transaction {
+            for sceneID in Set(sceneIDs) {
+                if isBRoll {
+                    try addSceneTag(sceneID: sceneID, tag: "b-roll")
+                } else {
+                    try connection.execute("DELETE FROM scene_tags WHERE scene_id = ? AND tag = 'b-roll'",
+                                           [.integer(sceneID)])
+                }
+            }
+        }
+    }
+
     /// Drop every tag of one scene sharing a prefix — a re-run of a pass
     /// that owns that tag family (e.g. "framed:") starts from a clean slate.
     func removeSceneTags(sceneID: Int64, withPrefix prefix: String) throws {
