@@ -402,16 +402,11 @@ final class TeamSyncState {
             }
             if changed.contains(where: { name in SyncTable.footage.contains { $0.name == name } }) {
                 await store.refreshAllNow()
-                let defaults = try await db.consumeSyncedRunDefaults()
+                // Marks the arrivals as seen. Scenes shows a new batch by
+                // itself (it follows the active ones), so its scope is left
+                // as the user set it.
+                _ = try await db.consumeSyncedRunDefaults()
                 guard captured == generation else { throw CancellationError() }
-                if !defaults.isEmpty {
-                    if store.sceneRunSelection.isEmpty {
-                        store.sceneRunSelection = Set(store.analysisRuns.filter { defaults[$0.videoID] == nil }.map(\.id))
-                    }
-                    store.sceneRunSelection.formUnion(defaults.values.filter { id in store.analysisRuns.contains { $0.id == id } })
-                    store.projectStateVersion += 1
-                    store.scheduleProjectStateSave()
-                }
             }
             if changed.contains(where: { name in SyncTable.history.contains { $0.name == name } }) {
                 await store.refreshProjectCatalog()?.value

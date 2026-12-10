@@ -32,6 +32,22 @@ struct SceneBatchFilterTests {
         #expect(SceneBatchFilter.runIDs(for: selection, runs: runs, now: now) == [4, 5])
     }
 
+    @Test func scenesOfVideosWithoutABatchShowByDefault() {
+        let key = SceneBatchFilter.key(runID: nil, videoID: 40)
+        #expect(SceneBatchFilter.key(runID: 4, videoID: 40) == 4)
+        #expect(SceneBatchFilter.batchlessKeys(for: [], videoIDs: [40, 50])
+            == [key, SceneBatchFilter.videoScopeID(50)])
+        #expect(SceneBatchFilter.batchlessKeys(for: [key], videoIDs: [40, 50]) == [key])
+        #expect(SceneBatchFilter.batchlessKeys(for: [SceneBatchFilter.recent.id, 4], videoIDs: [40]).isEmpty)
+    }
+
+    @Test func pruningDropsWhatIsGone() {
+        let gone = SceneBatchFilter.videoScopeID(99), kept = SceneBatchFilter.videoScopeID(10)
+        let selection: Set<Int64> = [SceneBatchFilter.recent.id, 1, 42, gone, kept, -1, -5]
+        #expect(SceneBatchFilter.pruned(selection, runIDs: [1], videoIDs: [10])
+            == [SceneBatchFilter.recent.id, 1, kept])
+    }
+
     @Test func retiredColumnIDsMatchNothing() {
         // -1 was "All batches", -3…-9 the per-type rows of the old batch column.
         for id: Int64 in [-1, -3, -4, -5, -6, -7, -8, -9] {

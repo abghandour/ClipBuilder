@@ -63,6 +63,8 @@ struct SceneEditor: View {
     /// A keyboard move of the framing box not saved yet.
     @State private var pendingNudge: PendingNudge?
     @State private var nudgeTask: Task<Void, Never>?
+    /// The last hint save, so the next one waits for it.
+    @State private var hintSave: Task<Void, Never>?
     @State private var focusPortraits: [Data] = []
     @State private var avoidPortraits: [Data] = []
 
@@ -163,7 +165,18 @@ struct SceneEditor: View {
             tearDownPlayer()
             // Closing the editor keeps a trim that was drafted but not applied.
             if rangeEdited, editEnd > editStart {
-                store.setSceneEditRange(scene, start: editStart, end: editEnd)
+                let (start, end) = (editStart, editEnd)
+                guard let hintSave else {
+                    store.setSceneEditRange(scene, start: start, end: end)
+                    return
+                }
+                // After the hint, so the trim's new camera path reads it.
+                let generation = store.profileGeneration
+                Task {
+                    await hintSave.value
+                    guard store.profileGeneration == generation else { return }
+                    store.setSceneEditRange(scene, start: start, end: end)
+                }
             }
         }
     }
@@ -276,6 +289,8 @@ struct SceneEditor: View {
                             Button("Remove Hint", systemImage: "trash") { removeHint(hint) }
                                 .controlSize(.small)
                                 .lineLimit(1).fixedSize()
+                                // Solid behind it, or bright footage shows through.
+                                .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
                                 .padding(8)
                                 .help("Remove the camera hint pinned here; Center Stage frames this moment by itself again")
                         }
@@ -305,17 +320,31 @@ struct SceneEditor: View {
 
     /// Saves the box: moves the hint here, or pins a new one.
     private func commitFrame(_ rect: CGRect, at time: Double) {
-        if var changed = hint(near: time) {
+        let known = hint(near: time)
+        saveHints {
+            // A save still running may have just pinned the hint here.
+            guard var changed = known ?? hint(near: time) else {
+                let saved = await store.addCameraHint(videoID: scene.videoID, at: time, rect: rect)
+                // A newer draft on screen stays.
+                if suggestionDraft == rect { suggestionDraft = nil }
+                return saved
+            }
             changed.x = rect.minX
             changed.y = rect.minY
             changed.width = rect.width
             changed.height = rect.height
-            Task { hints = await store.updateCameraHint(changed) }
-        } else {
-            Task {
-                hints = await store.addCameraHint(videoID: scene.videoID, at: time, rect: rect)
-                suggestionDraft = nil
-            }
+            return await store.updateCameraHint(changed)
+        }
+    }
+
+    /// Hint saves run one after another; a nudge made meanwhile keeps its
+    /// place on screen.
+    private func saveHints(_ save: @escaping () async -> [CameraHint]) {
+        let previous = hintSave
+        hintSave = Task {
+            await previous?.value
+            hints = await save()
+            if let nudge = pendingNudge { draftFrame(nudge.rect, at: nudge.time) }
         }
     }
 
@@ -346,7 +375,7 @@ struct SceneEditor: View {
 
     private func removeHint(_ hint: CameraHint) {
         dropPendingNudge()
-        Task { hints = await store.deleteCameraHint(hint) }
+        saveHints { await store.deleteCameraHint(hint) }
     }
 
     private var controlsRow: some View {

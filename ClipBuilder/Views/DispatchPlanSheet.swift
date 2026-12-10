@@ -1774,8 +1774,9 @@ private struct FrameBoxKeys: ViewModifier {
                     case .rightArrow: move = .right
                     case .upArrow: move = .up
                     case .downArrow: move = .down
-                    case "+", "=": move = .larger
-                    case "-", "_": move = .smaller
+                    // "+" is ⇧= on most keyboards, so ⇧ says nothing here.
+                    case "+", "=": nudge(.larger, false); return .handled
+                    case "-", "_": nudge(.smaller, false); return .handled
                     default: return .ignored
                     }
                     nudge(move, press.modifiers.contains(.shift))

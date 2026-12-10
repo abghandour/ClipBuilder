@@ -60,6 +60,25 @@ nonisolated enum SceneBatchFilter: Int64, CaseIterable, Sendable {
         id == recent.id || videoID(fromScope: id) != nil
     }
 
+    /// What a scene is matched by: its batch, or for a scene without one
+    /// (picks from a video never analyzed) its video's scope id.
+    static func key(runID: Int64?, videoID: Int64) -> Int64 { runID ?? videoScopeID(videoID) }
+
+    /// The keys of `videoIDs`, videos with scenes but no batch at all, that a
+    /// selection shows: all of them by default, else the ones chosen.
+    static func batchlessKeys(for selection: Set<Int64>, videoIDs: Set<Int64>) -> Set<Int64> {
+        let keys = Set(videoIDs.map(videoScopeID))
+        return selection.isEmpty ? keys : keys.intersection(selection)
+    }
+
+    /// A selection without the ids that no longer stand for anything: deleted
+    /// batches, removed videos, rows of the retired batch column.
+    static func pruned(_ selection: Set<Int64>, runIDs: Set<Int64>, videoIDs: Set<Int64>) -> Set<Int64> {
+        selection.filter { id in
+            id == recent.id || runIDs.contains(id) || videoID(fromScope: id).map(videoIDs.contains) ?? false
+        }
+    }
+
     /// The batch ids a selection stands for: the picked batches, plus every
     /// batch a scope matches.
     static func runIDs(for selection: Set<Int64>, runs: [Run], now: Date) -> Set<Int64> {

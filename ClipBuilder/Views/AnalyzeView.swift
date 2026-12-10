@@ -65,6 +65,8 @@ struct AnalyzeView: View {
     /// Scene playing from the person popover (sheet owned here, not by the
     /// split-view child).
     @State private var batchComparison: BatchCompareRequest?
+    @State private var batchInfoRun: AnalysisRun?
+    @State private var renamingRun: AnalysisRun?
     @State private var reassignPerson: PersonRecord?
     @State private var reassignVideo: VideoRecord?
     @State private var newPersonName = ""
@@ -209,6 +211,8 @@ struct AnalyzeView: View {
                                          onFileDetails: { openFileDetails(video, tab: .overview) },
                                          onNameWizard: { showNameWizard = true },
                                          onCompareBatches: { batchComparison = BatchCompareRequest(runs: $0, video: video) },
+                                         onBatchInfo: { batchInfoRun = $0 },
+                                         onRenameBatch: { renamingRun = $0 },
                                          onSelectVideo: { selection = [$0.id] },
                                          onReassignNewPerson: { person, video, suggested in
                                              newPersonName = suggested
@@ -409,9 +413,7 @@ struct AnalyzeView: View {
             .padding(Theme.spaceL)
             .frame(width: 380)
         }
-        .sheet(item: $batchComparison) { request in
-            CompareBatchesSheet(runs: request.runs, video: request.video)
-        }
+        .modifier(AnalysisBatchDialogs(comparison: $batchComparison, infoRun: $batchInfoRun, renaming: $renamingRun))
         .sheet(item: $fileDetailsTarget, onDismiss: runAfterFileDetails) { target in
             fileDetailsSheet(for: target)
         }
@@ -1207,10 +1209,11 @@ struct AnalyzeView: View {
                 // (count when done, click to run when missing or outdated),
                 // then the states the chips cannot act on.
                 HStack(spacing: 6) {
-                    AnalysisBatchControl(store: store, video: video, compact: true) { runs in
-                        batchComparison = BatchCompareRequest(runs: runs, video: video)
-                    }
-                    .foregroundStyle(batches > 0 ? Color.green : Color.secondary)
+                    AnalysisBatchControl(store: store, video: video, compact: true,
+                                         compactColor: batches > 0 ? .green : .secondary,
+                                         onCompare: { batchComparison = BatchCompareRequest(runs: $0, video: video) },
+                                         onInfo: { batchInfoRun = $0 },
+                                         onRename: { renamingRun = $0 })
                     .frame(width: 58, alignment: .leading)
                     AnalysisStepChips(store: store, video: video,
                                       chips: AnalysisStepPresentation.chips(chipInputs(video: video, summary: summary)),
@@ -1554,6 +1557,8 @@ private struct VideoPreviewPane: View {
     /// sheet rule.
     let onNameWizard: () -> Void
     let onCompareBatches: ([AnalysisRun]) -> Void
+    let onBatchInfo: (AnalysisRun) -> Void
+    let onRenameBatch: (AnalysisRun) -> Void
     /// Selects another video picked in the person popover.
     let onSelectVideo: (VideoRecord) -> Void
     /// Requests the name sheet from AnalyzeView, outside the split view.
@@ -1877,7 +1882,8 @@ private struct VideoPreviewPane: View {
                 Text("Active batch: \(active.run?.name ?? "None") (\(active.reason))")
                     .font(.caption).lineLimit(1)
                 HStack {
-                    AnalysisBatchControl(store: store, video: video, onCompare: onCompareBatches)
+                    AnalysisBatchControl(store: store, video: video, onCompare: onCompareBatches,
+                                         onInfo: onBatchInfo, onRename: onRenameBatch)
                     Spacer(minLength: 0)
                 }
                 if active.missingPin {

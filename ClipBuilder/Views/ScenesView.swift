@@ -50,8 +50,34 @@ struct ScenesView: View {
     /// The batches the grid shows: the active ones when nothing is chosen,
     /// else what the Showing menu's choice stands for.
     private var runFilter: Set<Int64> {
-        if selectedRunIDs.isEmpty { return store.activeRunIDs }
-        return SceneBatchFilter.runIDs(for: selectedRunIDs, runs: filterRuns, now: Date())
+        let batchless = SceneBatchFilter.batchlessKeys(for: selectedRunIDs, videoIDs: batchlessVideoIDs)
+        if selectedRunIDs.isEmpty { return store.activeRunIDs.union(batchless) }
+        return SceneBatchFilter.runIDs(for: selectedRunIDs, runs: filterRuns, now: Date()).union(batchless)
+    }
+
+    private struct BatchlessKey: Equatable {
+        var scenesVersion: Int
+        var runIDs: [Int64]
+    }
+
+    @State private var batchlessMemo = MemoBox<BatchlessKey, Set<Int64>>()
+
+    /// Videos with scenes (picks, mostly) but no analysis batch.
+    private var batchlessVideoIDs: Set<Int64> {
+        let runs = store.analysisRuns
+        return batchlessMemo(BatchlessKey(scenesVersion: store.scenesVersion, runIDs: runs.map(\.id))) {
+            Set(store.historyScenes.filter { $0.runID == nil }.map(\.videoID)).subtracting(runs.map(\.videoID))
+        }
+    }
+
+    private func sceneKey(_ scene: SceneRecord) -> Int64 {
+        SceneBatchFilter.key(runID: scene.runID, videoID: scene.videoID)
+    }
+
+    /// Drops picked batches and videos that were deleted meanwhile.
+    private func prunedSelection(_ selection: Set<Int64>) -> Set<Int64> {
+        SceneBatchFilter.pruned(selection, runIDs: Set(store.analysisRuns.map(\.id)),
+                                videoIDs: Set(store.videos.map(\.id)))
     }
 
     /// Batches with what the Showing scopes match on: when they were
@@ -105,7 +131,7 @@ struct ScenesView: View {
         let runFilter = runFilter
         var result = store.historyScenes.filter { scene in
             if favoritesOnly && !scene.favorite { return false }
-            if !(scene.runID.map(runFilter.contains) ?? false) { return false }
+            if !runFilter.contains(sceneKey(scene)) { return false }
             if !showHidden && scene.excluded { return false }
             if let tagFilter, !scene.tags.contains(tagFilter) { return false }
             if minScore > 0, (scene.score ?? -1) < minScore { return false }
@@ -157,7 +183,7 @@ struct ScenesView: View {
         // A chosen batch may be a superseded one, which only history holds.
         let runFilter = runFilter
         return store.historyScenes.filter { scene in
-            (scene.runID.map(runFilter.contains) ?? false) && !scene.excluded
+            runFilter.contains(sceneKey(scene)) && !scene.excluded
         }
     }
 
@@ -175,6 +201,15 @@ struct ScenesView: View {
         tagMemo(store.scenesVersion) { Set(store.historyScenes.flatMap(\.tags)).sorted() }
     }
 
+    private func tagPick(people: Bool) -> Binding<String?> {
+        Binding(
+            get: { tagFilter.flatMap { isPersonTag($0) == people ? $0 : nil } },
+            set: { tag in
+                if tag == nil, let tagFilter, isPersonTag(tagFilter) != people { return }
+                tagFilter = tag
+            })
+    }
+
     /// Any non-default grid filter — fills the toolbar Filter icon.
     private var filtersActive: Bool {
         tagFilter != nil || sortByScore || minScore > 0 || showSequenceParts || showHidden
@@ -187,6 +222,8 @@ struct ScenesView: View {
         // Takes tucked behind stack cards, so the subtitle can say how many
         // scenes the grouped grid really covers.
         let stackedAway = contents.stacks.values.reduce(0) { $0 + $1.count - 1 }
+        // A filter can put selected cards out of view; only those in view count.
+        let selection = orderedSelection(in: filtered)
         VStack(spacing: 0) {
             if let aiMatches {
                 aiSearchBanner(aiMatches)
@@ -196,15 +233,16 @@ struct ScenesView: View {
                 filterChipRow
                 Divider()
             }
-            let selection = orderedSelection(in: filtered)
             if selection.count > 1 {
                 selectionBar(selection, in: filtered)
                 Divider()
             }
+            // Fills the page even when empty, so the rows above stay on top.
             sceneGrid(contents)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .screenTitle("Scenes", subtitle: selectedSceneIDs.count > 1 ? "\(selectedSceneIDs.count) of \(filtered.count) scenes selected" : favoritesOnly ? "\(filtered.count) favorite scenes" : stackedAway > 0 ? "\(filtered.count) moments — \(filtered.count + stackedAway) scenes" : "\(filtered.count) scenes")
+        .screenTitle("Scenes", subtitle: selection.count > 1 ? "\(selection.count) of \(filtered.count) scenes selected" : favoritesOnly ? "\(filtered.count) favorite scenes" : stackedAway > 0 ? "\(filtered.count) moments — \(filtered.count + stackedAway) scenes" : "\(filtered.count) scenes")
         .askAI(ScenesAssistant(), pageState: assistantState(contents))
         .onAssistantCommand("scenes.") { runAssistantCommand($0, contents: contents) }
         .background {
@@ -236,7 +274,9 @@ struct ScenesView: View {
                 }
                 ToolbarItem {
                     Menu {
-                        Picker("Tag", selection: $tagFilter) {
+                        // One filter behind two pickers: each shows and clears
+                        // only its own kind of tag.
+                        Picker("Tag", selection: tagPick(people: false)) {
                             Text("All Tags").tag(String?.none)
                             ForEach(allTags.filter { !isPersonTag($0) }, id: \.self) { tag in
                                 Text(tag).tag(String?.some(tag))
@@ -245,7 +285,7 @@ struct ScenesView: View {
                         .pickerStyle(.menu)
                         let personTags = allTags.filter(isPersonTag)
                         if !personTags.isEmpty {
-                            Picker("Person", selection: $tagFilter) {
+                            Picker("Person", selection: tagPick(people: true)) {
                                 Text("Anyone").tag(String?.none)
                                 ForEach(personTags.sorted { tagLabel($0) < tagLabel($1) }, id: \.self) { tag in
                                     Text(tagLabel(tag)).tag(String?.some(tag))
@@ -305,7 +345,7 @@ struct ScenesView: View {
         }
         .sheet(isPresented: $showOlderBatches) {
             OlderBatchesSheet(initial: selectedRunIDs.filter { $0 > 0 }) { picked in
-                selectedRunIDs = picked
+                showBatches(picked)
             }
         }
         .sheet(item: $previewScene) { scene in
@@ -317,6 +357,8 @@ struct ScenesView: View {
         .onChange(of: store.projectStateVersion) { aiMatches = nil; restoreProjectState(); applySearchResult() }
         .onChange(of: searchJob, initial: true) { applySearchResult() }
         .onChange(of: persistedSceneState) { saveProjectState() }
+        .onChange(of: store.analysisRuns.map(\.id)) { pruneShowing() }
+        .onChange(of: store.videos.map(\.id)) { pruneShowing() }
     }
 
     // MARK: - Ask AI
@@ -417,8 +459,9 @@ struct ScenesView: View {
     private func applySearchResult() {
         guard !store.isLoadingProject, let job = searchJob, !job.reviewed,
               case let .sceneSearch(query, ids, provenance, context) = job.result else { return }
-        // A search started before the batch column was retired may carry its ids.
-        selectedRunIDs = context.runIDs.filter { $0 > 0 || SceneBatchFilter.isScope($0) }
+        // The search may carry batches deleted since, or the retired
+        // batch column's ids.
+        selectedRunIDs = prunedSelection(context.runIDs)
         tagFilter = context.tag
         searchText = context.text
         minScore = context.minimumScore
@@ -450,7 +493,7 @@ struct ScenesView: View {
     /// Whether the chosen batch rows hold any scene at all, before filters.
     private var selectionHasScenes: Bool {
         let runFilter = runFilter
-        return store.historyScenes.contains { $0.runID.map(runFilter.contains) ?? false }
+        return store.historyScenes.contains { runFilter.contains(sceneKey($0)) }
     }
 
     private func sceneGrid(_ contents: GridContents) -> some View {
@@ -577,8 +620,7 @@ struct ScenesView: View {
         // The project's active batches are the default (an empty choice). A
         // remembered choice that no longer matches any scene, or ids from the
         // retired batch column, fall back to them.
-        let runIDs = Set(store.analysisRuns.map(\.id))
-        selectedRunIDs = store.sceneRunSelection.filter { runIDs.contains($0) || SceneBatchFilter.isScope($0) }
+        selectedRunIDs = prunedSelection(store.sceneRunSelection)
         if !selectionHasScenes { selectedRunIDs = [] }
         selectedSceneIDs = store.sceneSelection.intersection(Set(store.historyScenes.map(\.id)))
         selectionAnchorID = selectedSceneIDs.first
@@ -597,14 +639,15 @@ struct ScenesView: View {
     private func gridCard(_ scene: SceneRecord, in contents: GridContents) -> some View {
         let filtered = contents.scenes
         let stack = contents.stacks[scene.id]
+        let selectedCount = selectedSceneIDs.contains(scene.id) ? orderedSelection(in: filtered).count : 0
         return SceneCard(scene: scene,
                   onTranscript: {
                       transcriptVideo = store.videos.first { $0.id == scene.videoID }
                   },
                   onEdit: { if scene.isPresent { editingScene = scene } },
-                  bulkActions: selectedSceneIDs.count > 1 && selectedSceneIDs.contains(scene.id)
+                  bulkActions: selectedCount > 1
                       ? SceneBulkActions(
-                            count: selectedSceneIDs.count,
+                            count: selectedCount,
                             grade: { score in bulkGrade(score, in: filtered) },
                             favorite: { bulkToggleFavorite(in: filtered) },
                             hide: { bulkSetHidden(in: filtered) },
@@ -804,7 +847,7 @@ struct ScenesView: View {
 
     /// Videos with at least one batch on this Mac, in library order.
     private var scopeVideos: [VideoRecord] {
-        let withRuns = Set(store.localAnalysisRuns.map(\.videoID))
+        let withRuns = Set(store.localAnalysisRuns.map(\.videoID)).union(batchlessVideoIDs)
         return store.videos.filter { withRuns.contains($0.id) }
     }
 
@@ -827,16 +870,26 @@ struct ScenesView: View {
         return "Custom"
     }
 
+    private func pruneShowing() {
+        guard !store.isLoadingProject else { return }
+        showBatches(prunedSelection(selectedRunIDs))
+    }
+
+    /// Changes the grid's scope. The old selection is not carried along: its
+    /// cards are usually not in the new scope.
+    private func showBatches(_ runIDs: Set<Int64>) {
+        guard runIDs != selectedRunIDs else { return }
+        selectedRunIDs = runIDs
+        selectedSceneIDs = []
+        selectionAnchorID = nil
+    }
+
     private func showingButton(_ title: String, selection: Set<Int64>, help: String) -> some View {
-        Button {
-            selectedRunIDs = selection
-        } label: {
-            if selectedRunIDs == selection {
-                Label(title, systemImage: "checkmark")
-            } else {
-                Text(title)
-            }
-        }
+        // A Toggle, because menus no longer draw a button's icon, the
+        // checkmark included.
+        Toggle(title, isOn: Binding(
+            get: { selectedRunIDs == selection },
+            set: { _ in showBatches(selection) }))
         .help(help)
     }
 

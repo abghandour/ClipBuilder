@@ -1,6 +1,6 @@
 # Scenes Slimdown Plan
 
-Date: 2026-12-09. Status: accepted 2026-12-09 with the recommended option for D1–D4; phases 1-5 implemented 2026-12-10, not yet seen live. The first four bugs from the critique were fixed in d8cbe07 and are not part of this plan.
+Date: 2026-12-09. Status: accepted 2026-12-09 with the recommended option for D1–D4; phases 1-5 implemented 2026-12-10, driven live on a scratch copy the same day; Neon review pending. The first four bugs from the critique were fixed in d8cbe07 and are not part of this plan.
 
 ## Why
 

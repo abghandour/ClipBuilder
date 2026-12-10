@@ -7,6 +7,8 @@ struct BatchInfoSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let run: AnalysisRun
+    /// Asks for Edit & Re-run; the presenter starts it after the dismissal.
+    let onRerun: () -> Void
 
     /// Notes shown for the batch: its snapshot when recorded, else the
     /// video's current notes (older batches didn't snapshot them).
@@ -69,8 +71,8 @@ struct BatchInfoSheet: View {
 
             HStack {
                 Button("Edit & Re-run Analysis…") {
+                    onRerun()
                     dismiss()
-                    store.reanalyzeBatch(run)
                 }
                 .help("Opens the analysis setup in Sources with this batch's options loaded into the model plan. Adjust anything, then start; the result lands in a new batch.")
                 Spacer()

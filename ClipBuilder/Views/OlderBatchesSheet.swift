@@ -12,7 +12,7 @@ struct OlderBatchesSheet: View {
     @State private var picked: Set<Int64> = []
     @State private var query = ""
 
-    private var groups: [(video: String, runs: [AnalysisRun])] {
+    private var groups: [(id: Int64, video: String, runs: [AnalysisRun])] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let runs = store.localAnalysisRuns.filter { run in
             needle.isEmpty || run.name.localizedStandardContains(needle)
@@ -20,7 +20,7 @@ struct OlderBatchesSheet: View {
         }
         let byVideo = Dictionary(grouping: runs, by: \.videoID)
         return store.videos.compactMap { video in
-            byVideo[video.id].map { (video.filename, $0) }
+            byVideo[video.id].map { (video.id, video.filename, $0) }
         }
     }
 
@@ -46,12 +46,12 @@ struct OlderBatchesSheet: View {
                         .foregroundStyle(.secondary)
                         .selectionDisabled()
                 }
-                ForEach(groups, id: \.video) { group in
+                ForEach(groups, id: \.id) { group in
                     Section(group.video) {
                         ForEach(group.runs) { run in
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(run.name).lineLimit(1)
+                                    Text(run.name).lineLimit(1).truncationMode(.middle).help(run.name)
                                     Text(run.createdAt ?? "Unknown date")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)

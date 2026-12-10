@@ -8,12 +8,17 @@ struct AnalysisBatchControl: View {
     let store: AppStore
     let video: VideoRecord
     var compact = false
+    /// Colours the compact label only: set from outside, it would tint the
+    /// popover and the Info sheet too.
+    var compactColor = Color.primary
     let onCompare: ([AnalysisRun]) -> Void
+    /// Info and Rename open from the Sources page itself: a sheet or alert
+    /// on this control would hang on a recycled table cell, or on the
+    /// preview's split-view child, which crashes AppKit's layout.
+    let onInfo: (AnalysisRun) -> Void
+    let onRename: (AnalysisRun) -> Void
     @State private var showingBatches = false
     @State private var deleting: AnalysisRun?
-    @State private var infoRun: AnalysisRun?
-    @State private var renaming: AnalysisRun?
-    @State private var renameText = ""
 
     private var runs: [AnalysisRun] { store.analysisRuns.filter { $0.videoID == video.id } }
     private var active: ActiveLayers.Resolution { store.activeLayer(videoID: video.id) }
@@ -37,6 +42,7 @@ struct AnalysisBatchControl: View {
                     .fixedSize()
                 }
                 .font(.caption2.monospacedDigit()).frame(width: 58, alignment: .leading)
+                .foregroundStyle(compactColor)
             } else {
                 Text("Change…")
             }
@@ -90,22 +96,6 @@ struct AnalysisBatchControl: View {
             } message: { run in
                 Text(store.batchDeletionMessage([run]))
             }
-        .sheet(item: $infoRun) { run in
-            BatchInfoSheet(run: run)
-                .environment(store)
-        }
-        .alert("Rename Analysis Batch", isPresented: Binding(
-            get: { renaming != nil },
-            set: { if !$0 { renaming = nil } })
-        ) {
-            TextField("Name", text: $renameText)
-            Button("Rename") {
-                if let run = renaming { store.renameAnalysisRun(run, to: renameText) }
-                renaming = nil
-            }
-            .disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Button("Cancel", role: .cancel) { renaming = nil }
-        }
     }
 
     private func batchRow(_ run: AnalysisRun) -> some View {
@@ -113,7 +103,7 @@ struct AnalysisBatchControl: View {
         let tags = Set(store.historyScenes.filter { $0.runID == run.id }.flatMap(\.tags)).count
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(run.name).fontWeight(.medium).lineLimit(1)
+                Text(run.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle).help(run.name)
                 Spacer()
                 if active.run?.id == run.id {
                     Text(active.isPinned ? "active · pinned" : "active · newest")
@@ -127,13 +117,12 @@ struct AnalysisBatchControl: View {
             HStack {
                 Button("Info…") {
                     showingBatches = false
-                    infoRun = run
+                    onInfo(run)
                 }
                 .help("Everything this batch ran with: model, sampling, instructions, notes; and Edit & Re-run")
                 Button("Rename…") {
                     showingBatches = false
-                    renameText = run.name
-                    renaming = run
+                    onRename(run)
                 }
                 Button("Pin") { store.pinAnalysisRun(videoID: video.id, runKey: run.runKey) }
                     .disabled(run.runKey == nil || (active.isPinned && active.run?.id == run.id))
@@ -145,5 +134,44 @@ struct AnalysisBatchControl: View {
             .controlSize(.small).lineLimit(1).fixedSize()
             Divider()
         }
+    }
+}
+
+/// The Sources page's batch Compare and Info sheets and Rename alert.
+struct AnalysisBatchDialogs: ViewModifier {
+    @Environment(AppStore.self) private var store
+    @Binding var comparison: BatchCompareRequest?
+    @Binding var infoRun: AnalysisRun?
+    @Binding var renaming: AnalysisRun?
+    @State private var renameText = ""
+    /// Re-run starts once the Info sheet has gone, or AppKit can drop the
+    /// plan sheet it opens.
+    @State private var rerun: AnalysisRun?
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $comparison) { request in
+                CompareBatchesSheet(runs: request.runs, video: request.video)
+            }
+            .sheet(item: $infoRun, onDismiss: {
+                guard let run = rerun else { return }
+                rerun = nil
+                store.reanalyzeBatch(run)
+            }) { run in
+                BatchInfoSheet(run: run, onRerun: { rerun = run })
+            }
+            .onChange(of: renaming?.id) { renameText = renaming?.name ?? "" }
+            .alert("Rename Analysis Batch", isPresented: Binding(
+                get: { renaming != nil },
+                set: { if !$0 { renaming = nil } })
+            ) {
+                TextField("Name", text: $renameText)
+                Button("Rename") {
+                    if let run = renaming { store.renameAnalysisRun(run, to: renameText) }
+                    renaming = nil
+                }
+                .disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Cancel", role: .cancel) { renaming = nil }
+            }
     }
 }
