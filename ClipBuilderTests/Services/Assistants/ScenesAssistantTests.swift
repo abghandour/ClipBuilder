@@ -77,7 +77,7 @@ struct ScenesAssistantTests {
         #expect(ScenesAssistant.route("top scored first") == .action("scenes.sort.score"))
         #expect(ScenesAssistant.route("find the knockout and the walkout") == .search("the knockout and the walkout"))
         #expect(ScenesAssistant.route("sort by score") == .action("scenes.sort.score"))
-        #expect(ScenesAssistant.route("make a reel from these") == .action("scenes.generate"))
+        #expect(ScenesAssistant.route("make a reel from these") == .action("scenes.goto.wizard"))
         #expect(ScenesAssistant.route("hello") == nil)
     }
 }

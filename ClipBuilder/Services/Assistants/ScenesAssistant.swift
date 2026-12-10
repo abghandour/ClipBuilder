@@ -115,7 +115,7 @@ nonisolated struct ScenesAssistant: PageAssistant {
         }
         if scenes >= Self.manyScenes, context.isOff("aiSearch") {
             rows.append(.init(id: "scenes.search.example", kind: .action, title: "Describe a moment to find it",
-                              reason: "Type “find scenes about …” here, or open Ask", actionID: "scenes.search"))
+                              reason: "Type “find scenes about …” here, or Describe… in the search field", actionID: "scenes.search"))
         }
         return rows
     }
@@ -129,13 +129,12 @@ nonisolated struct ScenesAssistant: PageAssistant {
         return [
             .command("scenes.favorites.ai", "AI Favorites", "checkmark.seal", message: "Opened AI Favorites.",
                      available: { state($0).count("favoriteCandidates") > 0 }),
-            .command("scenes.search", "Ask", "sparkle.magnifyingglass", message: "Opened scene search.",
+            .command("scenes.search", "Describe a Moment", "sparkle.magnifyingglass", message: "Describe the moment in the search field, then press Return.",
                      available: { !$0.scenes.isEmpty }),
             .command("scenes.filters.clear", "Clear filters", "line.3.horizontal.decrease.circle",
                      message: "Cleared the filters."),
             .command("scenes.sort.score", "Sort by score", "star", message: "Showing top scored first."),
-            .command("scenes.generate", "Generate Video", "wand.and.stars", message: "Opened Generate Video.",
-                     available: { state($0).count("visible") > 0 }),
+            .open("scenes.goto.wizard", .wizard, title: "Open the AI Wizard"),
             .open("scenes.goto.sources", .sources, title: "Open Sources"),
         ]
     }
@@ -185,7 +184,7 @@ nonisolated struct ScenesAssistant: PageAssistant {
             return .action("scenes.sort.score")
         }
         if whole(#"(generate|make|build|create)( me)? (a )?(video|reel)( from (these|this|them|the selection|the selected scenes|selected scenes|the scenes shown))?"#) {
-            return .action("scenes.generate")
+            return .action("scenes.goto.wizard")
         }
         return nil
     }

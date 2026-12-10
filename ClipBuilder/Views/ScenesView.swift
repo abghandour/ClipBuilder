@@ -13,7 +13,6 @@ struct ScenesView: View {
     @State private var searchText = ""
     @State private var transcriptVideo: VideoRecord?
     @State private var showOlderBatches = false
-    @State private var showGenerateSheet = false
     @State private var editingScene: SceneRecord?
     @State private var sortByScore = false
     @State private var minScore = 0.0
@@ -23,7 +22,12 @@ struct ScenesView: View {
     @AppStorage(SceneStacks.levelKey) private var stackLevelRaw = SceneStackLevel.standard.rawValue
     /// Card whose stack picker popover is open (long-press a stacked card).
     @State private var stackPickerID: Int64?
-    @State private var showAskSheet = false
+    /// What the search field does: filter the grid as you type, or describe
+    /// a moment and let the AI find it on Return.
+    private enum SearchMode: Hashable { case filter, describe }
+    @State private var searchMode = SearchMode.filter
+    @State private var searchPresented = false
+    @State private var describeText = ""
     @State private var showAIFavorites = false
     /// Active AI search: the query plus its ranked scene ids — the grid
     /// narrows to these (rank order) until cleared from the banner.
@@ -176,25 +180,6 @@ struct ScenesView: View {
         tagFilter != nil || sortByScore || minScore > 0 || showSequenceParts || showHidden
     }
 
-    /// The displayed scenes as a Generate Video source. A person: filter
-    /// (or framed: — the person inside the 9:16 framing) becomes the
-    /// Wizard's source-people pick; any other tag rides as a content-tag
-    /// constraint.
-    private var generateSource: GenerateVideoSource {
-        var personKeys: Set<String> = []
-        var tags: [String] = []
-        if let tagFilter {
-            if tagFilter.hasPrefix("person:") {
-                personKeys = [String(tagFilter.dropFirst("person:".count))]
-            } else if tagFilter.hasPrefix("framed:") {
-                personKeys = [String(tagFilter.dropFirst("framed:".count))]
-            } else {
-                tags = [tagFilter]
-            }
-        }
-        return .scenes(gridContents.scenes, personKeys: personKeys, tags: tags)
-    }
-
     var body: some View {
         // Filter once per body pass — the subtitle and grid share the result.
         let contents = gridContents
@@ -224,27 +209,30 @@ struct ScenesView: View {
         .onAssistantCommand("scenes.") { runAssistantCommand($0, contents: contents) }
         .background {
             if pageVisible {
-                Color.clear.searchable(text: $searchText, prompt: "Filter by file or tag")
+                Color.clear
+                    .searchable(text: searchField, isPresented: $searchPresented,
+                                prompt: searchMode == .filter ? "Filter, or describe a moment" : describePrompt)
+                    .searchScopes($searchMode, activation: .onSearchPresentation) {
+                        Text("Filter").tag(SearchMode.filter)
+                        Text("Describe…").tag(SearchMode.describe)
+                    }
+                    .onSubmit(of: .search) {
+                        if searchMode == .describe { describeSearch(describeText) }
+                    }
+                    .onChange(of: searchMode) { _, mode in
+                        // Words already typed become the description instead
+                        // of still filtering the grid underneath it.
+                        if mode == .describe, !searchText.isEmpty {
+                            describeText = searchText
+                            searchText = ""
+                        }
+                    }
             }
         }
         .toolbar {
             if pageVisible {
                 ToolbarItem {
                     showingMenu
-                }
-                ToolbarItem {
-                    Toggle("Favorites", isOn: $favoritesOnly)
-                        .toggleStyle(.button)
-                        .help("Show only favorite scenes")
-                }
-                ToolbarItem {
-                    Button {
-                        showAskSheet = true
-                    } label: {
-                        ToolbarBubbleLabel(text: "Ask", systemImage: "sparkle.magnifyingglass")
-                    }
-                    .disabled(searchCandidates.isEmpty)
-                    .help("Describe a moment in plain language — the AI reads every scene's story, tags, and people and filters the grid to the matches, best first")
                 }
                 ToolbarItem {
                     Menu {
@@ -291,6 +279,11 @@ struct ScenesView: View {
                     .help("Filter and order the grid: tag, entertainment score, similar-scene grouping, sequence actions, hidden scenes. The icon fills when a filter is active.")
                 }
                 ToolbarItem {
+                    Toggle("Favorites", isOn: $favoritesOnly)
+                        .toggleStyle(.button)
+                        .help("Show only favorite scenes")
+                }
+                ToolbarItem {
                     Button {
                         showAIFavorites = true
                     } label: {
@@ -299,24 +292,7 @@ struct ScenesView: View {
                     .disabled(favoriteCandidates.isEmpty)
                     .help("The AI judges the non-favorite scenes in view against your taste rubric and grading history and proposes keepers for the Favorites — every pick reviewed before applying. Select 2+ scenes to judge just those.")
                 }
-                ToolbarItem {
-                    Button {
-                        showGenerateSheet = true
-                    } label: {
-                        ToolbarBubbleLabel(text: "Generate Video", systemImage: "wand.and.stars")
-                    }
-                    .disabled(filtered.isEmpty)
-                    .help("Describe a video to create from the displayed scenes — the current analyze batch, tag, and search filters carry into the AI Wizard")
-                }
             }
-        }
-        .sheet(isPresented: $showGenerateSheet) {
-            GenerateVideoSheet(source: generateSource)
-        }
-        .sheet(isPresented: $showAskSheet) {
-            SceneSearchSheet(candidates: searchCandidates,
-                context: SceneSearchContext(runIDs: selectedRunIDs, tag: tagFilter, text: searchText,
-                    minimumScore: minScore, showHidden: showHidden, favoritesOnly: favoritesOnly))
         }
         .sheet(isPresented: $showAIFavorites) {
             AIFavoritesSheet(candidates: favoriteCandidates)
@@ -374,16 +350,13 @@ struct ScenesView: View {
         switch command.actionID {
         case "scenes.favorites.ai": if !favoriteCandidates.isEmpty { showAIFavorites = true }
         case "scenes.search":
-            if let query = command.text, !query.isEmpty, !searchCandidates.isEmpty {
-                SceneSearchSheet.start(query: query, candidates: searchCandidates,
-                    context: SceneSearchContext(runIDs: selectedRunIDs, tag: tagFilter, text: searchText,
-                        minimumScore: minScore, showHidden: showHidden, favoritesOnly: favoritesOnly),
-                    provider: nil, model: nil, store: store)
+            if let query = command.text, !query.isEmpty {
+                describeSearch(query)
             } else {
-                showAskSheet = true
+                searchMode = .describe
+                searchPresented = true
             }
         case "scenes.sort.score": sortByScore = true
-        case "scenes.generate": if !contents.scenes.isEmpty { showGenerateSheet = true }
         default: break
         }
     }
@@ -411,6 +384,30 @@ struct ScenesView: View {
         favoritesOnly = false
         searchText = ""
         aiMatches = nil
+    }
+
+    /// The one search field edits the filter or the description, by mode.
+    private var searchField: Binding<String> {
+        searchMode == .filter ? $searchText : $describeText
+    }
+
+    /// An example matched to the footage being searched.
+    private var describePrompt: String {
+        let types = Dictionary(store.videos.map { ($0.id, $0.type) }, uniquingKeysWith: { first, _ in first })
+        return SceneSearchExamples.placeholder(types: searchCandidates.map { types[$0.videoID] ?? nil })
+    }
+
+    private func describeSearch(_ text: String) {
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return }
+        let candidates = searchCandidates
+        guard !candidates.isEmpty else {
+            store.presentError("There are no scenes to search in \(showingTitle).")
+            return
+        }
+        store.startSceneSearch(query: query, candidates: candidates,
+            context: SceneSearchContext(runIDs: selectedRunIDs, tag: tagFilter, text: searchText,
+                minimumScore: minScore, showHidden: showHidden, favoritesOnly: favoritesOnly))
     }
 
     private var searchJob: AppJob? {
@@ -1037,7 +1034,7 @@ struct SceneCard: View {
 
     private var presentCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SceneInlinePlayer(scene: scene)
+            SceneInlinePlayer(scene: scene, clickPlays: false)
                 .aspectRatio(9 / 16, contentMode: .fit)
                 .sceneBlurbPanel(scene, hovering: hovering)
                 .overlay(alignment: .bottomTrailing) {

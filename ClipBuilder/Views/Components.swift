@@ -892,6 +892,9 @@ struct SceneInlinePlayer: View {
     @Environment(\.workspacePageVisible) private var pageVisible
     @Environment(AppStore.self) private var store
     let scene: SceneRecord
+    /// false: only the play glyph plays (and a stop glyph stops), leaving a
+    /// click anywhere else to the card, e.g. to select it.
+    var clickPlays = true
 
     @State private var playbackFetchTask: Task<Void, Never>?
     @State private var player: AVPlayer?
@@ -937,28 +940,45 @@ struct SceneInlinePlayer: View {
                         InlinePlayerLayerView(player: player)
                     }
                 }
+                if !clickPlays { glyphButton("stop.circle.fill") }
+            } else if clickPlays {
+                glyph("play.circle.fill")
             } else {
-                Image(systemName: "play.circle.fill")
-                    .font(.title2)
-                    .foregroundStyle(.white.opacity(0.85))
-                    .shadow(radius: 3)
+                glyphButton("play.circle.fill")
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .contentShape(Rectangle())
-        .onTapGesture {
-            if player == nil { play() } else { stop() }
-        }
+        .gesture(TapGesture().onEnded { toggle() }, isEnabled: clickPlays)
         // The tap gesture is invisible to assistive tech — expose the same
         // toggle as a named, activatable element.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(player == nil ? "Play scene preview" : "Stop scene preview")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction {
-            if player == nil { play() } else { stop() }
-        }
+        .accessibilityAction { toggle() }
         .onChange(of: pageVisible) { _, visible in if !visible { stop() } }
         .onDisappear { stop() }
+    }
+
+    private func toggle() {
+        if player == nil { play() } else { stop() }
+    }
+
+    private func glyph(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.title2)
+            .foregroundStyle(.white.opacity(0.85))
+            .shadow(radius: 3)
+    }
+
+    private func glyphButton(_ name: String) -> some View {
+        Button(action: toggle) {
+            glyph(name)
+                .padding(8)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(player == nil ? "Play this scene here" : "Stop")
     }
 
     /// Source video aspect (width/height) for the crop pan.
