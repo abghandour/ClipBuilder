@@ -1661,8 +1661,11 @@ struct CameraFrameBox: View {
     let videoRect: CGRect
     /// Normalized width per unit height that keeps the crop 9:16 in pixels.
     let widthPerHeight: Double
+    /// Set to let the keyboard and VoiceOver move and resize the box.
+    var onNudge: ((CGRect) -> Void)? = nil
     let onChange: (CGRect) -> Void
     let onCommit: (CGRect) -> Void
+    @FocusState private var focused: Bool
 
     /// Rect at gesture start — deltas apply against this.
     @State private var gestureStart: CGRect?
@@ -1699,12 +1702,15 @@ struct CameraFrameBox: View {
                 .offset(y: -16)
         }
         .frame(width: box.width, height: box.height)
+        .modifier(FrameBoxKeys(rect: rect, label: label, widthPerHeight: widthPerHeight,
+                               focused: $focused, onNudge: onNudge))
         .position(x: box.midX, y: box.midY)
     }
 
     private var moveGesture: some Gesture {
         DragGesture()
             .onChanged { value in
+                if onNudge != nil { focused = true }
                 let start = gestureStart ?? rect
                 gestureStart = start
                 var updated = start
@@ -1739,6 +1745,60 @@ struct CameraFrameBox: View {
                 gestureStart = nil
                 onCommit(rect)
             }
+    }
+}
+
+/// Keyboard and VoiceOver control of a `CameraFrameBox`: arrows move it
+/// (⇧ further), + and − resize it.
+private struct FrameBoxKeys: ViewModifier {
+    let rect: CGRect
+    let label: String
+    let widthPerHeight: Double
+    var focused: FocusState<Bool>.Binding
+    let onNudge: ((CGRect) -> Void)?
+
+    func body(content: Content) -> some View {
+        if let onNudge {
+            let nudge = { (move: FrameBoxNudge, large: Bool) in
+                onNudge(move.applied(to: rect, large: large, widthPerHeight: widthPerHeight))
+            }
+            content
+                .focusable(interactions: .edit)
+                .focused(focused)
+                .simultaneousGesture(TapGesture().onEnded { focused.wrappedValue = true })
+                .onKeyPress(phases: [.down, .repeat]) { press in
+                    guard press.modifiers.isDisjoint(with: [.command, .option, .control]) else { return .ignored }
+                    let move: FrameBoxNudge
+                    switch press.key {
+                    case .leftArrow: move = .left
+                    case .rightArrow: move = .right
+                    case .upArrow: move = .up
+                    case .downArrow: move = .down
+                    case "+", "=": move = .larger
+                    case "-", "_": move = .smaller
+                    default: return .ignored
+                    }
+                    nudge(move, press.modifiers.contains(.shift))
+                    return .handled
+                }
+                .help("Drag to frame, or click and use the arrow keys (⇧ moves further, + and − resize)")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
+                .accessibilityValue("\(Int((rect.midX * 100).rounded()))% across, \(Int((rect.midY * 100).rounded()))% down, \(Int((rect.height * 100).rounded()))% of the height")
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: nudge(.larger, true)
+                    case .decrement: nudge(.smaller, true)
+                    @unknown default: break
+                    }
+                }
+                .accessibilityAction(named: "Move Left") { nudge(.left, true) }
+                .accessibilityAction(named: "Move Right") { nudge(.right, true) }
+                .accessibilityAction(named: "Move Up") { nudge(.up, true) }
+                .accessibilityAction(named: "Move Down") { nudge(.down, true) }
+        } else {
+            content
+        }
     }
 }
 

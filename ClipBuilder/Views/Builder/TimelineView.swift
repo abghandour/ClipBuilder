@@ -813,6 +813,7 @@ struct TimelineClipBlock: View {
                     }
                     if let score = model.scene(for: clip)?.score {
                         ScoreBadge(score: score, compact: true)
+                            .help(ScoreBadge.help(score))
                     }
                     if clip.muted || (model.document.trackSettings[safe: clip.track]?.muted ?? false) {
                         Image(systemName: "speaker.slash.fill")

@@ -655,7 +655,7 @@ struct BrowserSceneCard: View {
                     if let score = scene.score {
                         ScoreBadge(score: score, compact: true)
                             .padding(Theme.spaceXS)
-                            .help(scene.narrative ?? "Entertainment score")
+                            .help(ScoreBadge.help(score, narrative: scene.narrative))
                     }
                 }
                 .overlay(alignment: .topTrailing) {

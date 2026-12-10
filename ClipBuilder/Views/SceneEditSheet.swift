@@ -56,6 +56,13 @@ struct SceneEditor: View {
     @State private var hints: [CameraHint] = []
     @State private var suggestionCrop: CGRect?
     @State private var suggestionDraft: CGRect?
+    private struct PendingNudge {
+        var rect: CGRect
+        var time: Double
+    }
+    /// A keyboard move of the framing box not saved yet.
+    @State private var pendingNudge: PendingNudge?
+    @State private var nudgeTask: Task<Void, Never>?
     @State private var focusPortraits: [Data] = []
     @State private var avoidPortraits: [Data] = []
 
@@ -152,6 +159,7 @@ struct SceneEditor: View {
             }
         }
         .onDisappear {
+            commitPendingNudge()
             tearDownPlayer()
             // Closing the editor keeps a trim that was drafted but not applied.
             if rangeEdited, editEnd > editStart {
@@ -169,7 +177,7 @@ struct SceneEditor: View {
                         .lineLimit(1)
                     if let score = scene.score {
                         ScoreBadge(score: score)
-                            .help("Entertainment score")
+                            .help(ScoreBadge.help(score))
                     }
                     if (scene.excitement ?? 0) >= 0.35 {
                         Image(systemName: "speaker.wave.3.fill")
@@ -238,39 +246,22 @@ struct SceneEditor: View {
                           ClockReader(clock: clock) { currentTime in
                             let widthPerHeight = (9.0 / 16.0)
                                 * Double(video.height) / Double(max(1, video.width))
-                            if let hint = hints.first(where: { abs($0.atTime - currentTime) < 0.5 }) {
-                                CameraFrameBox(rect: CGRect(x: hint.x, y: hint.y,
-                                                            width: hint.width, height: hint.height),
-                                               color: .orange, label: "Camera hint",
+                            // One box for both, so it keeps keyboard focus
+                            // when a nudged suggestion becomes a hint.
+                            let hint = hint(near: currentTime)
+                            if let rect = hint.map({ CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) })
+                                ?? suggestionDraft ?? suggestionCrop {
+                                CameraFrameBox(rect: rect,
+                                               color: hint == nil ? .cyan : .orange,
+                                               label: hint == nil ? "Center Stage — drag to pin" : "Camera hint",
                                                videoRect: videoRect,
-                                               widthPerHeight: widthPerHeight) { updated in
-                                    if let index = hints.firstIndex(where: { $0.id == hint.id }) {
-                                        hints[index].x = updated.minX
-                                        hints[index].y = updated.minY
-                                        hints[index].width = updated.width
-                                        hints[index].height = updated.height
-                                    }
+                                               widthPerHeight: widthPerHeight,
+                                               onNudge: { nudgeFrame(to: $0, at: currentTime) }) { updated in
+                                    draftFrame(updated, at: currentTime)
                                 } onCommit: { updated in
-                                    var changed = hint
-                                    changed.x = updated.minX
-                                    changed.y = updated.minY
-                                    changed.width = updated.width
-                                    changed.height = updated.height
-                                    Task { hints = await store.updateCameraHint(changed) }
-                                }
-                            } else if let crop = suggestionDraft ?? suggestionCrop {
-                                CameraFrameBox(rect: crop, color: .cyan,
-                                               label: "Center Stage — drag to pin",
-                                               videoRect: videoRect,
-                                               widthPerHeight: widthPerHeight) { updated in
-                                    suggestionDraft = updated
-                                } onCommit: { updated in
-                                    let time = currentTime
-                                    suggestionDraft = nil
-                                    Task {
-                                        hints = await store.addCameraHint(videoID: scene.videoID,
-                                                                          at: time, rect: updated)
-                                    }
+                                    // The drag replaces any nudge still waiting.
+                                    dropPendingNudge()
+                                    commitFrame(updated, at: currentTime)
                                 }
                             }
                           }
@@ -278,6 +269,84 @@ struct SceneEditor: View {
                     }
                 }
             }
+            .overlay(alignment: .topTrailing) {
+                if !isPlayingRange, video?.wide == true {
+                    ClockReader(clock: clock) { currentTime in
+                        if let hint = hint(near: currentTime) {
+                            Button("Remove Hint", systemImage: "trash") { removeHint(hint) }
+                                .controlSize(.small)
+                                .lineLimit(1).fixedSize()
+                                .padding(8)
+                                .help("Remove the camera hint pinned here; Center Stage frames this moment by itself again")
+                        }
+                    }
+                }
+            }
+    }
+
+    // MARK: - Framing hints
+
+    /// The pinned hint the paused frame shows.
+    private func hint(near time: Double) -> CameraHint? {
+        hints.first { abs($0.atTime - time) < 0.5 }
+    }
+
+    /// Moves the box on screen without saving.
+    private func draftFrame(_ rect: CGRect, at time: Double) {
+        if let near = hint(near: time), let index = hints.firstIndex(where: { $0.id == near.id }) {
+            hints[index].x = rect.minX
+            hints[index].y = rect.minY
+            hints[index].width = rect.width
+            hints[index].height = rect.height
+        } else {
+            suggestionDraft = rect
+        }
+    }
+
+    /// Saves the box: moves the hint here, or pins a new one.
+    private func commitFrame(_ rect: CGRect, at time: Double) {
+        if var changed = hint(near: time) {
+            changed.x = rect.minX
+            changed.y = rect.minY
+            changed.width = rect.width
+            changed.height = rect.height
+            Task { hints = await store.updateCameraHint(changed) }
+        } else {
+            Task {
+                hints = await store.addCameraHint(videoID: scene.videoID, at: time, rect: rect)
+                suggestionDraft = nil
+            }
+        }
+    }
+
+    /// A run of arrow presses saves once, after it pauses: every save
+    /// re-tracks the scene's camera path.
+    private func nudgeFrame(to rect: CGRect, at time: Double) {
+        draftFrame(rect, at: time)
+        pendingNudge = PendingNudge(rect: rect, time: time)
+        nudgeTask?.cancel()
+        nudgeTask = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            commitPendingNudge()
+        }
+    }
+
+    private func commitPendingNudge() {
+        guard let nudge = pendingNudge else { return }
+        dropPendingNudge()
+        commitFrame(nudge.rect, at: nudge.time)
+    }
+
+    private func dropPendingNudge() {
+        nudgeTask?.cancel()
+        nudgeTask = nil
+        pendingNudge = nil
+    }
+
+    private func removeHint(_ hint: CameraHint) {
+        dropPendingNudge()
+        Task { hints = await store.deleteCameraHint(hint) }
     }
 
     private var controlsRow: some View {
@@ -364,6 +433,7 @@ struct SceneEditor: View {
 
     private func scrub(to time: Double) {
         guard let player else { return }
+        commitPendingNudge()
         stopRangePlayback()
         player.pause()
         let tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
@@ -375,6 +445,7 @@ struct SceneEditor: View {
         // The drafted trim plays before it is applied, so it can be auditioned.
         let start = editStart, end = editEnd
         guard let player, end > start else { return }
+        commitPendingNudge()
         stopRangePlayback()
         rangeEndObserver = player.addBoundaryTimeObserver(
             forTimes: [NSValue(time: CMTime(seconds: end, preferredTimescale: 600))],

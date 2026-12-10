@@ -1047,7 +1047,7 @@ struct SceneCard: View {
                             // Hit-testable so the tooltip shows; a click on a
                             // badge does not start the preview.
                             ScoreBadge(score: score)
-                                .help(scene.narrative ?? "Entertainment score")
+                                .help(ScoreBadge.help(score, narrative: scene.narrative))
                         }
                         AIInfoButton(size: 11, plated: true, scene: scene)
                     }

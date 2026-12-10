@@ -1250,6 +1250,18 @@ struct ScoreBadge: View {
             .background(Self.color(for: score).opacity(0.85),
                         in: RoundedRectangle(cornerRadius: Theme.chipRadius))
             .foregroundStyle(score >= 5 ? .black : .white)
+            // The colour is not the only cue: the band is spoken too.
+            .accessibilityLabel("Score " + String(format: "%.1f", score) + ", " + Self.band(for: score))
+    }
+
+    static func band(for score: Double) -> String {
+        score >= 7.5 ? "high" : score >= 5 ? "medium" : "low"
+    }
+
+    /// Tooltip naming the number, with the scene's story when there is one.
+    static func help(_ score: Double, narrative: String? = nil) -> String {
+        let title = "Entertainment score " + String(format: "%.1f", score) + " (" + band(for: score) + ")"
+        return narrative.map { title + "\n" + $0 } ?? title
     }
 }
 

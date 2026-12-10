@@ -676,8 +676,7 @@ struct PeopleView: View {
                     if let score = scene.score {
                         ScoreBadge(score: score)
                             .padding(6)
-                            .allowsHitTesting(false)
-                            .help(scene.narrative ?? "Entertainment score")
+                            .help(ScoreBadge.help(score, narrative: scene.narrative))
                     }
                 }
                 .overlay(alignment: .topTrailing) {

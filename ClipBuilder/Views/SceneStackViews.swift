@@ -146,8 +146,7 @@ struct SceneStackPicker: View {
                     if let score = member.score {
                         ScoreBadge(score: score)
                             .padding(4)
-                            .allowsHitTesting(false)
-                            .help(member.narrative ?? "Entertainment score")
+                            .help(ScoreBadge.help(score, narrative: member.narrative))
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
