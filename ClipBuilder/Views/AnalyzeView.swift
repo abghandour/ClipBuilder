@@ -64,7 +64,7 @@ struct AnalyzeView: View {
     @State private var previewVideoID: Int64?
     /// Scene playing from the person popover (sheet owned here, not by the
     /// split-view child).
-    @State private var batchComparison: ScenesView.CompareRequest?
+    @State private var batchComparison: BatchCompareRequest?
     @State private var reassignPerson: PersonRecord?
     @State private var reassignVideo: VideoRecord?
     @State private var newPersonName = ""
@@ -208,7 +208,7 @@ struct AnalyzeView: View {
                                          stepInput: fileStepInputs(video),
                                          onFileDetails: { openFileDetails(video, tab: .overview) },
                                          onNameWizard: { showNameWizard = true },
-                                         onCompareBatches: { batchComparison = ScenesView.CompareRequest(runs: $0, video: video) },
+                                         onCompareBatches: { batchComparison = BatchCompareRequest(runs: $0, video: video) },
                                          onSelectVideo: { selection = [$0.id] },
                                          onReassignNewPerson: { person, video, suggested in
                                              newPersonName = suggested
@@ -1208,7 +1208,7 @@ struct AnalyzeView: View {
                 // then the states the chips cannot act on.
                 HStack(spacing: 6) {
                     AnalysisBatchControl(store: store, video: video, compact: true) { runs in
-                        batchComparison = ScenesView.CompareRequest(runs: runs, video: video)
+                        batchComparison = BatchCompareRequest(runs: runs, video: video)
                     }
                     .foregroundStyle(batches > 0 ? Color.green : Color.secondary)
                     .frame(width: 58, alignment: .leading)

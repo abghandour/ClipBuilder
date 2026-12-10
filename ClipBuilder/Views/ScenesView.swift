@@ -14,18 +14,6 @@ struct ScenesView: View {
     @State private var transcriptVideo: VideoRecord?
     /// Filters the Analyze Batches column by batch or video name.
     @State private var batchNameQuery = ""
-    @State private var renamingRun: AnalysisRun?
-    @State private var renameText = ""
-    @State private var deletingRuns: [AnalysisRun] = []
-    @State private var infoRun: AnalysisRun?
-    /// Two or more batches of one video to put side by side.
-    @State private var compareRequest: CompareRequest?
-
-    struct CompareRequest: Identifiable {
-        let id = UUID()
-        var runs: [AnalysisRun]
-        var video: VideoRecord
-    }
     @State private var showGenerateSheet = false
     @State private var editingScene: SceneRecord?
     @State private var sortByScore = false
@@ -82,29 +70,6 @@ struct ScenesView: View {
     private func sceneCount(for filter: SceneBatchFilter) -> Int {
         let ids = SceneBatchFilter.runIDs(for: [filter.id], runs: filterRuns, now: Date())
         return store.localAnalysisRuns.reduce(0) { $0 + (ids.contains($1.id) ? $1.sceneCount : 0) }
-    }
-
-    private var selectedRuns: [AnalysisRun] {
-        store.analysisRuns.filter { selectedRunIDs.contains($0.id) }
-    }
-
-    /// Exactly one real batch selected → its info button shows.
-    private var selectedRun: AnalysisRun? {
-        let runs = selectedRuns
-        return runs.count == 1 ? runs[0] : nil
-    }
-
-    /// Two or more selected batches of the same video → they can be compared.
-    private var comparableRuns: [AnalysisRun]? {
-        let runs = selectedRuns
-        guard runs.count >= 2, let videoID = runs.first?.videoID,
-              runs.allSatisfy({ $0.videoID == videoID }) else { return nil }
-        return runs
-    }
-
-    private func compare(_ runs: [AnalysisRun]) {
-        guard let video = store.videos.first(where: { $0.id == runs[0].videoID }) else { return }
-        compareRequest = CompareRequest(runs: runs, video: video)
     }
 
     /// The grid's contents after filters and collapses: the visible cards,
@@ -287,26 +252,6 @@ struct ScenesView: View {
                         .toggleStyle(.button)
                         .help("Show only favorite scenes")
                 }
-                if let run = selectedRun {
-                    ToolbarItem {
-                        Button {
-                            infoRun = run
-                        } label: {
-                            ToolbarBubbleLabel(text: "Analyze Batch Info", systemImage: "info.circle")
-                        }
-                        .help("All parameters and instructions used for this analyze batch")
-                    }
-                }
-                if let runs = comparableRuns {
-                    ToolbarItem {
-                        Button {
-                            compare(runs)
-                        } label: {
-                            ToolbarBubbleLabel(text: "Compare \(runs.count) Batches", systemImage: "rectangle.split.2x1")
-                        }
-                        .help("Put the selected analyze batches side by side: where they cut scenes, what each found, blind grading of the scenes only one found, and Keep or Merge")
-                    }
-                }
                 ToolbarItem {
                     Button {
                         showAskSheet = true
@@ -393,12 +338,6 @@ struct ScenesView: View {
         }
         .sheet(item: $transcriptVideo) { video in
             TranscriptSheet(video: video)
-        }
-        .sheet(item: $infoRun) { run in
-            BatchInfoSheet(run: run)
-        }
-        .sheet(item: $compareRequest) { request in
-            CompareBatchesSheet(runs: request.runs, video: request.video)
         }
         .sheet(item: $editingScene) { scene in
             SceneEditSheet(sceneID: scene.id)
@@ -616,78 +555,10 @@ struct ScenesView: View {
                     }
                     .tag(run.id)
                     .help(batchTooltip(run))
-                    .contextMenu {
-                        Button("Analyze Batch Info…") {
-                            infoRun = run
-                        }
-                        Button("Rename…") {
-                            renameText = run.name
-                            renamingRun = run
-                        }
-                        Button("Delete Analyze Batch…", role: .destructive) {
-                            store.prepareBatchDeletion { deletingRuns = [run] }
-                        }
-                        // Right-clicking inside a multi-selection offers the
-                        // whole selection; Delete (⌫) does the same.
-                        if selectedRunIDs.contains(run.id), selectedRuns.count > 1 {
-                            Button("Delete \(selectedRuns.count) Selected Analyze Batches…", role: .destructive) {
-                                store.prepareBatchDeletion { deletingRuns = selectedRuns }
-                            }
-                        }
-                        if selectedRunIDs.contains(run.id), let runs = comparableRuns {
-                            Divider()
-                            Button("Compare \(runs.count) Selected Analyze Batches…") { compare(runs) }
-                        } else if let sibling = store.analysisRuns.first(where: { $0.videoID == run.videoID && $0.id != run.id }) {
-                            Divider()
-                            Button("Compare with \"\(sibling.name)\"…") { compare([run, sibling]) }
-                        }
-                        Divider()
-                        Button("Transcript…") {
-                            transcriptVideo = store.videos.first { $0.id == run.videoID }
-                        }
-                        Button("Show in Finder") {
-                            NSWorkspace.shared.activateFileViewerSelecting([run.videoURL])
-                        }
-                    }
                 }
             }
         }
         .listStyle(.sidebar)
-        .onDeleteCommand {
-            let runs = selectedRuns
-            if !runs.isEmpty { store.prepareBatchDeletion { deletingRuns = runs } }
-        }
-        .alert("Rename Analyze Batch", isPresented: Binding(
-            get: { renamingRun != nil },
-            set: { if !$0 { renamingRun = nil } })
-        ) {
-            TextField("Name", text: $renameText)
-            Button("Rename") {
-                if let run = renamingRun { store.renameAnalysisRun(run, to: renameText) }
-                renamingRun = nil
-            }
-            .disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Button("Cancel", role: .cancel) { renamingRun = nil }
-        }
-        .confirmationDialog(
-            deletingRuns.count == 1
-                ? "Delete “\(deletingRuns.first?.name ?? "")”?"
-                : "Delete \(deletingRuns.count) analyze batches?",
-            isPresented: Binding(get: { !deletingRuns.isEmpty },
-                                 set: { if !$0 { deletingRuns = [] } })
-        ) {
-            Button(deletingRuns.count == 1 ? "Delete Analyze Batch" : "Delete \(deletingRuns.count) Analyze Batches",
-                   role: .destructive) {
-                for run in deletingRuns {
-                    selectedRunIDs.remove(run.id)
-                    store.deleteAnalysisRun(run)
-                }
-                deletingRuns = []
-            }
-            Button("Cancel", role: .cancel) { deletingRuns = [] }
-        } message: {
-            Text(store.batchDeletionMessage(deletingRuns))
-        }
     }
 
     private func batchTooltip(_ run: AnalysisRun) -> String {
@@ -752,8 +623,8 @@ struct ScenesView: View {
                     ))
                     .focusable()
                     // The system ring would wrap the whole scroll view; this
-                    // thinner one still tells the grid's keys (⌫ hides
-                    // scenes) from the batch list's (⌫ deletes a batch).
+                    // thinner one shows when the grid's keys (⌫ hides scenes,
+                    // G/B grade, F favorites) are live.
                     .focusEffectDisabled()
                     .overlay {
                         if gridFocused {
@@ -1146,100 +1017,6 @@ struct ScenesView: View {
             return prefix == "framed:" ? "\(name) (framed)" : name
         }
         return tag
-    }
-}
-
-/// Everything an analyze batch ran with — the model, sampling, transcript
-/// choice, and instructions — plus a shortcut to re-run the analysis with
-/// those options loaded for editing.
-private struct BatchInfoSheet: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    let run: AnalysisRun
-
-    /// Notes shown for the batch: its snapshot when recorded, else the
-    /// video's current notes (older batches didn't snapshot them).
-    @State private var notes: [AnalysisRunNote] = []
-    @State private var notesAreFallback = false
-
-    private var samplingLabel: String {
-        run.sampleInterval > 0
-            ? String(format: "Every %gs", run.sampleInterval)
-            : "Automatic (1–3s by length)"
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(run.name)
-                .font(.headline)
-                .padding()
-
-            Form {
-                LabeledContent("Source video", value: run.videoFilename)
-                LabeledContent("Analyzed", value: run.createdAt ?? "—")
-                LabeledContent("Model") {
-                    AIInfoButton(run: run)
-                }
-                LabeledContent("Frame sampling", value: samplingLabel)
-                LabeledContent("Transcript included", value: run.hasTranscript ? "Yes" : "No")
-                LabeledContent("Scenes", value: "\(run.sceneCount)")
-                Section("Instructions") {
-                    if run.instructions.isEmpty {
-                        Text("None")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text(run.instructions)
-                            .textSelection(.enabled)
-                    }
-                }
-                Section("Video notes") {
-                    if notes.isEmpty {
-                        Text("None")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(notes, id: \.self) { note in
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text(note.at.timecode)
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                                Text(note.note)
-                                    .textSelection(.enabled)
-                            }
-                        }
-                        if notesAreFallback {
-                            Text("This analyze batch predates note snapshots — showing the video's current notes, which may differ from what the run used.")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                }
-            }
-            .formStyle(.grouped)
-
-            HStack {
-                Button("Edit & Re-run Analysis…") {
-                    dismiss()
-                    store.reanalyzeBatch(run)
-                }
-                .help("Opens Sources with this analyze batch's options loaded into the model plan — adjust anything, then start. The result lands in a new analyze batch.")
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
-            }
-            .padding()
-        }
-        .frame(width: 440)
-        .frame(minHeight: 360)
-        .modalCloseButton { dismiss() }
-        .task {
-            if let snapshot = run.noteSnapshot {
-                notes = snapshot
-            } else {
-                notes = await store.videoNotes(for: run.videoID)
-                    .map { AnalysisRunNote(at: $0.atTime, note: $0.note) }
-                notesAreFallback = !notes.isEmpty
-            }
-        }
     }
 }
 

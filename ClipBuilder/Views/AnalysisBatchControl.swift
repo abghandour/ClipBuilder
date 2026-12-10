@@ -11,6 +11,9 @@ struct AnalysisBatchControl: View {
     let onCompare: ([AnalysisRun]) -> Void
     @State private var showingBatches = false
     @State private var deleting: AnalysisRun?
+    @State private var infoRun: AnalysisRun?
+    @State private var renaming: AnalysisRun?
+    @State private var renameText = ""
 
     private var runs: [AnalysisRun] { store.analysisRuns.filter { $0.videoID == video.id } }
     private var active: ActiveLayers.Resolution { store.activeLayer(videoID: video.id) }
@@ -70,6 +73,10 @@ struct AnalysisBatchControl: View {
                         onCompare(runs)
                     }
                     .disabled(runs.count < 2)
+                    Button("Show Video in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([video.url])
+                    }
+                    .disabled(!video.isLocal)
                 }
                 .lineLimit(1).fixedSize()
             }
@@ -83,6 +90,22 @@ struct AnalysisBatchControl: View {
             } message: { run in
                 Text(store.batchDeletionMessage([run]))
             }
+        .sheet(item: $infoRun) { run in
+            BatchInfoSheet(run: run)
+                .environment(store)
+        }
+        .alert("Rename Analysis Batch", isPresented: Binding(
+            get: { renaming != nil },
+            set: { if !$0 { renaming = nil } })
+        ) {
+            TextField("Name", text: $renameText)
+            Button("Rename") {
+                if let run = renaming { store.renameAnalysisRun(run, to: renameText) }
+                renaming = nil
+            }
+            .disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Cancel", role: .cancel) { renaming = nil }
+        }
     }
 
     private func batchRow(_ run: AnalysisRun) -> some View {
@@ -102,6 +125,16 @@ struct AnalysisBatchControl: View {
             Text("\(run.sceneCount) scenes · \(tags) tags · \(ActiveLayers.isCompleted(run, passes: store.analysisPasses) ? "Completed" : "Not completed")")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
+                Button("Info…") {
+                    showingBatches = false
+                    infoRun = run
+                }
+                .help("Everything this batch ran with: model, sampling, instructions, notes; and Edit & Re-run")
+                Button("Rename…") {
+                    showingBatches = false
+                    renameText = run.name
+                    renaming = run
+                }
                 Button("Pin") { store.pinAnalysisRun(videoID: video.id, runKey: run.runKey) }
                     .disabled(run.runKey == nil || (active.isPinned && active.run?.id == run.id))
                 Button("Delete…", role: .destructive) {

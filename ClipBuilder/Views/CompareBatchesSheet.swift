@@ -1,5 +1,12 @@
 import SwiftUI
 
+/// Two or more batches of one video to put side by side.
+struct BatchCompareRequest: Identifiable {
+    let id = UUID()
+    var runs: [AnalysisRun]
+    var video: VideoRecord
+}
+
 /// Two or more analyze batches of one video side by side: aligned timeline
 /// strips, a metrics table, the moments they agree on and the ones only one
 /// of them found, blind grading of those unique scenes, and Keep or Merge.
