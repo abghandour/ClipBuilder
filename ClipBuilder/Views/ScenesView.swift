@@ -74,10 +74,11 @@ struct ScenesView: View {
         SceneBatchFilter.key(runID: scene.runID, videoID: scene.videoID)
     }
 
-    /// Drops picked batches and videos that were deleted meanwhile.
+    /// Drops picked batches and videos that are gone or no longer on this
+    /// Mac: the Showing menu does not list them.
     private func prunedSelection(_ selection: Set<Int64>) -> Set<Int64> {
-        SceneBatchFilter.pruned(selection, runIDs: Set(store.analysisRuns.map(\.id)),
-                                videoIDs: Set(store.videos.map(\.id)))
+        SceneBatchFilter.pruned(selection, runIDs: Set(store.localAnalysisRuns.map(\.id)),
+                                videoIDs: Set(scopeVideos.map(\.id)))
     }
 
     /// Batches with what the Showing scopes match on: when they were
@@ -357,8 +358,8 @@ struct ScenesView: View {
         .onChange(of: store.projectStateVersion) { aiMatches = nil; restoreProjectState(); applySearchResult() }
         .onChange(of: searchJob, initial: true) { applySearchResult() }
         .onChange(of: persistedSceneState) { saveProjectState() }
-        .onChange(of: store.analysisRuns.map(\.id)) { pruneShowing() }
-        .onChange(of: store.videos.map(\.id)) { pruneShowing() }
+        .onChange(of: store.localAnalysisRuns.map(\.id)) { pruneShowing() }
+        .onChange(of: scopeVideos.map(\.id)) { pruneShowing() }
     }
 
     // MARK: - Ask AI

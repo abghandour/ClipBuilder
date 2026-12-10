@@ -63,6 +63,8 @@ struct SceneEditor: View {
     /// A keyboard move of the framing box not saved yet.
     @State private var pendingNudge: PendingNudge?
     @State private var nudgeTask: Task<Void, Never>?
+    /// Hints removed here, so a frame committed meanwhile pins a new one.
+    @State private var removedHintIDs: Set<Int64> = []
     /// The last hint save, so the next one waits for it.
     @State private var hintSave: Task<Void, Never>?
     @State private var focusPortraits: [Data] = []
@@ -146,7 +148,10 @@ struct SceneEditor: View {
         // ticks don't re-evaluate this whole editor.
         .background {
             ClockKeyedTask(clock: clock, extra: suggestionKey) { time in
-                suggestionDraft = nil
+                // A nudge of this frame not saved yet stays when another
+                // save moves the hints.
+                let nudging = pendingNudge.map { abs($0.time - time) < 0.5 } ?? false
+                if !nudging || (player?.rate ?? 0) != 0 { suggestionDraft = nil }
                 guard let video, video.wide, (player?.rate ?? 0) == 0 else {
                     suggestionCrop = nil
                     return
@@ -313,6 +318,7 @@ struct SceneEditor: View {
             hints[index].y = rect.minY
             hints[index].width = rect.width
             hints[index].height = rect.height
+            suggestionDraft = nil
         } else {
             suggestionDraft = rect
         }
@@ -323,7 +329,7 @@ struct SceneEditor: View {
         let known = hint(near: time)
         saveHints {
             // A save still running may have just pinned the hint here.
-            guard var changed = known ?? hint(near: time) else {
+            guard var changed = hint(near: time) ?? known.flatMap({ removedHintIDs.contains($0.id) ? nil : $0 }) else {
                 let saved = await store.addCameraHint(videoID: scene.videoID, at: time, rect: rect)
                 // A newer draft on screen stays.
                 if suggestionDraft == rect { suggestionDraft = nil }
@@ -375,6 +381,7 @@ struct SceneEditor: View {
 
     private func removeHint(_ hint: CameraHint) {
         dropPendingNudge()
+        removedHintIDs.insert(hint.id)
         saveHints { await store.deleteCameraHint(hint) }
     }
 

@@ -1373,6 +1373,12 @@ extension AppStore {
                     }
                 }
                 guard !Task.isCancelled, generation == profileGeneration else { return }
+                // Trimmed meanwhile: the trim tracks its own path, and this
+                // one is for the old range. Read from the database, since
+                // `scenes` may hold another project's by now.
+                guard let saved = (try? await database.fetchScenes(ids: [scene.id]))?.first,
+                      saved.startTime == scene.startTime, saved.endTime == scene.endTime else { continue }
+                guard !Task.isCancelled, generation == profileGeneration else { return }
                 guard let path,
                       let data = try? JSONEncoder().encode(path),
                       let json = String(data: data, encoding: .utf8) else { continue }

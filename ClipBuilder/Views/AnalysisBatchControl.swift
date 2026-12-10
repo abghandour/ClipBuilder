@@ -12,13 +12,13 @@ struct AnalysisBatchControl: View {
     /// popover and the Info sheet too.
     var compactColor = Color.primary
     let onCompare: ([AnalysisRun]) -> Void
-    /// Info and Rename open from the Sources page itself: a sheet or alert
+    /// Info, Rename and Delete open from the Sources page itself: a dialog
     /// on this control would hang on a recycled table cell, or on the
     /// preview's split-view child, which crashes AppKit's layout.
     let onInfo: (AnalysisRun) -> Void
     let onRename: (AnalysisRun) -> Void
+    let onDelete: (AnalysisRun) -> Void
     @State private var showingBatches = false
-    @State private var deleting: AnalysisRun?
 
     private var runs: [AnalysisRun] { store.analysisRuns.filter { $0.videoID == video.id } }
     private var active: ActiveLayers.Resolution { store.activeLayer(videoID: video.id) }
@@ -88,14 +88,6 @@ struct AnalysisBatchControl: View {
             }
             .padding().frame(width: 390)
         }
-        .confirmationDialog("Delete “\(deleting?.name ?? "")”?",
-            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-            titleVisibility: .visible, presenting: deleting) { run in
-                Button("Delete Batch", role: .destructive) { store.deleteAnalysisRun(run); deleting = nil }
-                Button("Cancel", role: .cancel) { deleting = nil }
-            } message: { run in
-                Text(store.batchDeletionMessage([run]))
-            }
     }
 
     private func batchRow(_ run: AnalysisRun) -> some View {
@@ -128,7 +120,7 @@ struct AnalysisBatchControl: View {
                     .disabled(run.runKey == nil || (active.isPinned && active.run?.id == run.id))
                 Button("Delete…", role: .destructive) {
                     showingBatches = false
-                    store.prepareBatchDeletion { deleting = run }
+                    onDelete(run)
                 }
             }
             .controlSize(.small).lineLimit(1).fixedSize()
@@ -137,13 +129,15 @@ struct AnalysisBatchControl: View {
     }
 }
 
-/// The Sources page's batch Compare and Info sheets and Rename alert.
+/// The Sources page's batch Compare and Info sheets, Rename alert and Delete
+/// confirmation.
 struct AnalysisBatchDialogs: ViewModifier {
     @Environment(AppStore.self) private var store
     @Binding var comparison: BatchCompareRequest?
     @Binding var infoRun: AnalysisRun?
     @Binding var renaming: AnalysisRun?
-    @State private var renameText = ""
+    @Binding var renameText: String
+    @Binding var deleting: AnalysisRun?
     /// Re-run starts once the Info sheet has gone, or AppKit can drop the
     /// plan sheet it opens.
     @State private var rerun: AnalysisRun?
@@ -160,7 +154,14 @@ struct AnalysisBatchDialogs: ViewModifier {
             }) { run in
                 BatchInfoSheet(run: run, onRerun: { rerun = run })
             }
-            .onChange(of: renaming?.id) { renameText = renaming?.name ?? "" }
+            .confirmationDialog("Delete “\(deleting?.name ?? "")”?",
+                isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                titleVisibility: .visible, presenting: deleting) { run in
+                    Button("Delete Batch", role: .destructive) { store.deleteAnalysisRun(run); deleting = nil }
+                    Button("Cancel", role: .cancel) { deleting = nil }
+                } message: { run in
+                    Text(store.batchDeletionMessage([run]))
+                }
             .alert("Rename Analysis Batch", isPresented: Binding(
                 get: { renaming != nil },
                 set: { if !$0 { renaming = nil } })

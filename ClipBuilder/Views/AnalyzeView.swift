@@ -67,6 +67,8 @@ struct AnalyzeView: View {
     @State private var batchComparison: BatchCompareRequest?
     @State private var batchInfoRun: AnalysisRun?
     @State private var renamingRun: AnalysisRun?
+    @State private var batchRenameText = ""
+    @State private var deletingRun: AnalysisRun?
     @State private var reassignPerson: PersonRecord?
     @State private var reassignVideo: VideoRecord?
     @State private var newPersonName = ""
@@ -156,6 +158,16 @@ struct AnalyzeView: View {
         store.runMissingAnalysisSteps(missing, videos: store.videos, syncWhenDone: true)
     }
 
+    private func startBatchRename(_ run: AnalysisRun) {
+        // Before the alert shows: it reads the text once, as it opens.
+        batchRenameText = run.name
+        renamingRun = run
+    }
+
+    private func startBatchDeletion(_ run: AnalysisRun) {
+        store.prepareBatchDeletion { deletingRun = run }
+    }
+
     private func runAssistantCommand(_ command: AssistantCommand) {
         switch command.actionID {
         case "sources.add": showingImporter = true
@@ -212,7 +224,8 @@ struct AnalyzeView: View {
                                          onNameWizard: { showNameWizard = true },
                                          onCompareBatches: { batchComparison = BatchCompareRequest(runs: $0, video: video) },
                                          onBatchInfo: { batchInfoRun = $0 },
-                                         onRenameBatch: { renamingRun = $0 },
+                                         onRenameBatch: startBatchRename,
+                                         onDeleteBatch: startBatchDeletion,
                                          onSelectVideo: { selection = [$0.id] },
                                          onReassignNewPerson: { person, video, suggested in
                                              newPersonName = suggested
@@ -413,7 +426,8 @@ struct AnalyzeView: View {
             .padding(Theme.spaceL)
             .frame(width: 380)
         }
-        .modifier(AnalysisBatchDialogs(comparison: $batchComparison, infoRun: $batchInfoRun, renaming: $renamingRun))
+        .modifier(AnalysisBatchDialogs(comparison: $batchComparison, infoRun: $batchInfoRun, renaming: $renamingRun,
+                                       renameText: $batchRenameText, deleting: $deletingRun))
         .sheet(item: $fileDetailsTarget, onDismiss: runAfterFileDetails) { target in
             fileDetailsSheet(for: target)
         }
@@ -1213,7 +1227,8 @@ struct AnalyzeView: View {
                                          compactColor: batches > 0 ? .green : .secondary,
                                          onCompare: { batchComparison = BatchCompareRequest(runs: $0, video: video) },
                                          onInfo: { batchInfoRun = $0 },
-                                         onRename: { renamingRun = $0 })
+                                         onRename: startBatchRename,
+                                         onDelete: startBatchDeletion)
                     .frame(width: 58, alignment: .leading)
                     AnalysisStepChips(store: store, video: video,
                                       chips: AnalysisStepPresentation.chips(chipInputs(video: video, summary: summary)),
@@ -1559,6 +1574,7 @@ private struct VideoPreviewPane: View {
     let onCompareBatches: ([AnalysisRun]) -> Void
     let onBatchInfo: (AnalysisRun) -> Void
     let onRenameBatch: (AnalysisRun) -> Void
+    let onDeleteBatch: (AnalysisRun) -> Void
     /// Selects another video picked in the person popover.
     let onSelectVideo: (VideoRecord) -> Void
     /// Requests the name sheet from AnalyzeView, outside the split view.
@@ -1883,7 +1899,8 @@ private struct VideoPreviewPane: View {
                     .font(.caption).lineLimit(1)
                 HStack {
                     AnalysisBatchControl(store: store, video: video, onCompare: onCompareBatches,
-                                         onInfo: onBatchInfo, onRename: onRenameBatch)
+                                         onInfo: onBatchInfo, onRename: onRenameBatch,
+                                         onDelete: onDeleteBatch)
                     Spacer(minLength: 0)
                 }
                 if active.missingPin {

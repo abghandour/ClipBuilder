@@ -53,6 +53,10 @@ extension AppStore {
            !sceneReferences.contains(where: { $0.kind == .builder && $0.id == openTimelineID && !$0.sceneIDs.isDisjoint(with: ids) }) {
             references.append("Builder document: open timeline")
         }
+        // A long list would push the dialog's buttons off the screen.
+        if references.count > 8 {
+            references = references.prefix(7) + ["…and \(references.count - 7) more"]
+        }
         let detail = references.isEmpty ? "No saved references." : "References to these scenes:\n" + references.joined(separator: "\n")
         return "Deletes these batches, scenes, tags and ratings. Any pin to a deleted batch is cleared. Source videos stay. Referenced scenes will no longer be available.\n\n" + detail
     }
