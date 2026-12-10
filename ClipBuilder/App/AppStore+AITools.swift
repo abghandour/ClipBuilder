@@ -294,7 +294,10 @@ extension AppStore {
     /// a single refresh, unlike per-scene `favoriteScene`. `provenance` is the
     /// curator that proposed them, stamped on each scene.
     func applyFavorites(sceneIDs: [Int64], provenance: AIProvenance?) {
-        setScenesFavorite(scenes.filter { sceneIDs.contains($0.id) }, favorite: true,
+        // History too: the picks may come from a batch that is not the active one.
+        let wanted = Set(sceneIDs)
+        setScenesFavorite(SceneReferences.combining(scenes, referenced: historyScenes)
+                            .filter { wanted.contains($0.id) }, favorite: true,
                           provenance: provenance)
     }
 

@@ -326,11 +326,14 @@ extension Database {
                                [.integer(sceneID), .integer(Int64(score))])
     }
 
-    func addGrades(sceneIDs: [Int64], score: Int) throws {
+    /// Sets the scene's grade: the user grades a scene once, so a new grade
+    /// replaces earlier ones instead of averaging with them, and nil clears it.
+    func setGrades(sceneIDs: [Int64], score: Int?) throws {
         guard !sceneIDs.isEmpty else { return }
         try connection.transaction {
             for sceneID in Set(sceneIDs) {
-                try addGrade(sceneID: sceneID, score: score)
+                try connection.execute("DELETE FROM grades WHERE scene_id = ?", [.integer(sceneID)])
+                if let score { try addGrade(sceneID: sceneID, score: score) }
             }
         }
     }

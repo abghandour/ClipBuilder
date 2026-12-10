@@ -683,16 +683,37 @@ struct ScenesView: View {
         return lines.joined(separator: "\n")
     }
 
+    /// Whether the chosen batch rows hold any scene at all, before filters.
+    private var selectionHasScenes: Bool {
+        guard let runFilter else { return !store.historyScenes.isEmpty }
+        return store.historyScenes.contains { $0.runID.map(runFilter.contains) ?? false }
+    }
+
     private func sceneGrid(_ contents: GridContents) -> some View {
         let filtered = contents.scenes
         return Group {
-            if filtered.isEmpty {
+            if filtered.isEmpty && store.historyScenes.isEmpty {
                 ContentUnavailableView {
-                    Label("No Scenes", systemImage: "square.grid.3x3")
+                    Label("No Scenes Yet", systemImage: "square.grid.3x3")
                 } description: {
                     Text("Run analysis on your source videos to detect scenes.")
                 } actions: {
-                    Button("Open Raw Videos") { store.requestedSection = .analyze }
+                    Button("Open Sources") { store.requestedSection = .analyze }
+                        .buttonStyle(.borderedProminent)
+                }
+            } else if filtered.isEmpty {
+                ContentUnavailableView {
+                    Label("No Matching Scenes", systemImage: "line.3.horizontal.decrease.circle")
+                } description: {
+                    Text(selectionHasScenes
+                         ? "The search or filters hide every scene in these batches."
+                         : "The selected batches have no scenes.")
+                } actions: {
+                    Button("Clear Filters") {
+                        clearFilters()
+                        // Batch rows with no scenes give way to the active batches.
+                        if !selectionHasScenes { selectedRunIDs = store.activeRunIDs }
+                    }
                         .buttonStyle(.borderedProminent)
                 }
             } else {
@@ -776,8 +797,11 @@ struct ScenesView: View {
     private func restoreProjectState() {
         let builtIn = Set(SceneBatchFilter.allCases.map(\.id)).union([Self.allBatchesID])
         selectedRunIDs = store.sceneRunSelection.intersection(Set(store.analysisRuns.map(\.id)).union(builtIn))
-        // Recent is the default view of the Scenes screen.
+        // Recent is the default view of the Scenes screen. When the remembered
+        // or default rows match no scenes (footage analyzed more than three
+        // days ago), the project's active batches show instead of an empty grid.
         if selectedRunIDs.isEmpty { selectedRunIDs = [SceneBatchFilter.recent.id] }
+        if !selectionHasScenes { selectedRunIDs = store.activeRunIDs }
         selectedSceneIDs = store.sceneSelection.intersection(Set(store.historyScenes.map(\.id)))
         selectionAnchorID = selectedSceneIDs.first
         tagFilter = store.sceneTagFilter
@@ -947,7 +971,7 @@ struct ScenesView: View {
         }
     }
 
-    private func bulkGrade(_ score: Int, in filtered: [SceneRecord]) {
+    private func bulkGrade(_ score: Int?, in filtered: [SceneRecord]) {
         let selection = orderedSelection(in: filtered)
         guard selection.allSatisfy(\.isPresent) else { store.presentError(VideoRecord.notPresentReason); return }
         guard !selection.isEmpty else { return }
@@ -1060,7 +1084,7 @@ private struct BatchInfoSheet: View {
                     dismiss()
                     store.reanalyzeBatch(run)
                 }
-                .help("Opens Raw Videos with this analyze batch's options loaded into the model plan — adjust anything, then start. The result lands in a new analyze batch.")
+                .help("Opens Sources with this analyze batch's options loaded into the model plan — adjust anything, then start. The result lands in a new analyze batch.")
                 Spacer()
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
@@ -1086,7 +1110,8 @@ private struct BatchInfoSheet: View {
 /// multi-selection — supplied by the grid, which owns the selection.
 struct SceneBulkActions {
     var count: Int
-    var grade: (Int) -> Void
+    /// nil clears the grade.
+    var grade: (Int?) -> Void
     var favorite: () -> Void
     var hide: () -> Void
     var addToBuilder: () -> Void
@@ -1117,10 +1142,9 @@ struct SceneCard: View {
         max(0, (stackMembers?.count ?? 0) - 1)
     }
 
-    /// The analyze batch that produced this scene — its provider/model.
-    private var analysisProvenance: AIProvenance? {
-        store.analysisRuns.first { $0.id == scene.runID }?.provenance
-    }
+    /// The user's grade fills the matching thumb (good is 4 and up, bad 2 and down).
+    private var gradedGood: Bool { (scene.lastGrade ?? 0) >= 4 }
+    private var gradedBad: Bool { scene.lastGrade.map { $0 <= 2 } ?? false }
 
     var body: some View {
         if scene.isPresent {
@@ -1235,10 +1259,18 @@ struct SceneCard: View {
                 Button("Edit Scene", systemImage: "slider.horizontal.3") { onEdit?() }
                     .help("Edit this scene's trim and framing (Return)")
                 Spacer()
-                Button("Good Scene", systemImage: "hand.thumbsup") { store.grade(scene, score: 5) }
-                    .help("Grade this scene good (G)")
-                Button("Bad Scene", systemImage: "hand.thumbsdown") { store.grade(scene, score: 1) }
-                    .help("Grade this scene bad (B)")
+                Button(gradedGood ? "Clear Good Grade" : "Good Scene",
+                       systemImage: gradedGood ? "hand.thumbsup.fill" : "hand.thumbsup") {
+                    store.grade(scene, score: gradedGood ? nil : 5)
+                }
+                .foregroundStyle(gradedGood ? .green : .secondary)
+                .help(gradedGood ? "Graded good. Click to clear the grade" : "Grade this scene good (G)")
+                Button(gradedBad ? "Clear Bad Grade" : "Bad Scene",
+                       systemImage: gradedBad ? "hand.thumbsdown.fill" : "hand.thumbsdown") {
+                    store.grade(scene, score: gradedBad ? nil : 1)
+                }
+                .foregroundStyle(gradedBad ? .red : .secondary)
+                .help(gradedBad ? "Graded bad. Click to clear the grade" : "Grade this scene bad (B)")
                 Button("Transcript", systemImage: "text.quote") { onTranscript() }
                     .help("Show this scene's transcript")
                 Button(scene.excluded ? "Unhide Scene" : "Hide Scene",
@@ -1247,10 +1279,11 @@ struct SceneCard: View {
                 }
                 .help("Hide or unhide this scene (H)")
                 Button(scene.isBRoll ? "Remove B-roll Mark" : "Mark as B-roll",
-                       systemImage: "rectangle.on.rectangle") {
+                       systemImage: scene.isBRoll ? "rectangle.fill.on.rectangle.fill" : "rectangle.on.rectangle") {
                     store.setSceneBRoll(scene, isBRoll: !scene.isBRoll)
                 }
-                .help("Toggle this scene's B-roll mark")
+                .foregroundStyle(scene.isBRoll ? .orange : .secondary)
+                .help(scene.isBRoll ? "Marked as B-roll. Click to remove the mark" : "Mark this scene as B-roll")
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.borderlessHover)
@@ -1264,6 +1297,7 @@ struct SceneCard: View {
                 Section("\(bulk.count) Selected Scenes") {
                     Button("Grade Good") { bulk.grade(5) }
                     Button("Grade Bad") { bulk.grade(1) }
+                    Button("Clear Grade") { bulk.grade(nil) }
                     Button("Favorite / Unfavorite") { bulk.favorite() }
                         .help("Toggle Favorites for the selected scenes (F)")
                     Button("Hide / Unhide") { bulk.hide() }

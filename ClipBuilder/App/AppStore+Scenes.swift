@@ -115,33 +115,20 @@ extension AppStore {
         }
     }
 
-    func grade(_ scene: SceneRecord, score: Int) {
-        guard let database else { return }
-        Task {
-            do {
-                try await database.addGrade(sceneID: scene.id, score: score)
-                updateScene(scene.id, rebuildSceneIndex: false, rehydrateBuilder: false) {
-                    let total = ($0.gradeAverage ?? 0) * Double($0.gradeCount) + Double(score)
-                    $0.gradeCount += 1
-                    $0.gradeAverage = total / Double($0.gradeCount)
-                    $0.lastGrade = score
-                }
-            } catch {
-                presentError("Could not save the rating", error)
-            }
-        }
+    /// Grades a scene; a new grade replaces the earlier one and nil clears it.
+    func grade(_ scene: SceneRecord, score: Int?) {
+        gradeScenes([scene], score: score)
     }
 
-    func gradeScenes(_ selectedScenes: [SceneRecord], score: Int) {
+    func gradeScenes(_ selectedScenes: [SceneRecord], score: Int?) {
         guard let database, !selectedScenes.isEmpty else { return }
         let sceneIDs = Set(selectedScenes.map(\.id))
         Task {
             do {
-                try await database.addGrades(sceneIDs: Array(sceneIDs), score: score)
+                try await database.setGrades(sceneIDs: Array(sceneIDs), score: score)
                 updateScenes(sceneIDs, rebuildSceneIndex: false) {
-                    let total = ($0.gradeAverage ?? 0) * Double($0.gradeCount) + Double(score)
-                    $0.gradeCount += 1
-                    $0.gradeAverage = total / Double($0.gradeCount)
+                    $0.gradeCount = score == nil ? 0 : 1
+                    $0.gradeAverage = score.map(Double.init)
                     $0.lastGrade = score
                 }
             } catch {

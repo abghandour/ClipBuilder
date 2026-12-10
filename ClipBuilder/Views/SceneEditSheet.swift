@@ -20,7 +20,7 @@ struct SceneEditSheet: View {
                     .help("Keep this scene in Favorites; trims and framing are saved independently")
                     Spacer()
                     Button("Done") { dismiss() }
-                    .help("Close the scene editor; trim and framing changes are saved as you edit")
+                    .help("Close the scene editor. Trim and framing changes are kept, including a trim not yet applied")
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
                 }
@@ -153,6 +153,10 @@ struct SceneEditor: View {
         }
         .onDisappear {
             tearDownPlayer()
+            // Closing the editor keeps a trim that was drafted but not applied.
+            if rangeEdited, editEnd > editStart {
+                store.setSceneEditRange(scene, start: editStart, end: editEnd)
+            }
         }
     }
 
@@ -284,7 +288,7 @@ struct SceneEditor: View {
                 Label(isPlayingRange ? "Stop" : "Play Scene",
                       systemImage: isPlayingRange ? "stop.fill" : "play.fill")
             }
-            .help("Play the scene's current range — with a camera path, the real framing rides over the video")
+            .help("Play the scene's range as trimmed, applied or not. With a camera path, the real framing rides over the video")
             PlaybackSpeedControl(rate: $speed)
                 .disabled(player == nil)
                 .onChange(of: speed) { _, speed in player?.setReviewSpeed(speed) }
@@ -368,14 +372,16 @@ struct SceneEditor: View {
     }
 
     private func playRange() {
-        guard let player, scene.endTime > scene.startTime else { return }
+        // The drafted trim plays before it is applied, so it can be auditioned.
+        let start = editStart, end = editEnd
+        guard let player, end > start else { return }
         stopRangePlayback()
         rangeEndObserver = player.addBoundaryTimeObserver(
-            forTimes: [NSValue(time: CMTime(seconds: scene.endTime, preferredTimescale: 600))],
+            forTimes: [NSValue(time: CMTime(seconds: end, preferredTimescale: 600))],
             queue: .main) {
             Task { @MainActor in stopRangePlayback() }
         }
-        player.seek(to: CMTime(seconds: scene.startTime, preferredTimescale: 600),
+        player.seek(to: CMTime(seconds: start, preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero) { _ in
             player.play()
         }

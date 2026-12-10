@@ -542,6 +542,24 @@ struct DatabaseTests {
         #expect(updated.gradeCount == 2)
     }
 
+    @Test("a scene's grade replaces earlier grades, and nil clears it")
+    func gradeReplacesAndClears() async throws {
+        let temp = try await TempDatabase()
+        let videoID = try await temp.seedVideo(sceneCount: 2)
+        let ids = try await temp.database.fetchScenes(videoID: videoID).map(\.id)
+        try await temp.database.addGrade(sceneID: ids[0], score: 5)
+        try await temp.database.addGrade(sceneID: ids[0], score: 5)
+        try await temp.database.setGrades(sceneIDs: ids, score: 1)
+        var scenes = try await temp.database.fetchScenes(videoID: videoID)
+        #expect(scenes.allSatisfy { $0.gradeCount == 1 && $0.gradeAverage == 1 && $0.lastGrade == 1 })
+        try await temp.database.setGrades(sceneIDs: [ids[0]], score: nil)
+        scenes = try await temp.database.fetchScenes(videoID: videoID)
+        let cleared = try #require(scenes.first { $0.id == ids[0] })
+        #expect(cleared.gradeCount == 0)
+        #expect(cleared.lastGrade == nil)
+        #expect(scenes.first { $0.id == ids[1] }?.lastGrade == 1)
+    }
+
     @Test("project-scoped scenes retain only their tags and grade aggregates")
     func projectSceneAggregates() async throws {
         let temp = try await TempDatabase()
