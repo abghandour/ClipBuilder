@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Scene browser + rating: source files on the left, scene cards on the
-/// right with favorite/grade voting and transcripts.
+/// Scene triage and curation: the project's scene cards with favorite,
+/// grade, hide and B-roll marks, scoped by the toolbar's Showing menu.
 struct ScenesView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.workspacePageVisible) private var pageVisible
@@ -12,8 +12,7 @@ struct ScenesView: View {
     @State private var showHidden = false
     @State private var searchText = ""
     @State private var transcriptVideo: VideoRecord?
-    /// Filters the Analyze Batches column by batch or video name.
-    @State private var batchNameQuery = ""
+    @State private var showOlderBatches = false
     @State private var showGenerateSheet = false
     @State private var editingScene: SceneRecord?
     @State private var sortByScore = false
@@ -44,32 +43,21 @@ struct ScenesView: View {
     @State private var previewScene: SceneRecord?
     @FocusState private var gridFocused: Bool
 
-    /// Sentinel tag for the "All Batches" row — Set-based selection can't
-    /// hold a nil the way the old single-selection did.
-    private static let allBatchesID: Int64 = -1
-
-    /// The batches to filter by; nil = show everything (nothing selected,
-    /// or "All Batches" is part of the selection).
-    private var runFilter: Set<Int64>? {
-        if selectedRunIDs.contains(Self.allBatchesID) { return nil }
+    /// The batches the grid shows: the active ones when nothing is chosen,
+    /// else what the Showing menu's choice stands for.
+    private var runFilter: Set<Int64> {
         if selectedRunIDs.isEmpty { return store.activeRunIDs }
         return SceneBatchFilter.runIDs(for: selectedRunIDs, runs: filterRuns, now: Date())
     }
 
-    /// Batches with what the built-in rows (Recent, Interviews, Podcasts,
-    /// Fights) match on: when they were analyzed and their video's type.
+    /// Batches with what the Showing scopes match on: when they were
+    /// analyzed, their video, and whether they are its active batch.
     private var filterRuns: [SceneBatchFilter.Run] {
-        let types = Dictionary(store.videos.map { ($0.id, $0.type) }, uniquingKeysWith: { first, _ in first })
+        let active = store.activeRunIDs
         return store.localAnalysisRuns.map { run in
             SceneBatchFilter.Run(id: run.id, analyzedAt: Database.parseSQLiteDate(run.createdAt),
-                                 videoType: types[run.videoID] ?? nil)
+                                 videoID: run.videoID, isActive: active.contains(run.id))
         }
-    }
-
-    /// Scene count of the batches a built-in row matches.
-    private func sceneCount(for filter: SceneBatchFilter) -> Int {
-        let ids = SceneBatchFilter.runIDs(for: [filter.id], runs: filterRuns, now: Date())
-        return store.localAnalysisRuns.reduce(0) { $0 + (ids.contains($1.id) ? $1.sceneCount : 0) }
     }
 
     /// The grid's contents after filters and collapses: the visible cards,
@@ -86,7 +74,7 @@ struct ScenesView: View {
     private struct GridKey: Equatable {
         var scenesVersion: Int
         var searchText: String
-        var runFilter: Set<Int64>?
+        var runFilter: Set<Int64>
         var showHidden: Bool
         var tagFilter: String?
         var minScore: Double
@@ -113,7 +101,7 @@ struct ScenesView: View {
         let runFilter = runFilter
         var result = store.historyScenes.filter { scene in
             if favoritesOnly && !scene.favorite { return false }
-            if let runFilter, !(scene.runID.map(runFilter.contains) ?? false) { return false }
+            if !(scene.runID.map(runFilter.contains) ?? false) { return false }
             if !showHidden && scene.excluded { return false }
             if let tagFilter, !scene.tags.contains(tagFilter) { return false }
             if minScore > 0, (scene.score ?? -1) < minScore { return false }
@@ -163,7 +151,7 @@ struct ScenesView: View {
     /// the query's reach.
     private var searchCandidates: [SceneRecord] {
         // A chosen batch may be a superseded one, which only history holds.
-        guard let runFilter else { return store.scenes.filter { !$0.excluded } }
+        let runFilter = runFilter
         return store.historyScenes.filter { scene in
             (scene.runID.map(runFilter.contains) ?? false) && !scene.excluded
         }
@@ -214,27 +202,21 @@ struct ScenesView: View {
         // Takes tucked behind stack cards, so the subtitle can say how many
         // scenes the grouped grid really covers.
         let stackedAway = contents.stacks.values.reduce(0) { $0 + $1.count - 1 }
-        HSplitView {
-            fileList
-                .rememberedPaneWidth("pane.scenes.batches", min: 220, initial: 260, max: 340)
-                .frame(maxHeight: .infinity)
-            VStack(spacing: 0) {
-                if let aiMatches {
-                    aiSearchBanner(aiMatches)
-                    Divider()
-                }
-                if hasFilterChips {
-                    filterChipRow
-                    Divider()
-                }
-                let selection = orderedSelection(in: filtered)
-                if selection.count > 1 {
-                    selectionBar(selection, in: filtered)
-                    Divider()
-                }
-                sceneGrid(contents)
+        VStack(spacing: 0) {
+            if let aiMatches {
+                aiSearchBanner(aiMatches)
+                Divider()
             }
-            .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+            if hasFilterChips {
+                filterChipRow
+                Divider()
+            }
+            let selection = orderedSelection(in: filtered)
+            if selection.count > 1 {
+                selectionBar(selection, in: filtered)
+                Divider()
+            }
+            sceneGrid(contents)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .screenTitle("Scenes", subtitle: selectedSceneIDs.count > 1 ? "\(selectedSceneIDs.count) of \(filtered.count) scenes selected" : favoritesOnly ? "\(filtered.count) favorite scenes" : stackedAway > 0 ? "\(filtered.count) moments — \(filtered.count + stackedAway) scenes" : "\(filtered.count) scenes")
@@ -247,6 +229,9 @@ struct ScenesView: View {
         }
         .toolbar {
             if pageVisible {
+                ToolbarItem {
+                    showingMenu
+                }
                 ToolbarItem {
                     Toggle("Favorites", isOn: $favoritesOnly)
                         .toggleStyle(.button)
@@ -342,15 +327,17 @@ struct ScenesView: View {
         .sheet(item: $editingScene) { scene in
             SceneEditSheet(sceneID: scene.id)
         }
+        .sheet(isPresented: $showOlderBatches) {
+            OlderBatchesSheet(initial: selectedRunIDs.filter { $0 > 0 }) { picked in
+                selectedRunIDs = picked
+            }
+        }
         .sheet(item: $previewScene) { scene in
             PlayerSheet(url: scene.videoURL, transcriptVideoID: scene.videoID,
                         title: "\(scene.videoFilename)  \(scene.startTime.timecode)–\(scene.endTime.timecode)",
                         startTime: scene.startTime, endTime: scene.endTime)
         }
         .onAppear { restoreProjectState() }
-        .onChange(of: store.activeRunIDs) { old, new in
-            if selectedRunIDs.isEmpty || selectedRunIDs == old { selectedRunIDs = new }
-        }
         .onChange(of: store.projectStateVersion) { aiMatches = nil; restoreProjectState(); applySearchResult() }
         .onChange(of: searchJob, initial: true) { applySearchResult() }
         .onChange(of: persistedSceneState) { saveProjectState() }
@@ -433,7 +420,8 @@ struct ScenesView: View {
     private func applySearchResult() {
         guard !store.isLoadingProject, let job = searchJob, !job.reviewed,
               case let .sceneSearch(query, ids, provenance, context) = job.result else { return }
-        selectedRunIDs = context.runIDs
+        // A search started before the batch column was retired may carry its ids.
+        selectedRunIDs = context.runIDs.filter { $0 > 0 || SceneBatchFilter.isScope($0) }
         tagFilter = context.tag
         searchText = context.text
         minScore = context.minimumScore
@@ -462,115 +450,9 @@ struct ScenesView: View {
         .padding(.vertical, 6)
     }
 
-    private var fileList: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                TextField("Filter by name", text: $batchNameQuery)
-                    .textFieldStyle(.roundedBorder)
-                    .lineLimit(1)
-                if !batchNameQuery.isEmpty {
-                    Button("Clear name filter", systemImage: "xmark.circle.fill") {
-                        batchNameQuery = ""
-                    }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .fixedSize()
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .help("Show only the Analyze Batches whose name or video name contains this text")
-            Divider()
-            batchList
-        }
-    }
-
-    /// Batches matching the name filter; every batch when it is empty.
-    private var filteredRuns: [AnalysisRun] {
-        let query = batchNameQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return store.localAnalysisRuns }
-        return store.localAnalysisRuns.filter { run in
-            run.name.localizedStandardContains(query)
-                || run.videoURL.lastPathComponent.localizedStandardContains(query)
-        }
-    }
-
-    private var batchList: some View {
-        List(selection: $selectedRunIDs) {
-            Section("Analyze Batches") {
-                HStack {
-                    Image(systemName: "square.grid.3x3")
-                        .frame(width: 20)
-                    Text("All batches (\(store.localAnalysisRuns.count))")
-                    Spacer()
-                    Text("\(store.historyScenes.count)")
-                        .foregroundStyle(.secondary)
-                }
-                .tag(Self.allBatchesID)
-                ForEach(SceneBatchFilter.allCases, id: \.self) { filter in
-                    HStack {
-                        Image(systemName: filter.systemImage)
-                            .frame(width: 20)
-                        Text(filter.title)
-                        Spacer()
-                        Text("\(sceneCount(for: filter))")
-                            .foregroundStyle(.secondary)
-                    }
-                    .tag(filter.id)
-                    .help(filter.help)
-                }
-                if filteredRuns.isEmpty {
-                    Text("No batches match \u{201C}\(batchNameQuery)\u{201D}")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .selectionDisabled()
-                }
-                ForEach(filteredRuns) { run in
-                    HStack {
-                        Image(systemName: "sparkles.rectangle.stack")
-                            .foregroundStyle(.secondary)
-                        VStack(alignment: .leading) {
-                            Text(run.name)
-                                .lineLimit(2)
-                            if store.activeRunIDs.contains(run.id) {
-                                Text("Active · \(store.activeLayer(videoID: run.videoID).reason)")
-                                    .font(.caption2).foregroundStyle(.secondary)
-                            }
-                            if !run.instructions.isEmpty {
-                                Text(run.instructions)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        Spacer()
-                        AIInfoButton(run: run)
-                        Text("\(run.sceneCount)")
-                            .foregroundStyle(.secondary)
-                            .font(.caption)
-                    }
-                    .tag(run.id)
-                    .help(batchTooltip(run))
-                }
-            }
-        }
-        .listStyle(.sidebar)
-    }
-
-    private func batchTooltip(_ run: AnalysisRun) -> String {
-        var lines = ["Analyzed \(run.createdAt ?? "—")"]
-        if let provenance = run.provenance { lines.append("Model: \(provenance.shortLabel)") }
-        if !run.instructions.isEmpty { lines.append("Instructions: \(run.instructions)") }
-        return lines.joined(separator: "\n")
-    }
-
     /// Whether the chosen batch rows hold any scene at all, before filters.
     private var selectionHasScenes: Bool {
-        guard let runFilter else { return !store.historyScenes.isEmpty }
+        let runFilter = runFilter
         return store.historyScenes.contains { $0.runID.map(runFilter.contains) ?? false }
     }
 
@@ -596,8 +478,8 @@ struct ScenesView: View {
                 } actions: {
                     Button("Clear Filters") {
                         clearFilters()
-                        // Batch rows with no scenes give way to the active batches.
-                        if !selectionHasScenes { selectedRunIDs = store.activeRunIDs }
+                        // A Showing choice with no scenes gives way to the active batches.
+                        if !selectionHasScenes { selectedRunIDs = [] }
                     }
                         .buttonStyle(.borderedProminent)
                 }
@@ -695,13 +577,12 @@ struct ScenesView: View {
     }
 
     private func restoreProjectState() {
-        let builtIn = Set(SceneBatchFilter.allCases.map(\.id)).union([Self.allBatchesID])
-        selectedRunIDs = store.sceneRunSelection.intersection(Set(store.analysisRuns.map(\.id)).union(builtIn))
-        // Recent is the default view of the Scenes screen. When the remembered
-        // or default rows match no scenes (footage analyzed more than three
-        // days ago), the project's active batches show instead of an empty grid.
-        if selectedRunIDs.isEmpty { selectedRunIDs = [SceneBatchFilter.recent.id] }
-        if !selectionHasScenes { selectedRunIDs = store.activeRunIDs }
+        // The project's active batches are the default (an empty choice). A
+        // remembered choice that no longer matches any scene, or ids from the
+        // retired batch column, fall back to them.
+        let runIDs = Set(store.analysisRuns.map(\.id))
+        selectedRunIDs = store.sceneRunSelection.filter { runIDs.contains($0) || SceneBatchFilter.isScope($0) }
+        if !selectionHasScenes { selectedRunIDs = [] }
         selectedSceneIDs = store.sceneSelection.intersection(Set(store.historyScenes.map(\.id)))
         selectionAnchorID = selectedSceneIDs.first
         tagFilter = store.sceneTagFilter
@@ -920,6 +801,77 @@ struct ScenesView: View {
         guard selection.allSatisfy(\.isPresent) else { store.presentError(VideoRecord.notPresentReason); return }
         let mark = selection.contains { !$0.isBRoll }
         store.setScenesBRoll(selection.filter { $0.isBRoll != mark }, isBRoll: mark)
+    }
+
+    // MARK: - Showing menu
+
+    /// Videos with at least one batch on this Mac, in library order.
+    private var scopeVideos: [VideoRecord] {
+        let withRuns = Set(store.localAnalysisRuns.map(\.videoID))
+        return store.videos.filter { withRuns.contains($0.id) }
+    }
+
+    /// What the grid is scoped to, in words, for the menu's label.
+    private var showingTitle: String {
+        if selectedRunIDs.isEmpty { return "Active Batches" }
+        if selectedRunIDs == [SceneBatchFilter.recent.id] { return "Recent" }
+        if selectedRunIDs.count == 1, let id = selectedRunIDs.first,
+           let videoID = SceneBatchFilter.videoID(fromScope: id),
+           let video = store.videos.first(where: { $0.id == videoID }) {
+            return video.filename
+        }
+        let picked = selectedRunIDs.filter { $0 > 0 }
+        if picked.count == selectedRunIDs.count {
+            if picked.count == 1, let run = store.analysisRuns.first(where: { $0.id == picked.first }) {
+                return run.name
+            }
+            return "\(picked.count) Batches"
+        }
+        return "Custom"
+    }
+
+    private func showingButton(_ title: String, selection: Set<Int64>, help: String) -> some View {
+        Button {
+            selectedRunIDs = selection
+        } label: {
+            if selectedRunIDs == selection {
+                Label(title, systemImage: "checkmark")
+            } else {
+                Text(title)
+            }
+        }
+        .help(help)
+    }
+
+    /// Which batches the grid draws from: the active ones (default), the
+    /// last three days, one video, or older batches picked by hand.
+    private var showingMenu: some View {
+        Menu {
+            showingButton("Active Batches", selection: [],
+                          help: "Each video's active batch: the one Sources pins, or the newest")
+            showingButton(SceneBatchFilter.recent.title, selection: [SceneBatchFilter.recent.id],
+                          help: SceneBatchFilter.recent.help)
+            let videos = scopeVideos
+            if !videos.isEmpty {
+                Section("Video") {
+                    ForEach(videos) { video in
+                        showingButton(video.filename, selection: [SceneBatchFilter.videoScopeID(video.id)],
+                                      help: "The active batch of \(video.filename)")
+                    }
+                }
+            }
+            Divider()
+            Button("Older Batches…") { showOlderBatches = true }
+                .help("Pick any batches on this Mac, superseded ones included")
+        } label: {
+            // Long file and batch names are cut so the toolbar keeps its width.
+            let title = showingTitle
+            ToolbarBubbleLabel(text: "Showing: " + (title.count > 28 ? title.prefix(27) + "…" : title),
+                               systemImage: "square.stack.3d.up")
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .help("Which analysis batches the grid shows. Manage batches (pin, rename, compare, delete) in Sources.")
     }
 
     // MARK: - Selection bar and filter chips

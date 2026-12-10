@@ -96,7 +96,7 @@ extension AppStore {
             sourceScrollID = state.sourceScrollID
             sceneSelection = state.sceneSelection.intersection(Set(scenes.map(\.id)))
             sceneScrollID = state.sceneScrollID
-            // Negative IDs are the built-in rows (All batches, Recent, Interviews, ...).
+            // Negative IDs are the Showing scopes (Recent, one video); ScenesView drops retired ones.
             let runIDs = Set(analysisRuns.map(\.id))
             sceneRunSelection = state.sceneRunSelection.filter { $0 < 0 || runIDs.contains($0) }
             sceneTagFilter = state.sceneTagFilter
