@@ -43,7 +43,7 @@ Scenes becomes one focused job: **triage and curate the project's scenes**. A gr
 
 ## Phases
 
-Each phase ships on its own and keeps the build green. Codex implements from this plan; Claude builds, drives it live on a scratch instance, and sends the diff to agy Neon before release.
+Each phase ships on its own and keeps the build green. Claude implements, builds, and drives it live on a scratch instance; the diff goes to agy Neon before release.
 
 ### Phase 1: Visible controls and honest state (no structural change)
 

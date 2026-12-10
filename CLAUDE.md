@@ -44,20 +44,18 @@ slices, verify with the compiler.
 
 ## Working agreement
 
-- Who writes the code depends on whether a spec exists. Spec exists and the
-  files are named: Codex implements; Claude builds, tests, drives it live, and
-  reviews. No spec yet, or the bug has resisted one attempt: Claude
-  investigates and implements. Code reviews run only when the user asks for
-  one, or right before a release (skip it if the unreleased changes were
-  already reviewed); never after each change unasked. Reviews go to agy with
-  Gemini Neon, not Codex
-  (`agy --mode plan --sandbox --model gemini-4-neon-xhigh --print=...`, with the
-  diff saved under `build-debug/review/`). Send the diff and nothing else, so the
-  review is not anchored on Claude's reasoning; after fixing its findings, send
-  the fixes back for another pass. One agent
-  edits the tree at a time. `HANDOFF.md` at the root is the baton between them
-  (Done / Unverified / Next / Do not touch). Read it first, rewrite it before
-  stopping, never commit it.
+- Claude writes the code, with or without a spec, and builds, drives it live,
+  and verifies it. Codex is not used (since 2026-12-10). Code reviews run only
+  when the user asks for one, or right before a release (skip it if the
+  unreleased changes were already reviewed); never after each change unasked.
+  Reviews go to agy with Gemini Neon
+  (`agy --mode plan --sandbox --dangerously-skip-permissions --model gemini-4-neon-xhigh --print=...`,
+  run in the background, with the diff saved under `build-debug/review/`).
+  Send the diff and nothing else, so the review is not anchored on Claude's
+  reasoning; after fixing its findings, send the fixes back for another pass.
+  `HANDOFF.md` at the root is the baton between sessions (Done / Unverified /
+  Next / Do not touch). Read it first, rewrite it before stopping, never
+  commit it.
 - Never commit or push unless asked. No AI attribution in commits or PRs.
 - Plan docs go in `docs/` as `<Feature>-Plan.md` with a date and status line at
   the top. Implementation follows the plan's phases.
