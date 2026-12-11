@@ -119,6 +119,7 @@ nonisolated extension WizardOptions {
             framing = try values.decodeIfPresent(Framing.self, forKey: .framing)
         }
         fixedOverlayEdits = try values.decodeIfPresent(OverlayEdits.self, forKey: .fixedOverlayEdits)
+        fixedOverlayAvoidOverlap = try values.decodeIfPresent(Bool.self, forKey: .fixedOverlayAvoidOverlap)
         introBumperPath = try values.decodeIfPresent(String.self, forKey: .introBumperPath)
         outroBumperPath = try values.decodeIfPresent(String.self, forKey: .outroBumperPath)
         watermarkOverlayTemplate = try values.decodeIfPresent(String.self, forKey: .watermarkOverlayTemplate)

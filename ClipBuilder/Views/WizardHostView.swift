@@ -9,6 +9,9 @@ struct WizardHostView: View {
         PageTabs(tabs: WizardMode.allCases, selection: $store.wizardMode, label: \.label,
                  fills: true, padding: 0) { mode in
             switch mode {
+            case .neo:
+                NeoWizardView()
+                    .id(store.profileGeneration)
             case .full:
                 WizardView()
             case .express:
@@ -18,6 +21,15 @@ struct WizardHostView: View {
         }
         .padding(Theme.spaceS)
         .accessibilityLabel("Wizard mode")
-        .askAI(WizardAssistant())
+        // Ask AI acts on Express's or Full's settings; Neo has none of its own yet.
+        .modifier(WizardAskAI(isOn: store.wizardMode != .neo))
+    }
+}
+
+private struct WizardAskAI: ViewModifier {
+    let isOn: Bool
+
+    func body(content: Content) -> some View {
+        content.askAI(isOn ? WizardAssistant() : nil)
     }
 }

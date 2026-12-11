@@ -66,6 +66,8 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
     /// Hand placements of the design's components from the preview; empty
     /// keeps the design.
     var overlayEdits = OverlayEdits()
+    /// Moves the overlay clear of captions and other text on screen with it.
+    var overlayAvoidOverlap = false
     /// Effect at every cut: "random" or an effect name (TransitionEffect).
     var transition: String = WizardPlanRules.randomTransitionChoice
     /// A look from the Looks library (an EffectCatalog preset id such as
@@ -144,7 +146,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         case watermark, watermarkOverlay, watermarkOpacity
         case removeFillerWords, drawnPauses, strikeHighlightStyle
         case actionOverlays, pauseOnContact, pauseOnContactSeconds, slowIntoContact, slowIntoContactStrength, flashOnContact
-        case overlay, overlayTemplate, overlayStart, overlayDuration, overlayTexts, overlayPosition, overlayEdits, outputMode, transition, look
+        case overlay, overlayTemplate, overlayStart, overlayDuration, overlayTexts, overlayPosition, overlayEdits, overlayAvoidOverlap, outputMode, transition, look
         case muteSourceAudio, music, musicTrack, dub, dubLanguage, lipSync
     }
     /// Legacy controls remain readable; new snapshots carry only Framing.
@@ -189,6 +191,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         try c.encodeIfPresent(overlayTexts, forKey: .overlayTexts)
         try c.encodeIfPresent(overlayPosition, forKey: .overlayPosition)
         try c.encodeIfPresent(overlayEdits, forKey: .overlayEdits)
+        if overlayAvoidOverlap { try c.encode(overlayAvoidOverlap, forKey: .overlayAvoidOverlap) }
         try c.encodeIfPresent(outputMode, forKey: .outputMode)
         try c.encodeIfPresent(transition, forKey: .transition)
         try c.encodeIfPresent(look, forKey: .look)
@@ -249,6 +252,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         overlayTexts = try c.decodeIfPresent([String].self, forKey: .overlayTexts) ?? base.overlayTexts
         overlayPosition = try c.decodeIfPresent(String.self, forKey: .overlayPosition)
         overlayEdits = try c.decodeIfPresent(OverlayEdits.self, forKey: .overlayEdits) ?? OverlayEdits()
+        overlayAvoidOverlap = try c.decodeIfPresent(Bool.self, forKey: .overlayAvoidOverlap) ?? false
         outputMode = try c.decodeIfPresent(MiniWizardFlow.OutputMode.self, forKey: .outputMode) ?? base.outputMode
         transition = try c.decodeIfPresent(String.self, forKey: .transition) ?? base.transition
         look = try c.decodeIfPresent(String.self, forKey: .look) ?? base.look
@@ -364,6 +368,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         result.fixedOverlayTexts = result.fixedOverlayTemplate == nil || overlayTexts.isEmpty ? nil : overlayTexts
         result.fixedOverlayPosition = result.fixedOverlayTemplate == nil ? nil : overlayPosition.flatMap { CustomPosition.isCustom($0) ? $0 : nil }
         result.fixedOverlayEdits = result.fixedOverlayTemplate == nil ? nil : overlayEdits.trimmed
+        result.fixedOverlayAvoidOverlap = result.fixedOverlayTemplate != nil && overlayAvoidOverlap ? true : nil
     }
 
     /// These settings with `other`'s Overlays tab choices (captions, name
@@ -407,6 +412,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         result.overlayTexts = other.overlayTexts
         result.overlayPosition = other.overlayPosition
         result.overlayEdits = other.overlayEdits
+        result.overlayAvoidOverlap = other.overlayAvoidOverlap
         return result
     }
 
@@ -612,7 +618,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
 
     private static var booleanFields: [(MiniWizardMemory.Field, WritableKeyPath<Self, Bool>)] {
         [(.captions, \.captions), (.englishCaptions, \.englishCaptions), (.introVideo, \.introVideo),
-         (.outroVideo, \.outroVideo), (.nameTags, \.nameTags), (.watermark, \.watermark), (.overlay, \.overlay),
+         (.outroVideo, \.outroVideo), (.nameTags, \.nameTags), (.watermark, \.watermark), (.overlay, \.overlay), (.overlayAvoidOverlap, \.overlayAvoidOverlap),
          (.safeAreaOnly, \.safeAreaOnly), (.muteSourceAudio, \.muteSourceAudio), (.music, \.music), (.dub, \.dub), (.lipSync, \.lipSync),
          (.interviewZoomMoves, \.interviewZoomMoves), (.interviewCuts, \.resolvedInterviewCuts)]
     }

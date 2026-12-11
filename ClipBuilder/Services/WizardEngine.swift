@@ -38,6 +38,7 @@ nonisolated struct WizardOptions: Codable, Sendable {
         case framing
         case recipeID, recipeVersion
         case fixedOverlayEdits
+        case fixedOverlayAvoidOverlap
         case interviewZoomMoves
         case interviewCuts
         case interviewPunchIn
@@ -125,6 +126,7 @@ nonisolated struct WizardOptions: Codable, Sendable {
         try c.encodeIfPresent(recipeVersion, forKey: .recipeVersion)
         try c.encodeIfPresent(requestedFraming, forKey: .framing)
         try c.encodeIfPresent(fixedOverlayEdits, forKey: .fixedOverlayEdits)
+        try c.encodeIfPresent(fixedOverlayAvoidOverlap, forKey: .fixedOverlayAvoidOverlap)
         try c.encodeIfPresent(fixedOverlayTemplate, forKey: .fixedOverlayTemplate)
         try c.encodeIfPresent(fixedOverlayStart, forKey: .fixedOverlayStart)
         try c.encodeIfPresent(fixedOverlayDuration, forKey: .fixedOverlayDuration)
@@ -308,6 +310,9 @@ nonisolated struct WizardOptions: Codable, Sendable {
     /// Hand placements of the design's components from the preview (text
     /// boxes and alignments, image positions and widths); nil keeps the design.
     var fixedOverlayEdits: OverlayEdits?
+    /// Moves the design up or down clear of captions and other text on
+    /// screen at the same time; nil leaves it where it was placed.
+    var fixedOverlayAvoidOverlap: Bool?
     /// A saved overlay template used as the watermark instead of the brand
     /// logo (faded, no boxes or effects, over the whole video). Only applies
     /// when `includeWatermark` is on.
@@ -3163,10 +3168,12 @@ actor WizardEngine {
                 emit("Preparing the editable timeline...")
                 let scratch = try await render.makeScratchDirectory()
                 defer { try? FileManager.default.removeItem(at: scratch) }
-                let prepared = try await prepareAssembly(plan: plan, options: options, profile: profile,
+                var prepared = try await prepareAssembly(plan: plan, options: options, profile: profile,
                     database: database, sceneMap: sceneMap, brollCache: &brollCache, batchID: batchID,
                     scratch: scratch, reviewsDub: false, pauseEligibility: pauseEligibility, emit: emit)
                 try await materializeCards(prepared)
+                try await clearOverlayOverlaps(&prepared, voice: nil, options: options, database: database,
+                                               sceneMap: sceneMap, scratch: scratch, emit: emit)
                 try await editorSink(prepared.document)
                 return nil
             }
@@ -4150,6 +4157,8 @@ actor WizardEngine {
         var bumperLog: [String]
         var cutaways: [TimelineClip]
         var finalOverlayBlocks: [OverlayBlockItem]
+        /// The Express overlay among `finalOverlayBlocks`, when there is one.
+        var fixedOverlayID: UUID?
     }
 
     private func assemble(plan: WizardPlan,
@@ -4477,10 +4486,24 @@ actor WizardEngine {
         // this block rides the final compositor pass.
         let totalDuration = document.videoTrack.map { $0.startTime + $0.duration }.max() ?? 0
         var finalOverlayBlocks: [OverlayBlockItem] = []
+        var fixedOverlayID: UUID?
         var foldedWatermarkID: UUID?
-        if let fixedOverlay = WizardFixedOverlay.block(options: options, templates: overlayTemplates,
+        var overlayOptions = options
+        if options.fixedOverlayTemplate != nil {
+            let spoken = plan.clips.reduce(into: [Int64: [ClosedRange<Double>]]()) { spoken, clip in
+                guard let scene = sceneMap[clip.sceneID], clip.end > clip.start else { return }
+                spoken[scene.videoID, default: []].append(clip.start...clip.end)
+            }
+            if let words = await OverlayWords.rendered(options: options, profile: profile.profileName, sources: spoken,
+                                                       templates: overlayTemplates, database: database, ai: ai) {
+                overlayOptions.fixedOverlayTexts = words
+                emit("Overlay words from the footage: \(words.joined(separator: " / "))")
+            }
+        }
+        if let fixedOverlay = WizardFixedOverlay.block(options: overlayOptions, templates: overlayTemplates,
                                                        totalDuration: totalDuration) {
             finalOverlayBlocks.append(fixedOverlay)
+            fixedOverlayID = fixedOverlay.uid
             emit("Overlay '\(fixedOverlay.name)' at \(String(format: "%.1f", fixedOverlay.startTime))s for \(String(format: "%.1f", fixedOverlay.duration))s")
         } else if let name = options.fixedOverlayTemplate, !name.isEmpty {
             emit("Overlay '\(name)' skipped: template missing or empty")
@@ -4557,7 +4580,8 @@ actor WizardEngine {
                                 captionOrdinals: captionOrdinals, cards: cards,
                                 introCard: introCard, outroCard: outroCard,
                                 pendingCards: pendingCards, retainedCards: retainedCards,
-                                bumperLog: bumperLog, cutaways: cutaways, finalOverlayBlocks: finalOverlayBlocks)
+                                bumperLog: bumperLog, cutaways: cutaways, finalOverlayBlocks: finalOverlayBlocks,
+                                fixedOverlayID: fixedOverlayID)
     }
 
     /// Encode the title/outro cards and copy them where the document points.
@@ -4716,13 +4740,21 @@ actor WizardEngine {
     /// The second half of `assemble`: cards, per-cut extraction with the
     /// burn-ins, join or compositor pass, music, Speech Polish, the quality
     /// gate, and the Library record carrying the prepared document.
-    private func renderPrepared(_ prepared: PreparedAssembly,
+    private func renderPrepared(_ unsettled: PreparedAssembly,
                                 music: [(name: String, url: URL)],
                                 options: WizardOptions,
                                 database: Database,
                                 sceneMap: [Int64: SceneRecord],
                                 batchID: String?, selectionTakeID: Int64?, scratch: URL,
                                 emit: @escaping @Sendable (String) -> Void) async throws -> AssemblyResult {
+        var prepared = unsettled
+        // Even generated title/outro videos wait for the approved dub review.
+        try await materializeCards(prepared)
+        // Express voice over: where each recording sits, and its caption lines per cut.
+        let voice = await voiceOverPlan(prepared, options: options, database: database, emit: emit)
+        // Every caption's words and times are known now, so the overlay can be moved clear of them.
+        try await clearOverlayOverlaps(&prepared, voice: voice, options: options, database: database,
+                                       sceneMap: sceneMap, scratch: scratch, emit: emit)
         let plan = prepared.plan
         let profile = prepared.profile
         let document = prepared.document
@@ -4744,10 +4776,6 @@ actor WizardEngine {
         var clipTransitions: [String] = []
 
         let strikeHighlightTracks = prepared.strikeHighlightTracks
-        // Even generated title/outro videos wait for the approved dub review.
-        try await materializeCards(prepared)
-        // Express voice over: where each recording sits, and its caption lines per cut.
-        let voice = await voiceOverPlan(prepared, options: options, database: database, emit: emit)
         // Dubbed clips caption the spoken lines, timed to the synthesized speech.
         let dubClips = Dictionary(uniqueKeysWithValues: document.videoTrack.map { ($0.uid, $0) })
         let dubLinesByJob: [Int: [DubLine]] = Dictionary(uniqueKeysWithValues: jobs.map { job in
@@ -4756,14 +4784,16 @@ actor WizardEngine {
                 return owner.videoFile == job.scene.videoPath && !owner.muted
             })
         })
+        let dubClocks = options.addCaptions
+            ? await DubCaptionTiming.clocks(lines: document.dubLines ?? [], database: database) : [:]
         // Lip sync: each dubbed stretch of raw source gets a take before any
         // clip is cut, cropped or captioned, so the extraction reads the
         // synced picture and every later edit of the reel reuses it.
         var lipSyncTakes: [LipSyncTakes.Substitute] = []
         if options.lipSync == true, document.dub?.enabled == true {
-            let requests = LipSyncTakes.requests(document: document) { clip in
-                clip.videoFile ?? clip.sceneID.flatMap { sceneMap[$0]?.videoPath }
-            }
+            let sourcePath = { (clip: TimelineClip) in clip.videoFile ?? clip.sceneID.flatMap { sceneMap[$0]?.videoPath } }
+            let places = await LipSyncFaces.places(paths: Set(document.videoTrack.compactMap(sourcePath)), database: database)
+            let requests = LipSyncTakes.requests(document: document, places: places, sourcePath: sourcePath)
             if requests.isEmpty {
                 emit("Lip sync: no dubbed speech to sync in this reel")
             } else {
@@ -4795,7 +4825,7 @@ actor WizardEngine {
                                                       scene: job.scene, sceneMap: sceneMap, options: options, cutDocument: cutDocument,
                                                       timing: prepared.pauseTimings[job.index] ?? WizardStrikePauses.timing(for: job.clip, contacts: [], seconds: nil),
                                                       contentBox: contentBoxes[job.index],
-                                                      dubLines: dubLinesByJob[job.index] ?? [],
+                                                      dubLines: dubLinesByJob[job.index] ?? [], dubClocks: dubClocks,
                                                       voiceCaptions: voice?.captions[job.index] ?? [],
                                                       fillerSpans: FillerCutRules.skipped(plan.appliedFillerSpans?[job.scene.videoID] ?? [],
                                                           playing: job.clip.start...max(job.clip.start, job.clip.end)),
@@ -5001,6 +5031,72 @@ actor WizardEngine {
         var placed: [VoiceOverPlacement.Placed] = []
         /// Caption lines by job index, on each cut's own output clock.
         var captions: [Int: [TranscriptSegment]] = [:]
+        /// Where each job's cut starts on the timeline.
+        var starts: [Int: Double] = [:]
+    }
+
+    /// Express's "Avoid overlaps": moves the overlay just far enough up or
+    /// down to clear the captions, name tags and other overlays that are on
+    /// screen while it is, in the render and in the editable document.
+    private func clearOverlayOverlaps(_ prepared: inout PreparedAssembly, voice: VoiceOverPlan?, options: WizardOptions,
+                                      database: Database, sceneMap: [Int64: SceneRecord], scratch: URL,
+                                      emit: @escaping @Sendable (String) -> Void) async throws {
+        guard options.fixedOverlayAvoidOverlap == true, let id = prepared.fixedOverlayID,
+              let index = prepared.finalOverlayBlocks.firstIndex(where: { $0.uid == id }) else { return }
+        let block = prepared.finalOverlayBlocks[index]
+        let window = block.startTime...max(block.startTime, block.endTime)
+        let measure = OverlayMeasure(width: RenderEngine.outputWidth, height: RenderEngine.outputHeight,
+                                     textStyles: prepared.profile.textStyles ?? [], scratch: scratch)
+        let design = measure.boxes(of: [block], within: window)
+        guard !design.isEmpty else { return }
+
+        // Captions, word by word, on the timeline's clock.
+        var obstacles: [OverlayAvoidance.Box] = []
+        if options.addCaptions {
+            let planned = try await MultitrackRenderer(render: render).wizardCaptions(
+                document: prepared.document, scenes: Array(sceneMap.values), profile: prepared.profile,
+                database: database, emit: { _ in })
+            var overlays = planned.overlays
+            for (job, lines) in voice?.captions ?? [:] {
+                guard let start = voice?.starts[job] else { continue }
+                let position = options.captionPositionOverride ?? "auto"
+                let pages = CaptionOverlayPlan.pages(segments: lines, renderers: planned.renderers, sourceStart: 0, speed: 1,
+                    duration: lines.map(\.end).max() ?? 0, position: position,
+                    language: options.effectiveCaptionLanguage ?? "")
+                overlays += try CaptionOverlayPlan.plan(pages: pages, style: planned.renderers.base.style,
+                                                        styles: planned.renderers.styles).overlays.map {
+                    var overlay = $0
+                    overlay.start += start
+                    overlay.end += start
+                    return overlay
+                }
+            }
+            obstacles += await measure.boxes(of: overlays, renderers: planned.renderers, within: window)
+        }
+        // Name tags, headlines and stats already have their places on the document.
+        let finalIDs = Set(prepared.finalOverlayBlocks.map(\.uid))
+        var rest = prepared.document
+        rest.overlayBlocks.removeAll { finalIDs.contains($0.uid) || $0.uid == id }
+        obstacles += measure.boxes(of: rest, within: window)
+        // Brand artwork never moves the overlay, but it is not moved onto it either.
+        let others = prepared.finalOverlayBlocks.filter { $0.uid != id }
+        let brand = measure.boxes(of: others, within: window)
+            + prepared.brandOverlays.compactMap { measure.box(of: $0, window: window) }
+        try Task.checkCancellation()
+
+        switch OverlayAvoidance.resolve(design: design, obstacles: obstacles, brand: brand,
+                                        frame: measure.frame(safeArea: options.resolvedSafeArea)) {
+        case .clear: return
+        case .blocked:
+            emit("Overlay '\(block.name)' overlaps other text and there is no free space to move it to")
+        case .move(let dy):
+            let moved = WizardFixedOverlay.moved(block.composition, dx: 0, dy: Double(dy) / Double(measure.height))
+            prepared.finalOverlayBlocks[index].composition = moved
+            if let saved = prepared.document.overlayBlocks.firstIndex(where: { $0.uid == id }) {
+                prepared.document.overlayBlocks[saved].composition = moved
+            }
+            emit("Overlay '\(block.name)' moved \(dy < 0 ? "up" : "down") \(Int((abs(dy) / CGFloat(measure.height) * 100).rounded()))% to clear other text")
+        }
     }
 
     /// Express voice over (docs/Express-Voice-Over-Plan.md): the project's
@@ -5068,6 +5164,7 @@ actor WizardEngine {
         }
         var plan = VoiceOverPlan(placed: VoiceOverPlacement.place(takes, in: cuts.map(\.cut)))
         guard !plan.placed.isEmpty else { return nil }
+        plan.starts = Dictionary(cuts.map { ($0.job, $0.cut.reelStart) }, uniquingKeysWith: { first, _ in first })
         if options.addCaptions {
             // On the joined reel's clock, where a crossfade has pulled the later
             // cuts earlier: the words stay under the voice across the join.
@@ -5087,6 +5184,7 @@ actor WizardEngine {
                                     scene: SceneRecord, sceneMap: [Int64: SceneRecord] = [:],
                                     options: WizardOptions, cutDocument: TimelineDocument, timing: WizardStrikePauses.Timing,
                                     contentBox: RenderEngine.ContentBox?, dubLines: [DubLine] = [],
+                                    dubClocks: [UUID: [TranscriptWord]] = [:],
                                     voiceCaptions: [TranscriptSegment] = [],
                                     fillerSpans: [ClosedRange<Double>] = [],
                                     captionStyle: CaptionStyle, captionFallbacks: WizardCaptionFallbackLog,
@@ -5151,7 +5249,7 @@ actor WizardEngine {
                 speakerStyles: profile.speakerCaptionStyles(runStyleID: options.captionStyleID))
             let captionSpeed = clip.speed
             let dubbed = DubPlanning.captionSegments(lines: dubLines, sourceStart: clip.start, sourceEnd: clip.end,
-                                                    speed: captionSpeed)
+                                                    speed: captionSpeed, words: dubClocks)
             let sourceSegments: [TranscriptSegment]
             if !dubbed.isEmpty {
                 sourceSegments = dubbed

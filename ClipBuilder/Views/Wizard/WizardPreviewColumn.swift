@@ -36,6 +36,12 @@ struct WizardPreviewColumn: View {
     var onPlaceFocusFrame: ((FreeCropRect?) -> Void)? = nil
     /// The clip and moment the still shows.
     let pinned: WizardPreviewMoment
+    /// The kept footage of the reel on show and the playhead in it, for
+    /// "Avoid overlaps": which captions play while the overlay is up.
+    var reel: [WizardPreviewClip] = []
+    var playhead: Double = 0
+    /// How far "Avoid overlaps" moves the overlay, as a fraction of the height.
+    @State private var overlayShift = 0.0
     @State private var model: WizardPreviewModel
     @State private var reloadID = 0
     @State private var loadedContentKey: ContentKey?
@@ -45,8 +51,10 @@ struct WizardPreviewColumn: View {
          onMove: ((PreviewElement, CustomPosition) -> Void)? = nil,
          onPlaceOverlay: ((OverlayComponent, CGRect) -> Void)? = nil,
          onPlaceFocusFrame: ((FreeCropRect?) -> Void)? = nil,
-         pinned: WizardPreviewMoment) {
+         pinned: WizardPreviewMoment, reel: [WizardPreviewClip] = [], playhead: Double = 0) {
         self.pinned = pinned
+        self.reel = reel
+        self.playhead = playhead
         self.scenes = scenes
         self.clips = clips
         self.options = options
@@ -109,12 +117,47 @@ struct WizardPreviewColumn: View {
             time: previewTime.map { ($0 * 20).rounded() / 20 })
     }
 
+    /// The overlay is checked against what plays with it.
+    private var avoidsOverlap: Bool {
+        options.fixedOverlayAvoidOverlap == true && options.fixedOverlayTemplate != nil && !reel.isEmpty
+    }
+
+    /// The options this still is drawn with: with "Avoid overlaps" on, the
+    /// overlay shows only while it is on screen in the reel.
+    private var shownOptions: WizardOptions {
+        guard avoidsOverlap else { return options }
+        let start = options.fixedOverlayStart ?? 0
+        let end = options.fixedOverlayDuration.map { start + $0 } ?? .infinity
+        guard playhead < start || playhead >= end else { return options }
+        var hidden = options
+        hidden.fixedOverlayTemplate = nil
+        return hidden
+    }
+
+    /// Sample captions of people who are not talking would cover the
+    /// overlay in the still but not in the reel.
+    private var shownSpeakers: Set<String> { avoidsOverlap ? [] : Set(speakerKeys) }
+
+    private struct AvoidanceKey: Equatable {
+        var visual: PreviewKey
+        var reel: [WizardPreviewClip]
+        var transcriptVersion: Int
+    }
+
+    /// Everything that changes where the overlay is moved to; not the playhead.
+    private var avoidanceKey: AvoidanceKey? {
+        guard avoidsOverlap, let record = reel.first?.scene else { return nil }
+        let visual = PreviewKey(options: options, scene: record, profile: profile, contentRevision: 0,
+                                overlayTexts: options.fixedOverlayTexts ?? [], time: 0)
+        return AvoidanceKey(visual: visual, reel: reel, transcriptVersion: store.transcriptCountsVersion)
+    }
+
     private func key(overlayTexts: [String]) -> PreviewKey? {
         guard let record = previewRecord else { return nil }
-        return PreviewKey(options: options, scene: record, profile: profile,
+        return PreviewKey(options: shownOptions, scene: record, profile: profile,
                           contentRevision: model.contentRevision, overlayTexts: overlayTexts, time: previewTime,
-                          shownSpeakers: Set(speakerKeys), captionOrdinals: captionOrdinals,
-                          chosenSubject: currentClip?.chosenSubject)
+                          shownSpeakers: shownSpeakers, captionOrdinals: captionOrdinals,
+                          chosenSubject: currentClip?.chosenSubject, overlayShift: avoidsOverlap ? overlayShift : 0)
     }
 
     var body: some View {
@@ -143,6 +186,13 @@ struct WizardPreviewColumn: View {
             .onChange(of: loadedContentKey) { _, _ in refresh() }
             // The cache key includes the text snapshot used by the next render.
             .onChange(of: key(overlayTexts: []), initial: true) { _, _ in refresh() }
+            .task(id: avoidanceKey) {
+                guard avoidanceKey != nil, let database = store.database else { overlayShift = 0; return }
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                let shift = await OverlayAvoidancePreview.shift(options: options, profile: profile, reel: reel, database: database)
+                if !Task.isCancelled { overlayShift = shift }
+            }
             // Typed replacement texts re-render after a short pause.
             .task(id: options.fixedOverlayTexts ?? []) {
                 try? await Task.sleep(for: .milliseconds(400))
@@ -255,8 +305,9 @@ struct WizardPreviewColumn: View {
               var scene = model.scene, let key = key(overlayTexts: options.fixedOverlayTexts ?? []) else { return }
         scene.captionOrdinals = captionOrdinals ?? scene.captionOrdinals
         model.update(key: key) {
-            .init(scene: scene, options: options, profile: profile, templates: model.templates,
-                  frameData: Data(), shownSpeakers: speakerKeys.isEmpty ? nil : Set(speakerKeys))
+            .init(scene: scene, options: shownOptions, profile: profile, templates: model.templates,
+                  frameData: Data(), shownSpeakers: avoidsOverlap || speakerKeys.isEmpty ? nil : shownSpeakers,
+                  overlayShift: avoidsOverlap ? overlayShift : 0)
         }
     }
 }

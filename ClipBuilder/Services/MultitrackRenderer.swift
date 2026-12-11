@@ -1129,26 +1129,11 @@ actor MultitrackRenderer {
 
         // A Wizard document carries its run's caption style, language, safe
         // area and placement; a Builder document has none and uses the profile.
-        let captionProfile = document.captionStyleID.map { profile.withCaptionStyle(id: $0) } ?? profile
-        let captionLanguage: String? = if let language = document.captionLanguage {
-            language.isEmpty ? nil : language
-        } else {
-            profile.captionLanguages.first
-        }
-        let captionSafeArea = document.captionSafeAreaOnly == true
-            ? PlatformSafeArea.resolve(platforms: document.captionSafeAreaPlatforms ?? document.renderSettings.platformSafeArea.platforms,
-                                       aspectRatio: document.renderSettings.aspectRatio)
-            : PlatformSafeArea.resolve(document.renderSettings)
-        let captionRenderer = CaptionRenderer(videoWidth: Self.width, videoHeight: Self.height,
-                                              style: captionProfile.captions.applyingSharedStyle(profile.textStyles ?? []),
-                                              safeArea: captionSafeArea, safeAreaOnly: document.captionSafeAreaOnly == true)
-        let captionRenderers = CaptionRendererSet(base: captionRenderer,
-            speakerStyles: captionProfile.speakerCaptionStyles(runStyleID: document.captionStyleID))
-        let wizardCaptions = document.captionPosition.map { run in
-            WizardCaptionPlacement(runPosition: run,
-                                   defaultClipPosition: run == "auto" ? captionProfile.captions.position : run,
-                                   speakerPositions: document.speakerCaptionPositions ?? [:])
-        }
+        let captionSetup = Self.captionSetup(document: document, profile: profile)
+        let captionProfile = captionSetup.profile
+        let captionLanguage = captionSetup.language
+        let captionRenderers = captionSetup.renderers
+        let wizardCaptions = captionSetup.placement
         let captionCache = CaptionPNGCache(renderers: captionRenderers, directory: scratch)
         let captionEvidence = CaptionSpeakerEvidenceMemo(database: database)
         let segmentDedupe = SegmentDedupe()
@@ -1158,11 +1143,16 @@ actor MultitrackRenderer {
         // change paging or the input-limit fallback; segments take their
         // slice. Builder documents keep planning per segment.
         let cutCaptions: [CutCaptionPlan]? = if let wizardCaptions {
-            try await planCutCaptions(Self.captionCuts(clips), document: document, database: database,
+            try await planCutCaptions(Self.captionCuts(clips), document: document, scenes: scenes, database: database,
                 captionLanguage: captionLanguage, captionRenderers: captionRenderers,
                 wizardCaptions: wizardCaptions,
                 captionStyle: captionProfile.captions.applyingSharedStyle(profile.textStyles ?? []),
                 captionEvidence: captionEvidence, emit: emit)
+        } else { nil }
+        // A Builder document captions its dub too, unless it asks for
+        // captions in another language.
+        let dubCaptions: DubCaptions? = if wizardCaptions == nil, Self.captionsFollowDub(document) {
+            await DubCaptions(document: document, scenes: scenes, database: database)
         } else { nil }
 
         // Text and image overlays — pre-rendered to full-frame PNGs and
@@ -1275,7 +1265,7 @@ actor MultitrackRenderer {
                                          scratch: scratch, database: database,
                                          captionLanguage: captionLanguage,
                                          captionRenderers: captionRenderers, wizardCaptions: wizardCaptions,
-                                         cutCaptions: cutCaptions,
+                                         cutCaptions: cutCaptions, dubCaptions: dubCaptions,
                                          captionCache: captionCache, captionEvidence: captionEvidence,
                                          dedupe: segmentDedupe,
                                          captionStyle: captionProfile.captions.applyingSharedStyle(profile.textStyles ?? []),
@@ -2680,6 +2670,46 @@ actor MultitrackRenderer {
         var speakerPositions: [String: String]
     }
 
+    /// What a document's captions are drawn with.
+    private static func captionSetup(document: TimelineDocument, profile: BrandProfile)
+        -> (profile: BrandProfile, language: String?, renderers: CaptionRendererSet, placement: WizardCaptionPlacement?) {
+        let captionProfile = document.captionStyleID.map { profile.withCaptionStyle(id: $0) } ?? profile
+        let captionLanguage: String? = if let language = document.captionLanguage {
+            language.isEmpty ? nil : language
+        } else {
+            profile.captionLanguages.first
+        }
+        let captionSafeArea = document.captionSafeAreaOnly == true
+            ? PlatformSafeArea.resolve(platforms: document.captionSafeAreaPlatforms ?? document.renderSettings.platformSafeArea.platforms,
+                                       aspectRatio: document.renderSettings.aspectRatio)
+            : PlatformSafeArea.resolve(document.renderSettings)
+        let captionRenderer = CaptionRenderer(videoWidth: Self.width, videoHeight: Self.height,
+                                              style: captionProfile.captions.applyingSharedStyle(profile.textStyles ?? []),
+                                              safeArea: captionSafeArea, safeAreaOnly: document.captionSafeAreaOnly == true)
+        let captionRenderers = CaptionRendererSet(base: captionRenderer,
+            speakerStyles: captionProfile.speakerCaptionStyles(runStyleID: document.captionStyleID))
+        let wizardCaptions = document.captionPosition.map { run in
+            WizardCaptionPlacement(runPosition: run,
+                                   defaultClipPosition: run == "auto" ? captionProfile.captions.position : run,
+                                   speakerPositions: document.speakerCaptionPositions ?? [:])
+        }
+        return (captionProfile, captionLanguage, captionRenderers, wizardCaptions)
+    }
+
+    /// Every caption a Wizard document burns in, on the timeline's clock:
+    /// what the Express overlay is moved clear of.
+    func wizardCaptions(document: TimelineDocument, scenes: [SceneRecord], profile: BrandProfile, database: Database,
+                        emit: @escaping @Sendable (String) -> Void) async throws
+        -> (overlays: [CaptionOverlayPlan.Overlay], renderers: CaptionRendererSet) {
+        let setup = Self.captionSetup(document: document, profile: profile)
+        guard let placement = setup.placement else { return ([], setup.renderers) }
+        let plans = try await planCutCaptions(Self.captionCuts(Self.resolveClips(document: document, scenes: scenes)),
+            document: document, scenes: scenes, database: database, captionLanguage: setup.language, captionRenderers: setup.renderers,
+            wizardCaptions: placement, captionStyle: setup.renderers.base.style,
+            captionEvidence: CaptionSpeakerEvidenceMemo(database: database), emit: emit)
+        return (plans.flatMap(\.overlays), setup.renderers)
+    }
+
     /// Where brand layers show: the main-track footage, merged where clips
     /// touch, without bumpers, cutaways or the Wizard's title/outro cards.
     nonisolated static func brandLayerSpans(document: TimelineDocument, totalDuration: Double) -> [Range<Double>] {
@@ -2799,6 +2829,15 @@ actor MultitrackRenderer {
         }
     }
 
+    /// A dubbed document's captions say the dub, unless the document's own
+    /// caption language is a different one.
+    nonisolated static func captionsFollowDub(_ document: TimelineDocument) -> Bool {
+        guard let dub = document.dub, dub.enabled, document.dubLines?.isEmpty == false else { return false }
+        guard let language = document.captionLanguage, !language.isEmpty else { return true }
+        func base(_ code: String) -> String? { Locale(identifier: code).language.languageCode?.identifier }
+        return base(language) == base(dub.language)
+    }
+
     /// One cut's planned captions in timeline seconds; `complete` is false
     /// when its transcript could not be read.
     nonisolated struct CutCaptionPlan: Sendable {
@@ -2808,28 +2847,23 @@ actor MultitrackRenderer {
     }
 
     /// Captions for each Wizard cut over its whole extent, from the
-    /// reviewed dub lines when the document is dubbed (the Wizard's
-    /// `DubPlanning.captionSegments`), else from the transcript.
-    private func planCutCaptions(_ cuts: [CaptionCut], document: TimelineDocument, database: Database, captionLanguage: String?,
+    /// dub as it is heard when the document is dubbed (`DubCaptions`, like the
+    /// Wizard's extraction), else from the transcript.
+    private func planCutCaptions(_ cuts: [CaptionCut], document: TimelineDocument, scenes: [SceneRecord], database: Database, captionLanguage: String?,
                                  captionRenderers: CaptionRendererSet, wizardCaptions: WizardCaptionPlacement,
                                  captionStyle: CaptionStyle, captionEvidence: CaptionSpeakerEvidenceMemo,
                                  emit: @escaping @Sendable (String) -> Void) async throws -> [CutCaptionPlan] {
-        let owners = Dictionary(document.videoTrack.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
-        let dubLines = document.dub == nil ? [] : (document.dubLines ?? [])
+        let dub = await DubCaptions(document: document, scenes: scenes, database: database)
         var plans: [CutCaptionPlan] = []
         for cut in cuts {
             try Task.checkCancellation()
-            let videoFile = document.videoTrack[safe: cut.documentIndex]?.videoFile
+            let videoFile = dub.files[safe: cut.documentIndex] ?? nil
             // A hold-only preview samples the caption at one source frame,
             // then keeps that caption for the stationary output window.
             let captionDuration = cut.timing.plannedDuration > 1e-9 ? cut.timing.plannedDuration : 1.0 / 30
             let captionSourceEnd = cut.sourceStart + captionDuration * cut.speed
-            let lines = dubLines.filter { line in
-                guard let owner = owners[line.clipUID] else { return false }
-                return owner.hold != true && owner.videoFile == videoFile && !owner.muted
-            }
-            let dubbed = DubPlanning.captionSegments(lines: lines, sourceStart: cut.sourceStart,
-                                                     sourceEnd: captionSourceEnd, speed: cut.speed)
+            let dubbed = dub.segments(file: videoFile, timeline: cut.start..<cut.end, sourceStart: cut.sourceStart,
+                                      sourceEnd: captionSourceEnd, speed: cut.speed)
             let rows: [TranscriptSegment]
             if !dubbed.isEmpty {
                 rows = dubbed
@@ -2895,6 +2929,7 @@ actor MultitrackRenderer {
                                captionRenderers: CaptionRendererSet,
                                wizardCaptions: WizardCaptionPlacement? = nil,
                                cutCaptions: [CutCaptionPlan]? = nil,
+                               dubCaptions: DubCaptions? = nil,
                                captionCache: CaptionPNGCache,
                                captionEvidence: CaptionSpeakerEvidenceMemo,
                                dedupe: SegmentDedupe,
@@ -2960,13 +2995,20 @@ actor MultitrackRenderer {
             let sourceStart = clip.transcriptStart(at: segment.start)
             let sourceEnd = sourceStart + segment.duration * clip.speed
             let rows: [TranscriptSegment]
-            do {
-                rows = try await database.transcriptSegments(videoID: videoID,
-                    start: sourceStart, end: sourceEnd, language: captionLanguage)
-            } catch {
-                try Task.checkCancellation()
-                segmentComplete = false
-                continue
+            let videoFile = dubCaptions?.files[safe: clip.documentIndex] ?? nil
+            if let dubCaptions, dubCaptions.speaks(file: videoFile,
+                                                   timeline: clip.startTime..<(clip.startTime + max(0, clip.duration))) {
+                rows = dubCaptions.segments(file: videoFile, timeline: segment.start..<segment.end,
+                    sourceStart: sourceStart, sourceEnd: sourceEnd, speed: clip.speed)
+            } else {
+                do {
+                    rows = try await database.transcriptSegments(videoID: videoID,
+                        start: sourceStart, end: sourceEnd, language: captionLanguage)
+                } catch {
+                    try Task.checkCancellation()
+                    segmentComplete = false
+                    continue
+                }
             }
             // A Wizard document places captions like its extraction: the run's
             // position unless this clip was moved in the Builder, per speaker

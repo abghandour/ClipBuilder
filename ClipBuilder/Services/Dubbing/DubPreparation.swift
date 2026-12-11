@@ -123,8 +123,7 @@ nonisolated enum DubPreparation {
         let people = try await database.fetchPeople()
         let genders = Dictionary(uniqueKeysWithValues: people.map { ($0.key, DubVoiceGender.inferred(from: $0.descriptor)) })
         var prepared = try await synthesize(document: document, rows: rows, turns: turns,
-                                             settings: settings, speech: speech, genders: genders, database: database,
-                                             preview: settings.engine == .elevenLabs, log: log)
+                                             settings: settings, speech: speech, genders: genders, database: database, log: log)
         prepared.speakerNames = Dictionary(uniqueKeysWithValues: people.map { ($0.key, $0.displayName) })
         prepared.speakerChoices = choices
         prepared.speakerGenders = genders
@@ -142,7 +141,7 @@ nonisolated enum DubPreparation {
     /// Best installed voices go out first (they arrive ranked), one per
     /// speaker, round-robin within the speaker's gender: a male speaker never
     /// gets a female voice or the reverse, even a remembered one, as long as a
-    /// voice of his or her gender is installed. Unknown genders use any voice.
+    /// voice of his or her gender is installed. A remembered clone always stays. Unknown genders use any voice.
     static func assigningVoices(lines: [DubLine], settings: DubSettings,
                                installed: [DubSynthesizer.Voice],
                                genders: [String: DubVoiceGender] = [:]) throws -> DubSettings {
@@ -156,7 +155,9 @@ nonisolated enum DubPreparation {
             let gender = genders[key] ?? .unknown
             var pool = installed.filter { gender == .unknown || $0.gender == gender }
             if pool.isEmpty { pool = installed }
-            if !pool.contains(where: { $0.identifier == result.voices[key] }) {
+            // A clone was chosen by hand, and often has no gender on ElevenLabs.
+            let keeps = installed.contains { $0.identifier == result.voices[key] && $0.isCloned }
+            if !keeps, !pool.contains(where: { $0.identifier == result.voices[key] }) {
                 let index = next[gender, default: 0]
                 result.voices[key] = pool[index % pool.count].identifier
                 next[gender] = index + 1

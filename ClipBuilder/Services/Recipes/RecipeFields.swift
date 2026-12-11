@@ -43,7 +43,8 @@ nonisolated enum RecipeFields {
             ("fixedOverlayEnabled", "Text overlay"), ("fixedOverlayTemplate", "Overlay design"),
             ("fixedOverlayStart", "Overlay start"), ("fixedOverlayDuration", "Overlay length"),
             ("fixedOverlayTextsJoined", "Overlay text"), ("fixedOverlayPosition", "Overlay position"),
-            ("fixedOverlayEdits", "Overlay edits"), ("includeWatermark", "Watermark"),
+            ("fixedOverlayEdits", "Overlay edits"), ("fixedOverlayAvoidOverlap", "Avoid overlaps"),
+            ("includeWatermark", "Watermark"),
             ("watermarkOverlayTemplate", "Watermark design"), ("watermarkOpacity", "Watermark opacity"),
         ])
         add(.package, [

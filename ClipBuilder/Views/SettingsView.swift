@@ -828,6 +828,8 @@ private struct AISettingsTab: View {
     @State private var elevenLabsKey = ""
     @State private var elevenLabsResult: String?
     @State private var elevenLabsBusy = false
+    /// Models this account can speak with; nil until known.
+    @State private var elevenLabsModels: Set<String>?
     @State private var elevenLabsAction: ElevenLabsAction?
 
     private enum ElevenLabsAction: Equatable {
@@ -1026,16 +1028,27 @@ private struct AISettingsTab: View {
                         var settings = store.settings.ai.elevenLabs ?? ElevenLabsSettings()
                         settings.model = $0
                         store.settings.ai.elevenLabs = settings
+                        store.saveSettings()
+                        // An open dub review counts credits by the saved model.
+                        NotificationCenter.default.post(name: ElevenLabsVoices.settingsChanged, object: nil)
                     }
                 )) {
+                    if showsElevenLabsV4 { Text("Eleven v4").lineLimit(1).fixedSize().tag("eleven_v4") }
                     Text("Multilingual v2").lineLimit(1).fixedSize().tag("eleven_multilingual_v2")
                     Text("Flash v2.5").lineLimit(1).fixedSize().tag("eleven_flash_v2_5")
                     Text("Turbo v2.5").lineLimit(1).fixedSize().tag("eleven_turbo_v2_5")
                 }
                 .labelsHidden()
             }
+            FormCaption("Used for dubs, dub review and voice samples."
+                + (showsElevenLabsV4 ? " Eleven v4 is ElevenLabs' newest, with the closest clones." : ""))
             FormCaption("The transcription model is chosen in General › Transcription.")
         }
+    }
+
+    /// Hidden only once the account is known not to have it.
+    private var showsElevenLabsV4: Bool {
+        elevenLabsModels?.contains("eleven_v4") != false || store.settings.ai.elevenLabs?.model == "eleven_v4"
     }
 
     @ViewBuilder private func providerPane(_ provider: AICatalog.Provider) -> some View {
@@ -1089,6 +1102,13 @@ private struct AISettingsTab: View {
             }
             .formStyle(.grouped)
         }
+        .task {
+            guard let key = try? ElevenLabsKeychain().read(), !key.isEmpty else { return }
+            // Keys without the models permission answer with an error: all models stay listed.
+            let models = try? await ElevenLabsClient(apiKey: key).speechModels()
+            // A key saved meanwhile has its own answer.
+            if !Task.isCancelled, key == (try? ElevenLabsKeychain().read()) { elevenLabsModels = models }
+        }
         .task(id: elevenLabsAction) { await updateElevenLabs() }
         .task {
             do {
@@ -1125,6 +1145,7 @@ private struct AISettingsTab: View {
             case .remove:
                 try keychain.write(nil)
                 elevenLabsKey = ""
+                elevenLabsModels = nil
                 elevenLabsResult = "Add your ElevenLabs key in Settings > AI"
                 await ElevenLabsVoiceCache.shared.invalidate()
             case .save, .check:
@@ -1134,6 +1155,12 @@ private struct AISettingsTab: View {
                 elevenLabsResult = key.isEmpty ? "Add your ElevenLabs key in Settings > AI" : "Key saved securely on this Mac."
                 await ElevenLabsVoiceCache.shared.invalidate()
                 try Task.checkCancellation()
+                elevenLabsModels = nil
+                if !key.isEmpty {
+                    let models = try? await ElevenLabsClient(apiKey: key).speechModels()
+                    try Task.checkCancellation()
+                    elevenLabsModels = models
+                }
                 if case .check = action {
                     let subscription = try await ElevenLabsSubscriptionCache.shared.refresh()
                     try Task.checkCancellation()

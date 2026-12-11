@@ -18,6 +18,8 @@ actor DubSynthesizer {
         var isCloned = false
         /// When the account's voice was made; nil for stock voices.
         var createdAt: Date? = nil
+        /// An ElevenLabs clone this app made, as opposed to one made on elevenlabs.io.
+        var madeInClipBuilder = false
         var id: String { identifier }
 
         /// Novelty voices (Bells, Boing, Zarvox…) never dub anyone.

@@ -58,7 +58,7 @@ nonisolated enum CaptionOverlayPlan {
                       speakerPositions: ((String?) -> String)? = nil) -> [Page] {
         guard speed.isFinite, speed > 0 else { return [] }
         let speakers = CaptionSpeakerColors.Sorted(turns: speakerTurns, rows: speakerRows)
-        return segments.flatMap { segment -> [Page] in
+        let pages = segments.flatMap { segment -> [Page] in
             let (renderer, styleID) = renderers.renderer(for: segment, speakers: speakers)
             let color = renderer.style.resolvedSpeakerColors
                 ? CaptionSpeakerColors.color(for: segment, sorted: speakers) : nil
@@ -79,6 +79,24 @@ nonisolated enum CaptionOverlayPlan {
                 return Page(caption: page, position: resolvedPosition, language: language, textColor: color, streamID: streamID,
                             windowStart: 0, windowEnd: duration, styleID: styleID)
             }
+        }
+        return held(pages) { id in
+            (id.flatMap { renderers.styles[$0] } ?? renderers.base.style).resolvedPageHold
+        }
+    }
+
+    /// Keeps a page up through a pause: until the next page comes in, or
+    /// for its style's hold after the last word.
+    static func held(_ pages: [Page], hold: (String?) -> Double) -> [Page] {
+        let starts = pages.map(\.caption.start).sorted()
+        return pages.map { page in
+            let seconds = hold(page.styleID)
+            guard seconds > 0 else { return page }
+            // A page that begins before this one ends overlaps it already.
+            let next = starts.first { $0 > page.caption.start + 0.000_001 } ?? .infinity
+            var page = page
+            page.caption.end = max(page.caption.end, min(next, page.caption.end + seconds))
+            return page
         }
     }
 
@@ -146,7 +164,7 @@ nonisolated enum CaptionOverlayPlan {
                                 ? baseRaster.text.split(whereSeparator: \.isWhitespace).count : visible
                         }
                         else { raster.text = prefix + suffix }
-                        if !fixedReveal || (style.emphasisDecor?.resolvedFitLineMinimumScale == nil && baseRaster.alternateEmphasis.isEmpty) {
+                        if !fixedReveal || (style.resolvedRowFit == nil && style.emphasisDecor?.resolvedFitLineMinimumScale == nil && baseRaster.alternateEmphasis.isEmpty) {
                             raster.emphasis = baseRaster.emphasis.filter { $0 < visible }
                             raster.alternateEmphasis = baseRaster.alternateEmphasis.filter { $0 < visible }
                         }

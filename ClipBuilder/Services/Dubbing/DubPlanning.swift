@@ -124,12 +124,34 @@ nonisolated enum DubPlanning {
     /// transcript's timing: each line's caption spans exactly its audible
     /// duration (in source seconds at the clip's speed), so the word reveal
     /// keeps pace with the voice. Lines are keyed by the clip's source range.
-    static func captionSegments(lines: [DubLine], sourceStart: Double, sourceEnd: Double,
-                                speed: Double) -> [TranscriptSegment] {
+    /// `words` are the lines' own word clocks (`DubCaptionTiming`), in seconds
+    /// from each line's start. `includingStarted` keeps a line already being
+    /// spoken where the range begins, until the next one starts.
+    static func captionSegments(lines: [DubLine], sourceStart: Double, sourceEnd: Double, speed: Double,
+                                words: [UUID: [TranscriptWord]] = [:],
+                                includingStarted: Bool = false) -> [TranscriptSegment] {
         guard speed.isFinite, speed > 0 else { return [] }
-        return lines.filter { $0.sourceStart >= sourceStart - 0.01 && $0.sourceStart < sourceEnd && $0.duration > 0 }
+        let first = sourceStart - 0.01
+        let spoken = lines.filter { $0.duration > 0 && $0.sourceStart < sourceEnd }
             .sorted { $0.sourceStart < $1.sourceStart }
-            .map { TranscriptSegment(start: $0.sourceStart, end: $0.sourceStart + $0.duration * speed, text: $0.text, words: nil) }
+        let next = spoken.first { $0.sourceStart >= first }?.sourceStart ?? .infinity
+        var seen: Set<String> = []
+        return spoken.compactMap { line in
+            var end = line.sourceStart + line.duration * speed
+            if line.sourceStart < first {
+                end = min(end, next)
+                guard includingStarted, end > sourceStart else { return nil }
+            }
+            // A moment the reel plays twice brings its line twice.
+            guard seen.insert("\(line.sourceStart)|\(line.text)").inserted else { return nil }
+            let clock = words[line.id]?.map { word in
+                var word = word
+                word.start = line.sourceStart + word.start * speed
+                word.end = line.sourceStart + word.end * speed
+                return word
+            }
+            return TranscriptSegment(start: line.sourceStart, end: end, text: line.text, words: clock)
+        }
     }
 
     /// What the review sheet calls a speaker key with no roster name.

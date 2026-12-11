@@ -21,6 +21,12 @@ nonisolated enum ElevenLabsVoices {
         return id.isEmpty ? nil : id
     }
 
+    /// Clones made here carry a `source` label and a name suffix; either one
+    /// says so, since someone may rename the voice on elevenlabs.io.
+    static func madeInClipBuilder(_ voice: ElevenLabsVoice) -> Bool {
+        voice.labels?["source"] == "clip-builder" || voice.name.hasSuffix(cloneNameSuffix)
+    }
+
     static func voices(from voices: [ElevenLabsVoice], language: String) -> [DubSynthesizer.Voice] {
         DubSynthesizer.ranked(voices.map { voice in
             let gender: DubVoiceGender
@@ -37,7 +43,8 @@ nonisolated enum ElevenLabsVoices {
             return .init(identifier: identifierPrefix + voice.voiceID, language: language,
                          name: name + (cloned ? " (cloned)" : ""), quality: 3, gender: gender,
                          isCloned: cloned,
-                         createdAt: cloned ? voice.createdAtUnix.map { Date(timeIntervalSince1970: TimeInterval($0)) } : nil)
+                         createdAt: cloned ? voice.createdAtUnix.map { Date(timeIntervalSince1970: TimeInterval($0)) } : nil,
+                         madeInClipBuilder: cloned && madeInClipBuilder(voice))
         })
     }
 }

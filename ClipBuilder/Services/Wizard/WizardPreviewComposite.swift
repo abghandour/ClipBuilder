@@ -93,6 +93,8 @@ nonisolated enum WizardPreviewComposite {
         /// moment's speaker on top when listed. Speech with no person always shows.
         var shownSpeakers: Set<String>? = nil
         var cellFrames: [String: Data] = [:]
+        /// How far "Avoid overlaps" moves the overlay down, as a fraction of the height.
+        var overlayShift: Double = 0
     }
 
     enum PreviewError: LocalizedError {
@@ -198,7 +200,8 @@ nonisolated enum WizardPreviewComposite {
                     try draw(png)
                 }
             }
-            if let block = WizardFixedOverlay.block(options: options, templates: input.templates, totalDuration: duration) {
+            if var block = WizardFixedOverlay.block(options: options, templates: input.templates, totalDuration: duration) {
+                block.composition = WizardFixedOverlay.moved(block.composition, dx: 0, dy: input.overlayShift)
                 try drawBlock(block, at: previewTime)
                 if let box = WizardFixedOverlay.bounds(of: block.composition, canvasAspect: settings.aspectRatio) {
                     layout.overlay = CGRect(x: box.minX * canvas.width, y: box.minY * canvas.height,
@@ -227,6 +230,7 @@ nonisolated enum WizardPreviewComposite {
                                                          center: custom, canvasAspect: settings.aspectRatio)
                     layout.overlayShift = CGPoint(x: shift.x * canvas.width, y: shift.y * canvas.height)
                 }
+                layout.overlayShift.y += input.overlayShift * canvas.height
             }
             let style = input.profile.renderCaptionStyle(id: options.captionStyleID)
             if options.addCaptions {

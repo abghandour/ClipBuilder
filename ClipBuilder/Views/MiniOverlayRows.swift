@@ -218,6 +218,13 @@ struct MiniOverlayRows: View {
                 }
                 FormCaption("The overlay starts this many seconds into the finished video and stays on for the whole video unless you give it a length.")
                     .lineLimit(nil)
+                MiniRow("Avoid overlaps") {
+                    Toggle("Avoid overlaps", isOn: $settings.overlayAvoidOverlap)
+                        .toggleStyle(.checkbox)
+                        .help("Move the overlay clear of text on screen at the same time")
+                }
+                FormCaption("Moves the overlay up or down just enough to clear captions, name tags and other text. Only what is on screen at the same time counts.")
+                    .lineLimit(nil)
             }
             .onAppear {
                 // A remembered design that was renamed or removed falls back to the first one.
@@ -272,9 +279,20 @@ struct MiniOverlayRows: View {
             }
         }
         if !texts.isEmpty {
-            FormCaption("These are the texts the overlay lets the AI Wizard replace. Edit them here; the other items keep their words.")
+            if let key = Self.wordsKey(settings: settings, videoIDs: videoIDs, profile: store.activeProfile.profileName) {
+                MiniRow("") { OverlayWordsButton(key: key) { settings.overlayTexts = $0 } }
+            }
+            FormCaption("These words are filled in from the video, and stay as you type them.")
                 .lineLimit(nil)
         }
+    }
+
+    /// What the overlay's words are filled in for; nil with no overlay or no replaceable words.
+    static func wordsKey(settings: MiniWizardSettings, videoIDs: [Int64], profile: String) -> OverlayWords.Key? {
+        guard settings.overlay,
+              let template = OverlayTextFill.template(named: settings.overlayTemplate, in: OverlayTemplateStore.list()) else { return nil }
+        let design = WizardFixedOverlay.dynamicTexts(in: template.composition)
+        return design.isEmpty ? nil : .init(profile: profile, template: template.name, design: design, videoIDs: videoIDs)
     }
 
     private var overlayTemplates: [OverlayTemplate] {

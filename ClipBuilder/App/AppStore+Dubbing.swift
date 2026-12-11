@@ -97,8 +97,7 @@ extension AppStore {
                     } else {
                         log("Dub line \(index + 1) of \(lines.count)")
                         line = try await DubPreparation.fit(line, slot: slots[line.id] ?? 0,
-                            overlapping: overlaps.contains(line.id), speech: speech, database: database,
-                            preview: settings.engine == .elevenLabs)
+                            overlapping: overlaps.contains(line.id), speech: speech, database: database)
                     }
                     result.append(line)
                     log("PROGRESS: \(Double(index + 1) / Double(lines.count))")

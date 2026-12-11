@@ -24,11 +24,13 @@ nonisolated enum LipSyncTakes {
         var identity: String? = nil
         /// What the take's key and reuse compare.
         var spoken: String { identity ?? audio }
+        /// Who speaks, where the shot has more than one face to choose from.
+        var speaker: String? = nil
 
         /// Two cues are the same when the same speech sits at the same
         /// place; the local file's name and the measured length are not part of it.
         static func == (a: Cue, b: Cue) -> Bool {
-            a.spoken == b.spoken && a.offset == b.offset && a.stretch == b.stretch
+            a.spoken == b.spoken && a.offset == b.offset && a.stretch == b.stretch && a.speaker == b.speaker
         }
     }
 
@@ -38,6 +40,8 @@ nonisolated enum LipSyncTakes {
         var sourceStart: Double
         var sourceEnd: Double
         var cues: [Cue]
+        /// Where each person sits, for the cues that name their speaker.
+        var places: [String: LipSyncFaces.Place] = [:]
         var seconds: Double { sourceEnd - sourceStart }
     }
 
@@ -96,7 +100,8 @@ nonisolated enum LipSyncTakes {
     /// neighbours) are joined back into one stretch when they continue each
     /// other in the source, so a take covers the clip the user kept and not
     /// the way this reel happened to slice it.
-    static func requests(document: TimelineDocument, sourcePath: (TimelineClip) -> String?) -> [Request] {
+    static func requests(document: TimelineDocument, places: [String: [String: LipSyncFaces.Place]] = [:],
+                         sourcePath: (TimelineClip) -> String?) -> [Request] {
         let lines = document.dubLines ?? []
         guard document.dub?.enabled == true, !lines.isEmpty else { return [] }
         struct Run {
@@ -143,11 +148,13 @@ nonisolated enum LipSyncTakes {
                                 identity: line.takeID.map {
                                     DubTake.digest([$0, line.takeSource?.text ?? "", line.text, line.voice, String(rounded(line.sourceStart)),
                                                     String(rounded(line.sourceEnd)), String(line.rate)])
-                                }))
+                                },
+                                speaker: places[run.path]?[line.speakerKey] == nil ? nil : line.speakerKey))
             }
             cues.sort { ($0.offset, $0.spoken) < ($1.offset, $1.spoken) }
             guard !cues.isEmpty else { return nil }
-            return Request(sourcePath: run.path, sourceStart: rounded(run.start), sourceEnd: rounded(run.end), cues: cues)
+            return Request(sourcePath: run.path, sourceStart: rounded(run.start), sourceEnd: rounded(run.end), cues: cues,
+                           places: places[run.path] ?? [:])
         })
     }
 
@@ -176,7 +183,8 @@ nonisolated enum LipSyncTakes {
                   take.sourceStart <= request.sourceStart + 0.002, take.sourceEnd >= request.sourceEnd - 0.002 else { return false }
             let shift = take.sourceStart - request.sourceStart
             let shifted = take.cues.map {
-                Cue(audio: $0.audio, offset: rounded($0.offset + shift), stretch: $0.stretch, seconds: $0.seconds, identity: $0.identity)
+                Cue(audio: $0.audio, offset: rounded($0.offset + shift), stretch: $0.stretch, seconds: $0.seconds,
+                    identity: $0.identity, speaker: $0.speaker)
             }
             // A line that starts before the request and is still heard inside it moves mouths the request has no line for.
             let runsIn = shifted.contains { cue in
@@ -186,7 +194,8 @@ nonisolated enum LipSyncTakes {
             let inside = shifted.filter { $0.offset >= -0.002 && $0.offset < request.seconds }
             guard inside.count == request.cues.count else { return false }
             return zip(inside, request.cues).allSatisfy {
-                $0.spoken == $1.spoken && abs($0.offset - $1.offset) < 0.003 && abs($0.stretch - $1.stretch) < 0.0015
+                // Made before the speaker was pointed out: it may be on the wrong face.
+                ($1.speaker == nil || $0.speaker == $1.speaker) && $0.spoken == $1.spoken && abs($0.offset - $1.offset) < 0.003 && abs($0.stretch - $1.stretch) < 0.0015
             }
         }
     }
@@ -197,7 +206,7 @@ nonisolated enum LipSyncTakes {
     /// Everything that changes the picture Sync Labs returns.
     static func key(_ request: Request, sourceFingerprint: String, model: LipSync.Model) -> String {
         DubTake.digest([version, sourceFingerprint, String(request.sourceStart), String(request.sourceEnd), model.rawValue]
-            + request.cues.flatMap { [$0.spoken, String($0.offset), String($0.stretch)] })
+            + request.cues.flatMap { [$0.spoken, String($0.offset), String($0.stretch)] + ($0.speaker.map { ["speaker:" + $0] } ?? []) })
     }
 
     private static func rounded(_ value: Double) -> Double { (value * 1000).rounded() / 1000 }

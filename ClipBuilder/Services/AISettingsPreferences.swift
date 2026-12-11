@@ -58,6 +58,7 @@ import Foundation
         "fixedOverlayTextsJoined": WizardExpressExtras.overlayTextsKey,
         "fixedOverlayPosition": WizardExpressExtras.overlayPositionKey,
         "fixedOverlayEdits": WizardExpressExtras.overlayEditsKey,
+        "fixedOverlayAvoidOverlap": WizardExpressExtras.overlayAvoidOverlapKey,
         "framing": WizardExpressExtras.framingKey,
         "watermarkOverlayTemplate": WizardExpressExtras.watermarkOverlayKey,
         "watermarkOpacity": WizardExpressExtras.watermarkOpacityKey,

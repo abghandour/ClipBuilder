@@ -18,6 +18,7 @@ struct TelestratorVoiceControls: View {
     let voice: TelestratorVoice
     /// Source seconds the recording in progress started over.
     @State private var recordStart: Double?
+    @State private var voicesRevision = 0
     @State private var voices: [DubSynthesizer.Voice] = []
     @State private var generating = false
     @State private var generateNote: String?
@@ -104,7 +105,8 @@ struct TelestratorVoiceControls: View {
                 .disabled(recording || generating)
             }
         }
-        .task {
+        .onReceive(NotificationCenter.default.publisher(for: ElevenLabsVoices.settingsChanged)) { _ in voicesRevision += 1 }
+        .task(id: voicesRevision) {
             let language = spokenLanguage
             var found = DubSynthesizer.installedVoices(language: language.isEmpty ? nil : language)
             found += await SiriDubVoices.readyVoices()
@@ -143,15 +145,18 @@ struct TelestratorVoiceControls: View {
             VoicePickerButton(
                 title: "Commentary voice",
                 sections: VoicePickerRules.sections(voices: voices, clones: store.editingDefaults.clonedVoices ?? [:],
-                                                    people: store.people.map { ($0.key, $0.displayName) }),
+                                                    people: store.voicePeople, owners: store.editingDefaults.voiceOwners ?? [:]),
                 selection: commentaryVoice,
                 placeholder: voices.isEmpty ? "Loading voices…" : commentaryVoice.isEmpty ? "Choose a voice" : "Voice not available",
                 noClonesHint: nil,
-                preview: VoicePreview(samplePhrase: TelestrationVoice.sentences(of: editor.drawing).first?.text ?? "",
-                                      note: nil,
+                preview: VoicePreview(samplePhrase: VoicePreview.standardPhrase(brand: store.activeProfile.brandName),
+                                      phraseKey: VoicePreview.phraseKey(profileName: store.activeProfile.profileName),
+                                      note: voices.contains { ElevenLabsVoices.isElevenLabs($0.identifier) }
+                                          ? "ElevenLabs voices use credits for a phrase they have not said yet." : nil,
                                       synthesize: { voice, phrase in
                                           try await DubSynthesizer.shared.synthesize(text: phrase, voice: voice, rate: 1)
                                       }),
+                people: store.assignablePeople, assign: { store.assignVoice($0, to: $1) },
                 select: { store.setCommentaryVoice($0) }
             ) { personKey, size in
                 if let person = store.people.first(where: { $0.key == personKey }) {

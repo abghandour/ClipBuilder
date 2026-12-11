@@ -27,12 +27,14 @@ nonisolated struct PreviewKey: Hashable, Sendable {
     var look: String
     var lookIntensity: Double?
     var chosenSubject: Framing.Subject?
+    var overlayShift: Double
 
     init(options: WizardOptions, scene: SceneRecord, profile: BrandProfile,
          contentRevision: Int, overlayTexts: [String], time: Double? = nil,
          shownSpeakers: Set<String> = [], captionOrdinals: [String: Int]? = nil,
-         chosenSubject: Framing.Subject? = nil) {
+         chosenSubject: Framing.Subject? = nil, overlayShift: Double = 0) {
         self.chosenSubject = chosenSubject
+        self.overlayShift = overlayShift
         var visual = MiniWizardSettings()
         visual.preset = options.renderSettings.preset
         visual.captions = options.addCaptions

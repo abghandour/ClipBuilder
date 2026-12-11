@@ -2,7 +2,8 @@ import AVFoundation
 import SwiftUI
 
 /// A compact button (picture, voice name, chevron) that opens the voices in a
-/// popover, the way `SourcePickerButton` does for videos. Clones come first,
+/// popover, the way `SourcePickerButton` does for videos. Voices that belong to
+/// the speaker lead under Suggested; then come the clones,
 /// each with the person it was made from and its date; stock voices follow,
 /// each with a drawn face.
 struct VoicePickerButton<PersonAvatar: View>: View {
@@ -16,6 +17,10 @@ struct VoicePickerButton<PersonAvatar: View>: View {
     var noClonesHint: String?
     /// Lets the popover speak a phrase in a voice before it is chosen; nil hides the play buttons.
     var preview: VoicePreview?
+    /// Who a clone can be assigned to; empty hides the assign buttons.
+    var people: [(key: String, name: String)] = []
+    /// Voice identifier and person key, or nil for nobody.
+    var assign: (String, String?) -> Void = { _, _ in }
     var select: (String) -> Void
     /// The face of the person a clone was made from, by person key and size.
     @ViewBuilder var personAvatar: (String, CGFloat) -> PersonAvatar
@@ -28,7 +33,7 @@ struct VoicePickerButton<PersonAvatar: View>: View {
     private var currentLabel: String? {
         guard let current else { return nil }
         let caption = current.isCloned ? VoicePickerRules.cloneCaption(current) : current.detail
-        let shared = (sections.cloned + sections.stock).filter { $0.title == current.title }.count > 1
+        let shared = sections.all.filter { $0.title == current.title }.count > 1
         return shared && !caption.isEmpty ? "\(current.title) · \(caption)" : current.title
     }
 
@@ -52,7 +57,8 @@ struct VoicePickerButton<PersonAvatar: View>: View {
         .accessibilityLabel(title)
         .accessibilityValue(current.map { $0.detail.isEmpty ? $0.title : "\($0.title), \($0.detail)" } ?? placeholder)
         .popover(isPresented: $showing, arrowEdge: .bottom) {
-            VoicePickerPopover(sections: sections, selection: selection, noClonesHint: noClonesHint, preview: preview, select: { id in
+            VoicePickerPopover(latest: sections, selection: selection, noClonesHint: noClonesHint, preview: preview,
+                               people: people, assign: assign, select: { id in
                 select(id)
                 showing = false
             }, personAvatar: personAvatar)
@@ -63,20 +69,26 @@ struct VoicePickerButton<PersonAvatar: View>: View {
 /// The scrolling popover. It holds keyboard focus as one control, like a menu:
 /// arrows move a highlight through the grid, Return or Space picks it, typing
 /// a name jumps to it, Escape closes.
-private struct VoicePickerPopover<PersonAvatar: View>: View {
-    var sections: VoicePickerRules.Sections
+struct VoicePickerPopover<PersonAvatar: View>: View {
+    /// The voices as they are now; `sections` keeps the places they opened in.
+    var latest: VoicePickerRules.Sections
     var selection: String
     var noClonesHint: String?
     var preview: VoicePreview?
+    var people: [(key: String, name: String)]
+    var assign: (String, String?) -> Void
     var select: (String) -> Void
     @ViewBuilder var personAvatar: (String, CGFloat) -> PersonAvatar
+    @State private var opened: VoicePickerRules.Sections?
     @State private var highlighted: String?
     @State private var typed = ""
     @State private var lastTyped = Date.distantPast
     @State private var player = VoicePreviewPlayer()
-    /// The user's own phrase, kept between speakers and launches; empty means the speaker's line.
-    @AppStorage("dub.voicePreviewPhrase") private var customPhrase = ""
+    /// The user's own phrase, kept per profile; empty means the standard one.
+    @State private var customPhrase = ""
     @FocusState private var focused: Bool
+
+    private var sections: VoicePickerRules.Sections { opened.map { latest.keepingPlaces(of: $0) } ?? latest }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -86,6 +98,7 @@ private struct VoicePickerPopover<PersonAvatar: View>: View {
                                     noClonesHint: noClonesHint, loadingPreview: player.loadingID,
                                     playingPreview: player.playingID,
                                     togglePreview: preview == nil ? nil : { togglePreview($0) },
+                                    people: people, assign: assign,
                                     select: select, personAvatar: personAvatar)
                         .padding(Theme.spaceL)
                 }
@@ -103,7 +116,9 @@ private struct VoicePickerPopover<PersonAvatar: View>: View {
                 .onAppear {
                     highlighted = sections.choice(selection)?.id
                     focused = true
-                    if let highlighted { proxy.scrollTo(highlighted, anchor: .center) }
+                    // Suggested sits at the top; scrolling to a voice further down would hide it.
+                    let hidesSuggested = !sections.suggested.isEmpty && !sections.suggested.contains { $0.id == highlighted }
+                    if let highlighted, !hidesSuggested { proxy.scrollTo(highlighted, anchor: .center) }
                 }
                 .accessibilityLabel("Voices")
             }
@@ -112,7 +127,18 @@ private struct VoicePickerPopover<PersonAvatar: View>: View {
                 phraseBar(preview)
             }
         }
-        .frame(width: 520)
+        .frame(width: 580)
+        // Opened while voices still load, the first ones to arrive set the order.
+        .onChange(of: latest, initial: true) { _, now in
+            if opened == nil, !now.all.isEmpty { opened = now }
+        }
+        .onAppear {
+            if let key = preview?.phraseKey { customPhrase = UserDefaults.standard.string(forKey: key) ?? "" }
+        }
+        .onChange(of: customPhrase) { _, phrase in
+            guard let key = preview?.phraseKey else { return }
+            UserDefaults.standard.set(phrase.isEmpty ? nil : phrase, forKey: key)
+        }
         .onDisappear { player.stop() }
     }
 
@@ -124,11 +150,11 @@ private struct VoicePickerPopover<PersonAvatar: View>: View {
                 TextField("Phrase to hear", text: $customPhrase, prompt: Text(preview.samplePhrase))
                     .textFieldStyle(.roundedBorder)
                     .accessibilityLabel("Phrase the play buttons speak")
-                    .help("Type your own phrase, or leave this empty to hear the speaker's own line")
+                    .help("Type your own phrase. It is remembered for this profile; leave it empty for the standard one")
                 if !customPhrase.isEmpty {
-                    Button("Use the line", systemImage: "arrow.uturn.backward") { customPhrase = "" }
+                    Button("Use the standard phrase", systemImage: "arrow.uturn.backward") { customPhrase = "" }
                         .labelStyle(.iconOnly).lineLimit(1).fixedSize()
-                        .help("Go back to the speaker's own line")
+                        .help("Go back to “\(preview.samplePhrase)”")
                 }
             }
             if let error = player.error {
@@ -185,7 +211,7 @@ private struct VoicePickerPopover<PersonAvatar: View>: View {
     }
 }
 
-/// The popover's content: the Cloned and Stock sections.
+/// The popover's content: the Suggested, Cloned and Stock sections.
 struct VoicePickerList<PersonAvatar: View>: View {
     var sections: VoicePickerRules.Sections
     var selection: String
@@ -196,6 +222,8 @@ struct VoicePickerList<PersonAvatar: View>: View {
     var playingPreview: String?
     /// Nil when voices cannot be previewed here: the cells then have no play button.
     var togglePreview: ((String) -> Void)?
+    var people: [(key: String, name: String)] = []
+    var assign: (String, String?) -> Void = { _, _ in }
     var select: (String) -> Void
     @ViewBuilder var personAvatar: (String, CGFloat) -> PersonAvatar
 
@@ -204,13 +232,16 @@ struct VoicePickerList<PersonAvatar: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.spaceL) {
-            if !sections.cloned.isEmpty || noClonesHint != nil {
+            if !sections.suggested.isEmpty {
+                section("Suggested", count: sections.suggested.count) { grid(sections.suggested, columns: [columns[0]]) }
+            }
+            if !sections.cloned.isEmpty || (noClonesHint != nil && !sections.suggested.contains(where: \.isCloned)) {
                 section("Cloned voices", count: sections.cloned.count) {
                     if sections.cloned.isEmpty, let noClonesHint {
                         Text(noClonesHint).font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
-                        grid(sections.cloned)
+                        grid(sections.cloned, columns: [columns[0]])
                     }
                 }
             }
@@ -235,13 +266,14 @@ struct VoicePickerList<PersonAvatar: View>: View {
         }
     }
 
-    private func grid(_ choices: [VoiceChoice]) -> some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: Theme.spaceXS) {
+    private func grid(_ choices: [VoiceChoice], columns: [GridItem]? = nil) -> some View {
+        LazyVGrid(columns: columns ?? self.columns, alignment: .leading, spacing: Theme.spaceXS) {
             ForEach(choices) { choice in
                 VoiceChoiceCell(choice: choice, selected: choice.id == selection, highlighted: choice.id == highlighted,
                                 previewState: choice.id == playingPreview ? .playing
                                     : choice.id == loadingPreview ? .loading : .idle,
                                 togglePreview: togglePreview.map { toggle in { toggle(choice.id) } },
+                                people: people, assign: { assign(choice.id, $0) },
                                 action: { select(choice.id) }, personAvatar: personAvatar)
                     .id(choice.id)
             }
@@ -259,14 +291,25 @@ private struct VoiceChoiceCell<PersonAvatar: View>: View {
     var highlighted = false
     var previewState = PreviewState.idle
     var togglePreview: (() -> Void)?
+    var people: [(key: String, name: String)] = []
+    var assign: (String?) -> Void = { _ in }
     let action: () -> Void
     @ViewBuilder var personAvatar: (String, CGFloat) -> PersonAvatar
     @State private var hovering = false
+    @Environment(AppStore.self) private var store: AppStore?
+    /// The person an already assigned clone is about to go to; empty for nobody.
+    @State private var moving: String?
 
-    private var caption: String { choice.isCloned ? VoicePickerRules.cloneCaption(choice) : choice.detail }
+    private var caption: String {
+        let detail = choice.isCloned ? VoicePickerRules.cloneCaption(choice) : choice.detail
+        guard let suggestion = choice.suggestion else { return detail }
+        return detail.isEmpty ? suggestion : "\(suggestion) · \(detail)"
+    }
     /// Name, caption and use count, for the tooltip and VoiceOver.
     private func described(separator: String) -> String {
-        [choice.title, caption, VoicePickerRules.useDescription(choice) ?? ""].filter { !$0.isEmpty }
+        [choice.title, caption, choice.madeInClipBuilder ? "Made in Clip Builder" : "",
+         choice.personIsGuess ? "Not sure whose voice this is" : "",
+         VoicePickerRules.useDescription(choice) ?? ""].filter { !$0.isEmpty }
             .joined(separator: separator)
     }
 
@@ -302,6 +345,8 @@ private struct VoiceChoiceCell<PersonAvatar: View>: View {
             .accessibilityValue(selected ? "Selected" : "Not selected")
             .accessibilityAddTraits(selected ? .isSelected : [])
             .help(described(separator: " · "))
+            if choice.isCloned, !people.isEmpty { assignMenu }
+            if choice.isCloned, let store { DeleteClonedVoiceButton(store: store, choice: choice) }
             if let togglePreview { playButton(togglePreview) }
         }
         .padding(.leading, Theme.spaceS).padding(.trailing, togglePreview == nil ? Theme.spaceS : Theme.spaceXS)
@@ -322,6 +367,43 @@ private struct VoiceChoiceCell<PersonAvatar: View>: View {
             }
         }
         .onHover { hovering = $0 }
+    }
+
+    private var ownerName: String? { people.first { $0.key == choice.personKey }?.name }
+
+    /// Taking a clone from someone asks first.
+    private func reassign(to key: String?) {
+        if choice.personKey != nil, !choice.personIsGuess, choice.personKey != key { moving = key ?? "" } else { assign(key) }
+    }
+
+    /// Says whose voice a clone is.
+    private var assignMenu: some View {
+        let sure = choice.personKey != nil && !choice.personIsGuess
+        return Menu {
+            if choice.personIsGuess, let key = choice.personKey, let ownerName {
+                Button("Yes, It’s \(ownerName)") { assign(key) }
+                Divider()
+            }
+            ForEach(people, id: \.key) { person in
+                Toggle(person.name, isOn: Binding(get: { sure && person.key == choice.personKey },
+                                                  set: { if $0 { reassign(to: person.key) } }))
+            }
+            Divider()
+            Button("No One (Keep on ElevenLabs)") { reassign(to: nil) }
+        } label: {
+            Image(systemName: sure ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.questionmark")
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .confirmationDialog(moving == "" ? "Take \(choice.title) away from \(ownerName ?? "its person")?"
+                            : "Give \(choice.title) to \(people.first { $0.key == moving }?.name ?? "someone else")?",
+                            isPresented: Binding(get: { moving != nil }, set: { if !$0 { moving = nil } }), presenting: moving) { key in
+            Button(key.isEmpty ? "Unassign" : "Give") { assign(key.isEmpty ? nil : key) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("\(ownerName ?? "Its person") has it now. Their dubs stop using it. It stays on ElevenLabs.")
+        }
+        .accessibilityLabel("Assign \(choice.title) to a person")
+        .help(sure ? "Assigned to \(ownerName ?? "someone"). Click to change" : "Say whose voice this is")
     }
 
     private func playButton(_ toggle: @escaping () -> Void) -> some View {
@@ -346,15 +428,40 @@ private struct VoiceChoiceCell<PersonAvatar: View>: View {
     }
 }
 
-/// A clone shows its person; every other voice shows its drawn face.
+/// A clone shows the person it was made from, with a "?" when that is a
+/// guess or nobody is known; a drawn face is only ever a stock voice.
 private struct VoiceChoicePicture<PersonAvatar: View>: View {
     let choice: VoiceChoice
     let size: CGFloat
     @ViewBuilder var personAvatar: (String, CGFloat) -> PersonAvatar
 
     var body: some View {
-        if choice.isCloned, let key = choice.personKey {
-            personAvatar(key, size).accessibilityHidden(true)
+        if choice.isCloned {
+            Group {
+                if let key = choice.personKey {
+                    personAvatar(key, size)
+                } else {
+                    Circle().fill(.quaternary).overlay {
+                        Image(systemName: "person.fill").font(.system(size: size * 0.4)).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(width: size, height: size)
+            .overlay(alignment: .topLeading) {
+                if choice.madeInClipBuilder {
+                    ClipBuilderVoiceMark(size: max(10, size * 0.45))
+                        .offset(x: -size * 0.1, y: -size * 0.1)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if choice.personKey == nil || choice.personIsGuess {
+                    Image(systemName: "questionmark.circle.fill")
+                        .font(.system(size: max(9, size * 0.42)))
+                        .symbolRenderingMode(.palette).foregroundStyle(.black, .yellow)
+                        .offset(x: size * 0.08, y: size * 0.08)
+                }
+            }
+            .accessibilityHidden(true)
         } else {
             VoiceFaceView(face: choice.face, size: size)
         }
@@ -363,8 +470,10 @@ private struct VoiceChoicePicture<PersonAvatar: View>: View {
 
 /// How a picker speaks a phrase in a voice that has not been chosen yet.
 struct VoicePreview {
-    /// Spoken when the user has typed no phrase of their own: the speaker's own line.
+    /// Spoken when the user has typed no phrase of their own: "Hello from Peace Grappler".
     var samplePhrase: String
+    /// Where the user's own phrase is kept, one per profile.
+    var phraseKey: String
     /// What a preview costs, when it costs anything.
     var note: String?
     /// Voice identifier and phrase to an audio file.
@@ -372,6 +481,13 @@ struct VoicePreview {
 
     /// Previews are for telling voices apart, not for reading paragraphs.
     static let phraseLimit = 200
+
+    nonisolated static func standardPhrase(brand: String) -> String {
+        let brand = brand.trimmingCharacters(in: .whitespacesAndNewlines)
+        return brand.isEmpty ? "Hello, this is how I sound." : "Hello from \(brand)"
+    }
+
+    nonisolated static func phraseKey(profileName: String) -> String { "voicePreviewPhrase.\(profileName)" }
 
     nonisolated static func phrase(custom: String, sample: String) -> String {
         let custom = custom.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -5,7 +5,7 @@ import Testing
 @Suite("Wizard mode")
 struct WizardModeTests {
     @Test func modesHaveStableValuesLabelsAndSymbols() {
-        #expect(WizardMode.allCases == [.express, .full])
+        #expect(WizardMode.allCases == [.neo, .express, .full])
         #expect(WizardMode.full.rawValue == "full")
         #expect(WizardMode.express.rawValue == "express")
         #expect(WizardMode.full.label == "Full")

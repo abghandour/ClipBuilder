@@ -6,7 +6,9 @@ extension AppStore {
     }
 
     /// Call only after the consent sheet's checkbox has been accepted.
-    func startVoiceClone(personKey: String) {
+    /// `preferredVideoID` is the video to take the speech from first; noise
+    /// removal hurts a recording that is already clean.
+    func startVoiceClone(personKey: String, preferredVideoID: Int64? = nil, removeBackgroundNoise: Bool = false) {
         guard let database, let person = people.first(where: { $0.key == personKey }),
               !isVoiceCloneBusy(personKey: personKey) else { return }
         let generation = profileGeneration
@@ -23,7 +25,7 @@ extension AppStore {
             var committed = false
             do {
                 log("Picking clean speech for \(person.displayName)…")
-                let files = try await VoiceCloneWork.extract(personKey: personKey, name: person.displayName,
+                let files = try await VoiceCloneWork.extract(personKey: personKey, name: person.displayName, preferredVideoID: preferredVideoID,
                                                             database: database, scratch: scratch, log: log)
                 try Task.checkCancellation()
                 guard generation == self.profileGeneration, self.database === database else { throw CancellationError() }
@@ -41,7 +43,7 @@ extension AppStore {
                 // parent checks cancellation immediately and deletes that ID.
                 createdID = try await Task.detached {
                     try await uploader.addVoice(name: person.displayName + ElevenLabsVoices.cloneNameSuffix, files: files,
-                        labels: ["gender": gender, "source": "clip-builder"], removeBackgroundNoise: true)
+                        labels: ["gender": gender, "source": "clip-builder"], removeBackgroundNoise: removeBackgroundNoise)
                 }.value
                 try Task.checkCancellation()
                 log("Refreshing ElevenLabs voices…")
@@ -121,6 +123,7 @@ extension AppStore {
                 if var profile = ProfileStore.load(name: profileName),
                    profile.editing?.clonedVoices?[personKey] == id {
                     profile.editing?.clonedVoices?[personKey] = nil
+                    profile.editing?.voiceOwners?[id] = nil
                     profile.editing?.dubVoices?[personKey] = nil
                     try ProfileStore.save(profile)
                 }
@@ -130,6 +133,7 @@ extension AppStore {
             if self.editingDefaults.clonedVoices?[personKey] == id {
                 var editing = self.editingDefaults
                 editing.clonedVoices?[personKey] = nil
+                editing.voiceOwners?[id] = nil
                 editing.dubVoices?[personKey] = nil
                 do { try self.saveVoiceCloneEditing(editing) }
                 catch {
@@ -149,7 +153,7 @@ extension AppStore {
     /// remote clone. The mapping rides the shared profile document, so every
     /// teammate sees who has a clone; a teammate whose ElevenLabs key is for
     /// another account sees it marked as such and keeps their own voice.
-    private func saveVoiceCloneEditing(_ editing: ProfileEditingDefaults) throws {
+    func saveVoiceCloneEditing(_ editing: ProfileEditingDefaults) throws {
         var profile = activeProfile
         profile.editing = editing
         try ProfileStore.save(profile)

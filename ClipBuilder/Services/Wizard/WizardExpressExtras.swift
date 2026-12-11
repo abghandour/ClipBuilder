@@ -19,6 +19,7 @@ nonisolated enum WizardExpressExtras {
     static let overlayPositionKey = "wizard.fixedOverlayPosition"
     /// Hand placements of the design's components as one JSON string (`OverlayEdits.joined`).
     static let overlayEditsKey = "wizard.fixedOverlayEdits"
+    static let overlayAvoidOverlapKey = "wizard.fixedOverlayAvoidOverlap"
     static let watermarkOverlayKey = "wizard.watermarkOverlay"
     static let watermarkOpacityKey = "wizard.watermarkOpacity"
     static let introBumperKey = "wizard.introBumper"
@@ -74,6 +75,7 @@ nonisolated enum WizardExpressExtras {
             options.fixedOverlayTexts = texts.isEmpty ? nil : texts
             options.fixedOverlayPosition = defaults.string(forKey: overlayPositionKey).flatMap { CustomPosition.isCustom($0) ? $0 : nil }
             options.fixedOverlayEdits = OverlayEdits.split(defaults.string(forKey: overlayEditsKey)).trimmed
+            options.fixedOverlayAvoidOverlap = defaults.bool(forKey: overlayAvoidOverlapKey) ? true : nil
         } else {
             options.fixedOverlayTemplate = nil
             options.fixedOverlayStart = nil
@@ -81,6 +83,7 @@ nonisolated enum WizardExpressExtras {
             options.fixedOverlayTexts = nil
             options.fixedOverlayPosition = nil
             options.fixedOverlayEdits = nil
+            options.fixedOverlayAvoidOverlap = nil
         }
         let watermark = (defaults.string(forKey: watermarkOverlayKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         options.watermarkOverlayTemplate = options.includeWatermark && !watermark.isEmpty ? watermark : nil

@@ -9,7 +9,11 @@ struct VoiceCloneControls: View {
     let store: AppStore
     let personKey: String
     let name: String
+    /// The video to take their speech from first.
+    var preferredVideoID: Int64? = nil
     @State private var showConsent = false
+    /// They already have a voice that was not cloned for them here.
+    var hasVoice = false
     @State private var showRemove = false
     /// Whether this Mac's ElevenLabs account holds the clone; nil until checked
     /// or when the account cannot be reached.
@@ -33,7 +37,7 @@ struct VoiceCloneControls: View {
                 // the account is known to hold the clone, never while checking.
                 if inThisAccount == true { cloneMenu }
             } else {
-                Button("Clone voice…") { showConsent = true }.lineLimit(1).fixedSize()
+                Button(hasVoice ? "Clone Another…" : "Clone voice…") { showConsent = true }.lineLimit(1).fixedSize()
             }
         }
         .disabled(store.isVoiceCloneBusy(personKey: personKey))
@@ -42,8 +46,11 @@ struct VoiceCloneControls: View {
             accountRevision += 1
         }
         .sheet(isPresented: $showConsent) {
-            VoiceCloneConsentSheet(name: name) {
-                store.startVoiceClone(personKey: personKey)
+            VoiceCloneConsentSheet(name: name, replaces: cloneID == nil ? nil : store.activeProfile.teamID == nil
+                ? "When the new clone is ready, the one you have now is deleted from ElevenLabs. It cannot be brought back."
+                : "When the new clone is ready, the one your team uses now is deleted from ElevenLabs. It cannot be brought back.") { removeNoise in
+                store.startVoiceClone(personKey: personKey, preferredVideoID: preferredVideoID,
+                                      removeBackgroundNoise: removeNoise)
             }
         }
         .confirmationDialog("Remove \(name)'s cloned voice?", isPresented: $showRemove) {

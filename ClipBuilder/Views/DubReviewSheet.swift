@@ -14,12 +14,20 @@ struct DubReviewSheet: View {
     @State private var voices: [DubSynthesizer.Voice] = []
     /// ElevenLabs voice id to its recent use on the account; orders the pickers and counts uses.
     @State private var voiceUsage: [String: ElevenLabsVoiceUse] = [:]
+    /// The voices of earlier dubs, for the pickers' Suggested section.
+    @State private var voiceHistory: [DubVoiceUse] = []
+    /// Clones whose name tells nothing sure, and who they sound like.
+    @State private var cloneOwners: [String: String] = [:]
+    /// Speakers with nothing else to suggest, and who they sound like.
+    @State private var lookalikes: [String: [VoiceLookalike]] = [:]
     @State private var playback = DubReviewPlayback()
     @State private var continuing = false
     @State private var subscription: ElevenLabsSubscription?
     @State private var creditEstimate: ElevenLabsDubUsage.Estimate?
     @State private var voiceListRevision = 0
     @State private var observedClones: [String: String] = [:]
+    /// Clones given here to a speaker who keeps the voice they have.
+    @State private var leftAlone: [String: String] = [:]
     /// The Update lines job this sheet is following, if any.
     @State private var updateJobID: UUID?
     /// Play hears the phrase alone unless the source video is on.
@@ -86,13 +94,19 @@ struct DubReviewSheet: View {
             guard !Task.isCancelled, review.profileGeneration == store.profileGeneration else { return }
             voiceUsage = used
         }
+        .task(id: SuggestionKey(speakers: Set(lines.map(\.speakerKey)), voices: voices.map(\.identifier))) { await findSuggestions() }
         .onReceive(NotificationCenter.default.publisher(for: ElevenLabsVoices.settingsChanged)) { _ in
             voiceListRevision += 1
         }
         // A teammate's clone arrives through Team Sync without a local
         // notification; refetch so a clone on this account shows up.
-        .onChange(of: store.editingDefaults.clonedVoices) { _, _ in
+        .onChange(of: store.editingDefaults.clonedVoices) { _, clones in
             guard isElevenLabs else { return }
+            let known = Set(voices.map(\.identifier))
+            if (clones ?? [:]).values.allSatisfy({ known.contains(ElevenLabsVoices.identifierPrefix + $0) }) {
+                adoptClones()
+                return
+            }
             Task {
                 await ElevenLabsVoiceCache.shared.invalidate()
                 voiceListRevision += 1
@@ -132,7 +146,7 @@ struct DubReviewSheet: View {
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             Text(isElevenLabs
-                ? "Review the draft voice and update any edits. Apply voices drafts with your final model."
+                ? "Choose a voice for each speaker and fix any line. Updating changed lines uses credits."
                 : "Choose a voice for each speaker and fix any line. Changed lines are re-voiced before you apply.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -161,7 +175,8 @@ struct DubReviewSheet: View {
                         .frame(minWidth: 120, maxWidth: 180, alignment: .leading)
                         voicePicker(key)
                         if isElevenLabs, store.people.contains(where: { $0.key == key }) {
-                            VoiceCloneControls(store: store, personKey: key, name: name(key)).fixedSize()
+                            VoiceCloneControls(store: store, personKey: key, name: name(key),
+                                               preferredVideoID: sourceVideo(key), hasVoice: hasClone(key)).fixedSize()
                         } else {
                             Color.clear.frame(width: 0, height: 0)
                         }
@@ -171,24 +186,45 @@ struct DubReviewSheet: View {
         }
     }
 
+    /// The video this speaker says most of their lines in.
+    private func sourceVideo(_ key: String) -> Int64? {
+        let videos = lines.filter { $0.speakerKey == key }.compactMap { $0.takeSource?.videoID }
+        return Dictionary(grouping: videos, by: \.self).max { ($0.value.count, $1.key) < ($1.value.count, $0.key) }?.key
+    }
+
+    /// One of the account's clones is surely this speaker's.
+    private func hasClone(_ key: String) -> Bool {
+        VoicePickerRules.sections(voices: voices, clones: store.editingDefaults.clonedVoices ?? [:], people: store.voicePeople,
+                                  owners: store.editingDefaults.voiceOwners ?? [:]).cloned
+            .contains { $0.personKey == key && !$0.personIsGuess }
+    }
+
     private func voicePicker(_ key: String) -> some View {
         let current = voiceBinding(key)
-        let sections = VoicePickerRules.sections(
+        let base = VoicePickerRules.sections(
             voices: voicesFor(key), clones: isElevenLabs ? store.editingDefaults.clonedVoices ?? [:] : [:],
-            people: store.people.map { ($0.key, $0.displayName) }, usage: voiceUsage)
+            people: store.people.map { ($0.key, $0.displayName) }, owners: store.editingDefaults.voiceOwners ?? [:],
+            heard: cloneOwners, usage: voiceUsage)
+        let sections = isElevenLabs ? base.suggesting(suggestions(key, in: base.all)) : base
         return VoicePickerButton(
             title: "Voice for \(name(key))", sections: sections, selection: current.wrappedValue,
             placeholder: unavailableVoiceLabel(current.wrappedValue, speaker: key),
             noClonesHint: isElevenLabs ? "No cloned voices yet. Clone voice… on a speaker's row makes one from their own speech." : nil,
             preview: VoicePreview(
-                samplePhrase: lines.first { $0.speakerKey == key }?.text ?? "",
-                note: isElevenLabs ? "A phrase a voice has not said yet uses ElevenLabs credits, about one per two characters." : nil,
+                samplePhrase: VoicePreview.standardPhrase(brand: store.activeProfile.brandName),
+                phraseKey: VoicePreview.phraseKey(profileName: store.activeProfile.profileName),
+                note: isElevenLabs ? "A phrase a voice has not said yet uses ElevenLabs credits." : nil,
                 synthesize: { voice, phrase in
-                    // The draft model: fast, and half the credits of a final take.
-                    ElevenLabsVoices.isElevenLabs(voice)
-                        ? try await DubPreparation.Speech.mac.synthesizeDraft(phrase, voice, 1)
-                        : try await DubSynthesizer.shared.synthesize(text: phrase, voice: voice, rate: 1)
+                    // The model the dub itself uses, so a voice is judged as it will sound.
+                    try await DubSynthesizer.shared.synthesize(text: phrase, voice: voice, rate: 1)
                 }),
+            people: isElevenLabs ? store.assignablePeople : [], assign: { voice, person in
+                // Another speaker keeps the voice chosen for them in this review.
+                if let person, person != key, let id = ElevenLabsVoices.voiceID(voice) { leftAlone[person] = id }
+                store.assignVoice(voice, to: person)
+                // Said to be this speaker's: it speaks their lines too.
+                if person == key { current.wrappedValue = voice }
+            },
             select: { current.wrappedValue = $0 }
         ) { personKey, size in
             if let person = store.people.first(where: { $0.key == personKey }) {
@@ -196,6 +232,54 @@ struct DubReviewSheet: View {
             }
         }
         .frame(minWidth: 160, maxWidth: 300, alignment: .leading)
+    }
+
+    private struct SuggestionKey: Equatable {
+        var speakers: Set<String>
+        var voices: [String]
+    }
+
+    private var suggestionContext: VoiceSuggestions.Context {
+        VoiceSuggestions.Context(
+            people: store.people.map { ($0.key, $0.displayName) }, clones: store.editingDefaults.clonedVoices ?? [:],
+            accepted: store.editingDefaults.dubVoices ?? [:], history: voiceHistory,
+            filenames: Dictionary(store.videos.map { ($0.id, $0.filename) }, uniquingKeysWith: { first, _ in first }),
+            currentVideoIDs: Set(lines.compactMap { $0.takeSource?.videoID }))
+    }
+
+    private func suggestions(_ key: String, in choices: [VoiceChoice]) -> [VoiceSuggestions.Suggestion] {
+        VoiceSuggestions.suggest(for: key, choices: choices, context: suggestionContext, lookalikes: lookalikes[key] ?? [])
+    }
+
+    /// Loads past dubs, then listens for a match for speakers they say nothing about.
+    private func findSuggestions() async {
+        guard isElevenLabs, !voices.isEmpty, let database = store.database else { return }
+        do {
+            voiceHistory = try await database.fetchDubVoiceHistory()
+            let clones = store.editingDefaults.clonedVoices ?? [:], people = store.people.map { ($0.key, $0.displayName) }
+            let owners = store.editingDefaults.voiceOwners ?? [:]
+            var speakers: [String: [VoiceLookalikes.Span]] = [:]
+            for key in Set(lines.map(\.speakerKey)) {
+                let choices = VoicePickerRules.sections(voices: voicesFor(key), clones: clones, people: people, owners: owners).all
+                guard VoiceSuggestions.suggest(for: key, choices: choices, context: suggestionContext).isEmpty else { continue }
+                speakers[key] = lines.filter { $0.speakerKey == key }.compactMap { line in
+                    line.takeSource.map { VoiceLookalikes.Span(videoID: $0.videoID, start: $0.rowStart, end: $0.rowEnd) }
+                }
+            }
+            let found = try await VoiceLookalikes.find(speakers: speakers, context: suggestionContext, database: database)
+            try Task.checkCancellation()
+            lookalikes = found
+            let account = try await ElevenLabsVoiceCache.shared.voices()
+            // Clones the profile remembers or that carry a person's full name need no listening.
+            let known = VoicePickerRules.sections(voices: voices, clones: clones, people: people, owners: owners).cloned
+                .filter { $0.personKey != nil && !$0.personIsGuess }.map(\.id)
+            let heard = try await VoiceLookalikes.cloneOwners(voices: account, skipping: Set(known), database: database)
+            try Task.checkCancellation()
+            cloneOwners = heard
+        } catch {
+            guard !Task.isCancelled else { return }
+            ErrorLog.record("Voice suggestions", error.localizedDescription)
+        }
     }
 
     /// A remembered voice this Mac cannot use, usually a teammate's clone made
@@ -218,20 +302,21 @@ struct DubReviewSheet: View {
                 // Only a clone this account can speak with; a teammate's
                 // clone on another account leaves the current voice alone.
                 let identifier = ElevenLabsVoices.identifierPrefix + id
-                if voices.contains(where: { $0.identifier == identifier }) { settings.voices[key] = identifier }
-                else { continue }
+                guard voices.contains(where: { $0.identifier == identifier }) else { continue }
+                if leftAlone.removeValue(forKey: key) != id { settings.voices[key] = identifier }
             } else if let removed = observedClones[key], clones[key] == nil,
                       settings.voices[key] == ElevenLabsVoices.identifierPrefix + removed {
-                settings.voices[key] = voicesFor(key).first?.identifier ?? ""
+                settings.voices[key] = (voicesFor(key).first { !$0.isCloned } ?? voicesFor(key).first)?.identifier ?? ""
             }
             observedClones[key] = clones[key]
         }
     }
 
-    /// Only voices of the speaker's gender, when known and installed.
+    /// Only voices of the speaker's gender, when known and installed. Clones
+    /// always show: ElevenLabs often does not say what gender one is.
     private func voicesFor(_ key: String) -> [DubSynthesizer.Voice] {
         let gender = review.prepared.speakerGenders[key] ?? .unknown
-        let matching = voices.filter { gender == .unknown || $0.gender == gender }
+        let matching = voices.filter { gender == .unknown || $0.gender == gender || $0.isCloned }
         return matching.isEmpty ? voices : matching
     }
 
@@ -267,7 +352,9 @@ struct DubReviewSheet: View {
                             DubReviewLineRow(line: $line, original: review.prepared.lines.first { $0.id == line.id } ?? line,
                                 freezes: freezes, speakers: speakerKeys.map { ($0, name($0)) },
                                 isPlaying: playback.lineID == line.id,
-                                play: { play(line) }, stop: { playback.stop() }, update: update)
+                                play: { play(line) }, stop: { playback.stop() },
+                                // Return must not spend credits.
+                                update: { if !isElevenLabs { update() } })
                                 .id(line.id)
                             Divider()
                         }
@@ -301,7 +388,9 @@ struct DubReviewSheet: View {
                     .lineLimit(1).fixedSize()
                     .help("Discard your changes to voices and lines")
                 Button(editedCount == 1 ? "Update 1 line" : "Update \(editedCount) lines", action: update)
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(isElevenLabs ? KeyboardShortcut(.return, modifiers: .command) : .defaultAction)
+                    .help(isElevenLabs ? "Re-voice the changed lines with ElevenLabs credits (⌘Return)" : "Re-voice the changed lines")
                     .disabled(hasEmptyLine)
                     .lineLimit(1).fixedSize()
             } else {
@@ -341,9 +430,10 @@ struct DubReviewSheet: View {
         let characters = creditEstimate?.credits ?? ElevenLabsDubUsage.pendingCharacters(lines: lines, cachedLines: review.prepared.lines,
                                                               voices: settings.voices)
         let left = subscription.map { ($0.characterLimit - $0.characterCount).formatted() }
+        let action = hasEdits ? "Update" : "Apply"
         let text: String = switch (characters > 0, left) {
-        case (true, let left?): "Apply: ≈ \(characters.formatted()) credits for final voice · \(left) left"
-        case (true, nil): "Apply: ≈ \(characters.formatted()) credits for final voice"
+        case (true, let left?): "\(action) uses ≈ \(characters.formatted()) credits · \(left) left"
+        case (true, nil): "\(action) uses ≈ \(characters.formatted()) credits"
         case (false, let left?): "\(left) credits left this month"
         case (false, nil): ""
         }

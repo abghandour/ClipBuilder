@@ -63,6 +63,7 @@ nonisolated enum WizardPresetStore {
         "nameTagContent", "nameTagStyle", "nameTagStyleID", "nameTagPosition", "safe_area_platforms",
         "watermarkOverlayTemplate", "watermarkOpacity", "lookPreset", "musicTrack", "useBRoll",
         "fixedOverlayTemplate", "fixedOverlayDuration", "fixedOverlayTextsJoined", "fixedOverlayPosition", "fixedOverlayEdits",
+        "fixedOverlayAvoidOverlap",
     ]
 
     /// The preset shape of a settings dictionary: run and source fields and

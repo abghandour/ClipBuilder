@@ -401,6 +401,17 @@ actor Database {
         UNIQUE(project_id, video_id, kind, item_id)
     );
 
+    -- The AI Wizard's Neo tab: the reel being put together, per source
+    -- video per project (docs/Neo-Wizard-Plan.md). Never synced.
+    CREATE TABLE IF NOT EXISTS neo_reels (
+        id INTEGER PRIMARY KEY,
+        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+        clips_json TEXT NOT NULL DEFAULT '[]',
+        updated_at TEXT DEFAULT (datetime('now')),
+        UNIQUE(project_id, video_id)
+    );
+
     CREATE TABLE IF NOT EXISTS timelines (
         id INTEGER PRIMARY KEY,
         project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

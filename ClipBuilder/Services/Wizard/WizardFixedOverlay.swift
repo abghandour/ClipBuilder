@@ -71,7 +71,11 @@ nonisolated enum WizardFixedOverlay {
     /// `center`, kept inside the frame.
     static func repositioned(_ composition: OverlayComposition, center: CustomPosition, canvasAspect: Double) -> OverlayComposition {
         let delta = shift(of: composition, center: center, canvasAspect: canvasAspect)
-        let dx = delta.x, dy = delta.y
+        return moved(composition, dx: delta.x, dy: delta.y)
+    }
+
+    /// The whole design moved by canvas fractions.
+    static func moved(_ composition: OverlayComposition, dx: Double, dy: Double) -> OverlayComposition {
         guard dx != 0 || dy != 0 else { return composition }
         var result = composition
         result.texts = composition.texts.map { text in

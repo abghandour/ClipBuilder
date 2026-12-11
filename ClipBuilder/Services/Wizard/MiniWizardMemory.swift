@@ -11,7 +11,7 @@ nonisolated enum MiniWizardMemory {
         case actionOverlays, pauseOnContact, pauseOnContactSeconds
         case nameTagContent, nameTagStyle, nameTagStyleID, nameTagPosition
         case introVideo, outroVideo, nameTags, watermark, outputMode
-        case overlay, overlayTemplate, overlayStart, overlayDuration, overlayTexts, overlayPosition, overlayEdits
+        case overlay, overlayTemplate, overlayStart, overlayDuration, overlayTexts, overlayPosition, overlayEdits, overlayAvoidOverlap
         case introBumper, outroBumper, watermarkOverlay, watermarkOpacity, transition, look
         case removeFillerWords, muteSourceAudio, music, musicTrack, settingsTab, dub, dubLanguage, lipSync
     }

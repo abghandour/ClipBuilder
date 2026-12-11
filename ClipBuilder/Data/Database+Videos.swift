@@ -664,6 +664,16 @@ extension Database {
             }
     }
 
+    /// Person key to how many videos they speak in.
+    func speakerVideoCounts() throws -> [String: Int] {
+        try connection.query("""
+            SELECT person_key, COUNT(DISTINCT video_id) AS videos FROM speaker_turns
+            WHERE person_key IS NOT NULL AND person_key != '' GROUP BY person_key
+            """).reduce(into: [:]) { counts, row in
+            if let key = row["person_key"]?.stringValue { counts[key] = Int(row["videos"]?.intValue ?? 0) }
+        }
+    }
+
     func fetchSpeakerTurns(videoID: Int64, transcriptionKey: String? = nil) throws -> [SpeakerTurn] {
         let key = try transcriptionKey ?? activeTranscription(videoID: videoID).key
         return try connection.query("""

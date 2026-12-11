@@ -509,6 +509,17 @@ extension WizardView {
                 }
                 .formDependent()
             }
+            if !texts.isEmpty {
+                let key = OverlayWords.Key(profile: store.activeProfile.profileName, template: selected, design: texts,
+                                           videoIDs: recipeRunVideoIDs.count <= 4 ? recipeRunVideoIDs : [])
+                WizardControlRow("") {
+                    OverlayWordsButton(key: key) { fixedOverlayTexts = WizardExpressExtras.joinedTexts($0) }
+                }
+                .formDependent()
+                .fillsOverlayWords(key, texts: WizardExpressExtras.splitTexts(fixedOverlayTexts)) {
+                    fixedOverlayTexts = WizardExpressExtras.joinedTexts($0)
+                }
+            }
             WizardControlRow("Layout") {
                 HStack(spacing: Theme.spaceS) {
                     let edited = !OverlayEdits.split(fixedOverlayEdits).isEmpty || CustomPosition.isCustom(fixedOverlayPosition)
@@ -558,6 +569,14 @@ extension WizardView {
             }
             .formDependent()
             FormCaption("The overlay starts this many seconds into the finished video and stays on for the whole video unless you give it a length.")
+                .formDependent()
+            WizardControlRow("Avoid overlaps") {
+                Toggle("Avoid overlaps", isOn: $fixedOverlayAvoidOverlap)
+                    .toggleStyle(.checkbox)
+                    .help("Move the overlay clear of text on screen at the same time")
+            }
+            .formDependent()
+            FormCaption("Moves the overlay up or down just enough to clear captions, name tags and other text. Only what is on screen at the same time counts.")
                 .formDependent()
         }
     }

@@ -140,6 +140,12 @@ nonisolated struct LipSyncService: Sendable {
     var encoder: @Sendable () -> [String] = { FFmpeg.encodeArgs }
     var dimensions: @Sendable (URL) async -> (width: Int, height: Int) = { await FFmpeg.dimensions(of: $0) }
 
+    var frameCount: @Sendable (URL) async -> Int = { url in
+        let text = try? await FFmpeg.probe(["-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries",
+                                            "stream=nb_read_packets", "-of", "default=noprint_wrappers=1:nokey=1", url.path])
+        return text.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+    }
+
     /// Makes the takes that are missing and returns every one a render can
     /// read from. A stretch that fails is logged and left out: that clip
     /// renders from its source. Only cancellation and a missing key throw.
@@ -262,13 +268,17 @@ nonisolated struct LipSyncService: Sendable {
         try Task.checkCancellation()
         let seconds = await pictureDuration(picture)
         guard seconds > 0 else { throw SyncLabsError.failed("The clip could not be cut for lip sync.") }
+        let size = await dimensions(picture)
+        let speaker = await LipSyncFaces.detection(picture: picture, request: request, frames: await frameCount(picture),
+                                                   seconds: seconds, width: size.width, height: size.height)
         // Generic names: no title, profile or person leaves this Mac.
         let videoAsset = try await client.upload(picture, as: "clip.mp4", contentType: "video/mp4", type: "VIDEO")
         try Task.checkCancellation()
         let audioAsset = try await client.upload(speech, as: "clip.wav", contentType: "audio/wav", type: "AUDIO")
         try Task.checkCancellation()
         // The take's key is the idempotency key: a retry after a dropped connection is not billed twice.
-        var generation = try await client.generate(LipSync.request(videoAsset: videoAsset, audioAsset: audioAsset, model: model),
+        var generation = try await client.generate(LipSync.request(videoAsset: videoAsset, audioAsset: audioAsset, model: model,
+                                                                   speaker: speaker),
                                                    idempotencyKey: key)
         let started = Date()
         var synced: URL?

@@ -65,7 +65,7 @@ extension Database {
                 guard selection.projectID == projectID else { throw WizardSelectionError.wrongSelection }
                 id = selectionID
             } else {
-                let count = try connection.query("SELECT COUNT(*) AS n FROM wizard_selections WHERE project_id = ?",
+                let count = try connection.query("SELECT COUNT(*) AS n FROM wizard_selections WHERE project_id = ? AND \(Self.notNeoSelection)",
                                                   [.integer(projectID)]).first?["n"]?.intValue ?? 0
                 let headline = plan.headline?.trimmingCharacters(in: .whitespacesAndNewlines)
                 id = try insertWizardSelection(projectID: projectID,
@@ -169,8 +169,11 @@ extension Database {
             """, [takeID.map(SQLValue.integer) ?? .null, .integer(selectionID)])
     }
 
+    /// Neo's takes are saved only for the renderer; no other page lists them.
+    static let notNeoSelection = "(mini_batch IS NULL OR mini_batch NOT LIKE '\(NeoReelRequest.tagPrefix)%')"
+
     func fetchWizardSelections(projectID: Int64) throws -> [WizardSelectionRecord] {
-        try connection.query("SELECT * FROM wizard_selections WHERE project_id = ? ORDER BY edited_at DESC, id DESC",
+        try connection.query("SELECT * FROM wizard_selections WHERE project_id = ? AND \(Self.notNeoSelection) ORDER BY edited_at DESC, id DESC",
                              [.integer(projectID)]).map(Self.wizardSelectionRecord)
     }
 

@@ -462,6 +462,11 @@ final class AppStore {
         }
     }
 
+    /// The Neo tab's reel, look and playback; kept here because a tab's
+    /// views are rebuilt each time it opens.
+    let neo = NeoModel()
+    let overlayWords = OverlayWordsModel()
+
     /// Sources → AI Wizard with one video selected: Express picks that
     /// source and opens its Footage card; the visible form consumes and
     /// clears it.

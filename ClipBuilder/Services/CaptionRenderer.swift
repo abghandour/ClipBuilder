@@ -73,6 +73,7 @@ nonisolated struct CaptionRenderer: Sendable {
         var states: [CaptionStyle.WordState]
         var lineBreaks: String
         var lineSpacing: Double?
+        var rowFit: Double?
         var srgb: Bool
         var paddingX: Double?
         var paddingY: Double?
@@ -114,6 +115,7 @@ nonisolated struct CaptionRenderer: Sendable {
             states = style.renderingStates
             lineBreaks = style.resolvedLineBreaks
             lineSpacing = style.resolvedLineSpacing.map { Double($0) }
+            rowFit = style.resolvedRowFit
             srgb = style.colorSpace == "srgb"
             paddingX = style.text?.decor?.bgPaddingX ?? style.decor?.bgPaddingX
             paddingY = style.text?.decor?.bgPaddingY ?? style.decor?.bgPaddingY
@@ -157,7 +159,15 @@ nonisolated struct CaptionRenderer: Sendable {
         default: familyNames = [family, "Helvetica Neue"]
         }
         for name in familyNames {
-            let font = CTFontCreateWithName(name as CFString, size, nil)
+            var font = CTFontCreateWithName(name as CFString, size, nil)
+            if resolved.rowFit != nil {
+                // "1.5" reads as one word: digits take their own width.
+                let digits = CTFontDescriptorCreateWithAttributes([kCTFontFeatureSettingsAttribute: [[
+                    kCTFontFeatureTypeIdentifierKey: kNumberSpacingType,
+                    kCTFontFeatureSelectorIdentifierKey: kProportionalNumbersSelector,
+                ]]] as CFDictionary)
+                font = CTFontCreateCopyWithAttributes(font, size, nil, digits)
+            }
             // CTFontCreateWithName falls back silently; accept the first result.
             let bold = CTFontCreateCopyWithSymbolicTraits(font, size, nil, .traitBold, .traitBold) ?? font
             let weighted: CTFont
@@ -438,10 +448,48 @@ nonisolated struct CaptionRenderer: Sendable {
 
     private var fitsEmphasisLine: Bool { style.emphasisDecor?.resolvedFitLineMinimumScale != nil }
 
+    /// The rows of a page that fits each row to the width, or nil when the
+    /// style keeps one size for the page.
+    private func fittedRows(for text: String, emphasis: [Int], alternateEmphasis: [Int], fontSize: CGFloat) -> [CaptionRowFit.Row]? {
+        guard let share = resolved.rowFit else { return nil }
+        let tokens = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else { return nil }
+        let normal = measureFonts(size: fontSize, includeEmphasis: false)
+        let marked = resolved.emphasis == "none" ? [] : emphasis
+        let primary = marked.isEmpty ? [] : Array(measureFonts(size: fontSize).suffix(1))
+        let alternate = marked.isEmpty || alternateEmphasis.isEmpty ? primary
+            : Array(measureFonts(size: fontSize, includeEmphasis: false, includeAlternate: true).suffix(1))
+        let widths = tokens.indices.map {
+            reservedWidth(tokens[$0], fonts: !marked.contains($0) ? normal : alternateEmphasis.contains($0) ? alternate : primary)
+        }
+        let small = CaptionRowFit.smallWords(in: text).subtracting(marked)
+        let breaks = Set(tokens.indices.filter { Self.endsRow(tokens[$0], lineBreaks: resolved.lineBreaks) })
+        let available = min(CGFloat(videoWidth) * share, maxTextWidth)
+        func rows(_ tightest: CGFloat, _ breaks: Set<Int>) -> [CaptionRowFit.Row] {
+            CaptionRowFit.rows(widths: widths, small: small, large: Set(marked), space: spaceWidth(normal), available: available,
+                               tightest: tightest, breaks: breaks)
+        }
+        var result = rows(CaptionRowFit.tightest, breaks)
+        // Two rows at most, whatever the page was planned with.
+        var tightest = CaptionRowFit.tightest
+        while result.count > 2 && tightest > 0.05 {
+            tightest *= 0.9
+            result = rows(tightest, [])
+        }
+        return result
+    }
+
     func rowCount(for text: String) -> Int {
+        if let share = resolved.rowFit {
+            let tokens = text.split(whereSeparator: \.isWhitespace).map(String.init)
+            let fonts = measureFonts(size: baseSize, includeEmphasis: false)
+            return CaptionRowFit.rows(widths: tokens.map { reservedWidth($0, fonts: fonts) }, small: CaptionRowFit.smallWords(in: text),
+                                      space: spaceWidth(fonts), available: min(CGFloat(videoWidth) * share, maxTextWidth),
+                                      breaks: Set(tokens.indices.filter { Self.endsRow(tokens[$0], lineBreaks: resolved.lineBreaks) })).count
+        }
         // Pagination stays independent of automatic keyword selection, so
         // enabling emphasis cannot change the surrounding non-emphasis pages.
-        wrap(text, fonts: measureFonts(size: baseSize, includeEmphasis: !fitsEmphasisLine)).count
+        return wrap(text, fonts: measureFonts(size: baseSize, includeEmphasis: !fitsEmphasisLine)).count
     }
 
     func pages(for segment: TranscriptSegment) -> [CaptionPage] {
@@ -502,13 +550,14 @@ nonisolated struct CaptionRenderer: Sendable {
         let alternateEmphasis = resolved.hasAlternate ? alternateEmphasis : []
         let pageHighlightColor = highlightColor ?? resolved.highlightColor
         var fontSize = explicitSize ?? baseSize
-        let fitted = emphasisLineLayout(for: text, emphasis: emphasis, alternateEmphasis: alternateEmphasis, fontSize: fontSize)
+        let rowFit = fittedRows(for: text, emphasis: emphasis, alternateEmphasis: alternateEmphasis, fontSize: fontSize)
+        let fitted = rowFit != nil ? nil : emphasisLineLayout(for: text, emphasis: emphasis, alternateEmphasis: alternateEmphasis, fontSize: fontSize)
         let includeEmphasis = !fitsEmphasisLine || !emphasis.isEmpty
         // A marked word on a page that is not fitted to one line takes its
         // own width; the other words keep theirs, so the page wraps as it
         // would unmarked. Styles with neither a line fit nor a second look
         // keep the one shared slot width they always had.
-        let ownSlots = fitted == nil && !emphasis.isEmpty && resolved.emphasis != "none"
+        let ownSlots = rowFit == nil && fitted == nil && !emphasis.isEmpty && resolved.emphasis != "none"
             && (!alternateEmphasis.isEmpty || fitsEmphasisLine)
         let tokens = text.split(whereSeparator: \.isWhitespace).map(String.init)
         var alternateFonts: [MeasuredFont] = []
@@ -533,7 +582,7 @@ nonisolated struct CaptionRenderer: Sendable {
         }
         let initialFonts = measure()
         let longest = (ownSlots ? slotWidths(initialFonts) : tokens.map { reservedWidth($0, fonts: initialFonts) }).max() ?? 0
-        if fitted == nil && longest > maxTextWidth { fontSize *= maxTextWidth / longest }
+        if rowFit == nil && fitted == nil && longest > maxTextWidth { fontSize *= maxTextWidth / longest }
         var fonts = fitted?.fonts.flatMap { $0 } ?? measure()
         var lines = fitted == nil ? rows(fonts) : [tokens.joined(separator: " ")]
         // Input-limit fallback can merge several sentences onto one page.
@@ -542,17 +591,28 @@ nonisolated struct CaptionRenderer: Sendable {
         if let fallbackBreaks { lines = rows(fonts, lineBreaks: fallbackBreaks) }
         // Static fallback may regroup many one-word pages. Keep that page in
         // two rows too, without dropping words or exceeding the video width.
-        while lines.count > 2 && fontSize > 1 {
+        if let rowFit { lines = rowFit.map { tokens[$0.words].joined(separator: " ") } }
+        while rowFit == nil && lines.count > 2 && fontSize > 1 {
             fontSize *= 0.9
             fonts = measure()
             lines = rows(fonts, lineBreaks: fallbackBreaks)
         }
         let ownWidths = ownSlots ? slotWidths(fonts) : []
+        let wordScales = rowFit?.flatMap(\.scales) ?? []
+        // A word's drawn size, as a share of the size its state asks for.
+        func wordScale(_ index: Int) -> CGFloat { fitted?.scale ?? (wordScales.indices.contains(index) ? wordScales[index] : 1) }
         func rowWidth(_ row: Int) -> CGFloat {
+            if let rowFit { return rowFit[row].width }
             guard ownSlots else { return reservedLineWidth(lines[row], fonts: fonts) }
             let first = lines[..<row].reduce(0) { $0 + $1.split(separator: " ").count }
             let count = lines[row].split(separator: " ").count
             return ownWidths[first..<first + count].reduce(0, +) + spaceWidth(fonts) * CGFloat(max(0, count - 1))
+        }
+
+        /// A fitted row's slot for a word: its own width, so the row's words
+        /// meet exactly at the row's edges.
+        func rowWordWidth(_ row: CaptionRowFit.Row, _ index: Int) -> CGFloat {
+            row.widths[index - row.words.lowerBound]
         }
 
         let padX = resolved.paddingX.map { Int(ceil(fontSize * $0)) } ?? max(18, videoWidth / 60)
@@ -588,8 +648,28 @@ nonisolated struct CaptionRenderer: Sendable {
             }
         }
 
+        // Rows of their own size: each sits a share of its own tallest word
+        // below the row before it.
+        var rowBaseline: [CGFloat] = []
+        var rowAscent = ascent, rowDescent = descent
+        if let rowFit {
+            let regular = stateFont(.text, size: fontSize)
+            let pitch = (resolved.lineSpacing.map { $0 * CGFloat(videoWidth) / 1080 * fontSize / baseSize } ?? CGFloat(lineHeight + lineGap))
+                / max(1, CTFontGetSize(regular))
+            for row in rowFit.indices {
+                let tallest = rowFit[row].words.map { index in
+                    let state = wordState(at: index, activeIndex: nil, emphasis: emphasis, alternateEmphasis: alternateEmphasis, fitted: true)
+                    return CTFontGetSize(stateFont(state, size: fontSize)) * wordScale(index)
+                }.max() ?? 0
+                if row == 0 { rowAscent = CTFontGetAscent(regular) / CTFontGetSize(regular) * tallest }
+                rowDescent = CTFontGetDescent(regular) / CTFontGetSize(regular) * tallest
+                rowBaseline.append(row == 0 ? 0 : rowBaseline[row - 1] + (pitch * tallest).rounded())
+            }
+        }
+
         let maxLineWidth = fitted?.width ?? lines.indices.map { rowWidth($0) }.max() ?? 0
-        let textHeight = lineHeight * lines.count + lineGap * (lines.count - 1) + Int(rowDrop.last ?? 0)
+        let textHeight = rowFit != nil ? Int((rowAscent + rowDescent + (rowBaseline.last ?? 0)).rounded(.up))
+            : lineHeight * lines.count + lineGap * (lines.count - 1) + Int(rowDrop.last ?? 0)
         let contentWidth = min(videoWidth, Int(maxLineWidth.rounded(.up)) + padX * 2)
         let contentHeight = textHeight + padY * 2
         // A fixed envelope for every frame, including the steady image.
@@ -646,7 +726,8 @@ nonisolated struct CaptionRenderer: Sendable {
             let width = fitted?.width ?? rowWidth(lineIndex)
             let x = Self.lineOrigin(width: width, boxWidth: CGFloat(contentWidth),
                                     padding: CGFloat(padX), alignment: textDecor(.text).alignment)
-            let baselineY = CGFloat(contentHeight - padY - (lineIndex + 1) * lineHeight - lineIndex * lineGap) + descent
+            let baselineY = rowFit != nil ? CGFloat(contentHeight - padY) - rowAscent - rowBaseline[lineIndex]
+                : CGFloat(contentHeight - padY - (lineIndex + 1) * lineHeight - lineIndex * lineGap) + descent
                 - rowDrop[lineIndex]
             if pageDecor.bgPerLine == true {
                 painter.background(in: context,
@@ -654,7 +735,7 @@ nonisolated struct CaptionRenderer: Sendable {
                         .insetBy(dx: -fontSize * (pageDecor.bgPaddingX ?? 0.125), dy: -fontSize * (pageDecor.bgPaddingY ?? 0.125)),
                     decor: pageDecor)
             }
-            let space = fitted?.space ?? spaceWidth(fonts)
+            let space = fitted?.space ?? rowFit?[lineIndex].space ?? spaceWidth(fonts)
             var cursor = x
             for token in lineText.split(separator: " ").map(String.init) {
                 let active = tokenIndex == activeIndex
@@ -663,15 +744,15 @@ nonisolated struct CaptionRenderer: Sendable {
                 let emphasised = emphasis.contains(tokenIndex) && resolved.emphasis != "none" && lookEmphasis != "none"
                 let emphasisState: CaptionStyle.WordState = alternateEmphasis.contains(tokenIndex) ? .emphasis2 : .emphasis
                 let state = wordState(at: tokenIndex, activeIndex: activeIndex, emphasis: emphasis,
-                                      alternateEmphasis: alternateEmphasis, fitted: fitted != nil)
+                                      alternateEmphasis: alternateEmphasis, fitted: fitted != nil || rowFit != nil)
                 let decor = wordDecor(state)
-                var drawFont = stateFont(state, size: fontSize * (fitted?.scale ?? 1))
+                var drawFont = stateFont(state, size: fontSize * wordScale(tokenIndex))
                 if usesLegacyDecorations && state == .highlight && resolved.highlight != "scale"
                     && emphasised && ["scale", "both"].contains(resolved.emphasis) {
                     drawFont = resolveFont(size: fontSize * 1.12, family: resolved.highlightFont)
                 }
-                let wordKern = (usesLegacyDecorations ? kern(for: .text) : kern(for: state)) * (fitted?.scale ?? 1)
-                let reserved = fitted?.widths[tokenIndex] ?? (ownSlots ? ownWidths[tokenIndex] : reservedWidth(token, fonts: fonts))
+                let wordKern = (usesLegacyDecorations ? kern(for: .text) : kern(for: state)) * wordScale(tokenIndex)
+                let reserved = fitted?.widths[tokenIndex] ?? rowFit.map { rowWordWidth($0[lineIndex], tokenIndex) } ?? (ownSlots ? ownWidths[tokenIndex] : reservedWidth(token, fonts: fonts))
                 if let visible = frame.visibleWords, tokenIndex >= visible {
                     cursor += reserved + space
                     tokenIndex += 1
@@ -690,7 +771,7 @@ nonisolated struct CaptionRenderer: Sendable {
                 let box = state == .highlight && resolved.highlight == "box"
                 if box { fill = pageHighlightColor }
                 var paint = textDecor(state)
-                if let fitted { paint.letterSpacing = (paint.letterSpacing ?? 0) * fitted.scale }
+                if fitted != nil || rowFit != nil { paint.letterSpacing = (paint.letterSpacing ?? 0) * wordScale(tokenIndex) }
                 if let grown = frame.glow[tokenIndex], paint.shadowOn == true, paint.shadowStyle == "glow" {
                     // The halo widens and brightens together as it grows in.
                     if grown <= 0 { paint.shadowOn = false }
@@ -705,7 +786,7 @@ nonisolated struct CaptionRenderer: Sendable {
                    highlightColor != nil || resolved.cyclesHighlight {
                     paint.color = pageHighlightColor
                 }
-                if (fitted != nil || emphasisState == .emphasis2) && emphasised && active && resolved.highlight == "color" && !keepsColor {
+                if (fitted != nil || rowFit != nil || emphasisState == .emphasis2) && emphasised && active && resolved.highlight == "color" && !keepsColor {
                     paint.color = pageHighlightColor
                 }
                 var backgroundRect: CGRect?

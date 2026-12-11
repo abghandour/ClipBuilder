@@ -401,6 +401,12 @@ nonisolated struct CaptionStyle: Codable, Sendable, Hashable {
     var lineSpacing: Double?
     /// Space advance in pixels at 1080 wide; nil keeps the font's space.
     var wordSpacing: Double?
+    /// Fits each row to this share of the frame's width on its own, small
+    /// words first; nil or 0 keeps one size for the whole page.
+    var rowFit: Double?
+    /// Seconds a page stays up after its last word, or until the next page;
+    /// nil ends it with the words.
+    var pageHold: Double?
     /// Nil retains historical device RGB; sRGB preserves sampled video colours.
     var colorSpace: String?
     var emoji: Bool?
@@ -496,6 +502,14 @@ nonisolated struct CaptionStyle: Codable, Sendable, Hashable {
         guard let value = wordSpacing, value.isFinite else { return nil }
         return min(120, max(0, value))
     }
+    var resolvedRowFit: Double? {
+        guard let value = rowFit, value.isFinite, value > 0 else { return nil }
+        return min(1, max(0.4, value))
+    }
+    var resolvedPageHold: Double {
+        guard let value = pageHold, value.isFinite else { return 0 }
+        return min(5, max(0, value))
+    }
     var resolvedEmoji: Bool { emoji ?? false }
     var resolvedSpeakerColors: Bool { speakerColors ?? false }
     var resolvedHighlightFont: String { highlightFont?.isEmpty == false ? highlightFont! : fontOverride ?? font }
@@ -516,6 +530,8 @@ nonisolated struct CaptionStyle: Codable, Sendable, Hashable {
         case lineBreaks = "line_breaks"
         case lineSpacing = "line_spacing"
         case wordSpacing = "word_spacing"
+        case rowFit = "row_fit"
+        case pageHold = "page_hold"
         case colorSpace = "color_space"
         case highlightColor = "highlight_color"
         case highlightColors = "highlight_colors"
@@ -574,6 +590,8 @@ nonisolated struct CaptionStyle: Codable, Sendable, Hashable {
         lineBreaks = try container.decodeIfPresent(String.self, forKey: .lineBreaks)
         lineSpacing = try container.decodeIfPresent(Double.self, forKey: .lineSpacing)
         wordSpacing = try container.decodeIfPresent(Double.self, forKey: .wordSpacing)
+        rowFit = try container.decodeIfPresent(Double.self, forKey: .rowFit)
+        pageHold = try container.decodeIfPresent(Double.self, forKey: .pageHold)
         colorSpace = try container.decodeIfPresent(String.self, forKey: .colorSpace)
         emoji = try container.decodeIfPresent(Bool.self, forKey: .emoji)
         speakerColors = try container.decodeIfPresent(Bool.self, forKey: .speakerColors)
@@ -584,6 +602,7 @@ nonisolated struct CaptionStyle: Codable, Sendable, Hashable {
         bgOn = try container.decodeIfPresent(Bool.self, forKey: .bgOn) ?? false
         bgColor = try container.decodeIfPresent(String.self, forKey: .bgColor) ?? "#000000"
         position = try container.decodeIfPresent(String.self, forKey: .position) ?? "bottom"
+        CaptionPresets.restorePGPreferred(&self)
     }
 }
 

@@ -37,6 +37,15 @@ nonisolated enum DubTakeCutter {
               normalized(alignment.characters.joined()) == normalized(text),
               let selected = wordRange(text: text, rowStart: rowStart, rowEnd: rowEnd, start: start, end: end, words: words)
         else { return nil }
+        let spans = wordSpans(alignment)
+        guard selected.upperBound <= spans.count else { return nil }
+        let lower = spans[selected.lowerBound].lowerBound
+        let upper = spans[selected.upperBound - 1].upperBound
+        return upper > lower ? lower..<upper : nil
+    }
+
+    /// When each word of a valid alignment is spoken.
+    static func wordSpans(_ alignment: DubTakeAlignment) -> [Range<Double>] {
         var words: [Range<Int>] = []
         var first: Int?
         for (index, character) in alignment.characters.enumerated() {
@@ -45,10 +54,10 @@ nonisolated enum DubTakeCutter {
             } else if first == nil { first = index }
         }
         if let first { words.append(first..<alignment.characters.count) }
-        guard selected.upperBound <= words.count else { return nil }
-        let lower = alignment.starts[words[selected.lowerBound].lowerBound]
-        let upper = alignment.ends[words[selected.upperBound - 1].upperBound - 1]
-        return upper > lower ? lower..<upper : nil
+        return words.map { word in
+            let start = alignment.starts[word.lowerBound]
+            return start..<max(start, alignment.ends[word.upperBound - 1])
+        }
     }
 }
 

@@ -32,6 +32,13 @@ nonisolated struct WizardBatchTakes: Sendable {
     var tagFields: [PersonTagField]
 }
 
+/// A batch made from the Neo tab: its reels show on the tab, not in the
+/// results sheet, and its rough cuts come back to it.
+struct NeoBatch {
+    static let namespace = "neo"
+    var onReels: @MainActor ([GeneratedVideoRecord]) -> Void
+}
+
 extension AppStore {
     /// The steps Generate and Open in Editor share: gather the takes, choose
     /// the camera focus, combine into one reel, write the name tag text, and
@@ -86,9 +93,13 @@ extension AppStore {
                              highlight: WizardHighlightCapture? = nil,
                              mode: WizardBatchMode = .render,
                              roughCutOverlays: RoughCutOverlays? = nil,
+                             neo: NeoBatch? = nil,
                              onResults: @escaping @MainActor () -> Void = {}) {
         guard let database, !isWizardRunning else { return }
-        let options = stampingRecipe(options, express: source == .express)
+        // Neo stamps its own recipe.
+        let options = neo == nil ? stampingRecipe(options, express: source == .express) : options
+        let namespace = neo != nil ? NeoBatch.namespace
+            : source == .express ? WizardAssistant.expressNamespace : WizardAssistant.fullNamespace
         switch mode {
         case .openInEditor:
             openWizardBatchInEditor(database: database, projectID: projectID, options: options, oneReel: oneReel,
@@ -104,13 +115,13 @@ extension AppStore {
             // Express's sheet starts its Overlays tab from the page's choices.
             renderWizardBatchRoughCut(database: database, projectID: projectID, options: options, oneReel: oneReel,
                                       cameraFocus: cameraFocus, gatherTakes: gatherTakes, combine: combine,
-                                      namespace: source == .express ? WizardAssistant.expressNamespace : WizardAssistant.fullNamespace,
+                                      namespace: namespace,
                                       extras: RoughCutExtras(overlays: roughCutOverlays), renderCuts: false)
             return
         case .quickPreview(let seconds):
             renderWizardBatchRoughCut(database: database, projectID: projectID, options: options, oneReel: oneReel,
                                       cameraFocus: cameraFocus, gatherTakes: gatherTakes, combine: combine,
-                                      namespace: source == .express ? WizardAssistant.expressNamespace : WizardAssistant.fullNamespace,
+                                      namespace: namespace,
                                       extras: RoughCutExtras(look: options.lookPreset, transition: options.transitionChoice,
                                                              overlays: roughCutOverlays, maxSeconds: seconds), renderCuts: true)
             return
@@ -186,7 +197,7 @@ extension AppStore {
                         // and critiques finish.
                         await self.showWizardBatchResults(database: database, projectID: projectID,
                             batches: Set(batches), source: source, generation: generation,
-                            formatName: formatName, highlight: highlight, shown: shown, onResults: onResults)
+                            formatName: formatName, highlight: highlight, shown: shown, neo: neo, onResults: onResults)
                     })
                 } catch is CancellationError {
                     if generation == profileGeneration { appendLog(\.wizardLog, [stopMessage]) }
@@ -208,9 +219,11 @@ extension AppStore {
                         // The sheet opened as the reels rendered, and their timelines
                         // and highlights were recorded then: it gets the critiques now.
                         if wizardResults?.id == id { wizardResults?.videos = fresh }
+                        neo?.onReels(fresh)
                     } else {
                         onResults()
-                        wizardResults = WizardRunResults(videos: fresh, source: source)
+                        if let neo { neo.onReels(fresh) }
+                        else { wizardResults = WizardRunResults(videos: fresh, source: source) }
                         await recordWizardTimelines(fresh, projectID: projectID, formatName: formatName)
                         if let highlight, generation == profileGeneration { await recordHighlights(forGenerated: fresh, projectID: projectID, capture: highlight) }
                     }
@@ -225,7 +238,7 @@ extension AppStore {
     private func showWizardBatchResults(database: Database, projectID: Int64, batches: Set<String>,
                                         source: WizardRunResults.Source, generation: Int,
                                         formatName: String, highlight: WizardHighlightCapture?,
-                                        shown: WizardBatchResultsShown,
+                                        shown: WizardBatchResultsShown, neo: NeoBatch?,
                                         onResults: @MainActor () -> Void) async {
         func current() -> Bool { !Task.isCancelled && generation == profileGeneration && isWizardRunning }
         await refreshAllNow()
@@ -235,7 +248,7 @@ extension AppStore {
         guard current(), !fresh.isEmpty else { return }
         onResults()
         let results = WizardRunResults(videos: fresh, source: source)
-        wizardResults = results
+        if let neo { neo.onReels(fresh) } else { wizardResults = results }
         shown.id = results.id
         await recordWizardTimelines(fresh, projectID: projectID, formatName: formatName)
         // Highlights write through the active profile's database.

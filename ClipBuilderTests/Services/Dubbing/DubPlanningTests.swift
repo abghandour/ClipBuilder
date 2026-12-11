@@ -210,4 +210,25 @@ struct DubPlanningTests {
         #expect(segments.allSatisfy { $0.words == nil })
         #expect(DubPlanning.captionSegments(lines: [line(10, duration: 1, text: "x")], sourceStart: 0, sourceEnd: 20, speed: 0).isEmpty)
     }
+
+    @Test func dubbedCaptionsCarryTheVoicesWordClockOnTheSourceClock() {
+        let line = DubLine(clipUID: UUID(), speakerKey: "host", voice: "v", text: "um dois", sourceStart: 10, sourceEnd: 14,
+                           start: 0, duration: 2)
+        let clock = [TranscriptWord(word: "um", start: 0, end: 0.4), TranscriptWord(word: "dois", start: 1, end: 1.5)]
+        let segments = DubPlanning.captionSegments(lines: [line, line], sourceStart: 10, sourceEnd: 20, speed: 2,
+                                                   words: [line.id: clock])
+        #expect(segments.count == 1)
+        #expect(segments.first?.words?.map(\.start) == [10, 12] && segments.first?.words?.map(\.end) == [10.8, 13])
+    }
+
+    @Test func aLineAlreadyBeingSpokenIsKeptOnlyWhenAskedFor() {
+        func line(_ start: Double, _ text: String) -> DubLine {
+            DubLine(clipUID: UUID(), speakerKey: "host", voice: "v", text: text, sourceStart: start, sourceEnd: start + 4,
+                    start: 0, duration: 4)
+        }
+        let lines = [line(8, "antes"), line(11, "depois")]
+        #expect(DubPlanning.captionSegments(lines: lines, sourceStart: 10, sourceEnd: 20, speed: 1).map(\.text) == ["depois"])
+        let started = DubPlanning.captionSegments(lines: lines, sourceStart: 10, sourceEnd: 20, speed: 1, includingStarted: true)
+        #expect(started.map(\.text) == ["antes", "depois"] && started.map(\.end) == [11, 15])
+    }
 }

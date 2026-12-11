@@ -1,0 +1,153 @@
+import Foundation
+
+/// One stretch of the recording in a Neo reel, in source seconds.
+nonisolated struct NeoClip: Codable, Identifiable, Hashable, Sendable {
+    var id = UUID()
+    var start: Double
+    var end: Double
+    /// A fight moment's name; transcript clips are named by their words.
+    var title: String?
+
+    var range: ClosedRange<Double> { start...max(start, end) }
+    var duration: Double { max(0, end - start) }
+    var isPlayable: Bool { start.isFinite && end.isFinite && start >= 0 && end > start }
+}
+
+/// The reel being put together in Neo, with Undo and Redo.
+nonisolated struct NeoDraft: Equatable, Sendable {
+    private(set) var clips: [NeoClip]
+    private(set) var undoStack: [[NeoClip]] = []
+    private(set) var redoStack: [[NeoClip]] = []
+    static let undoLimit = 100
+
+    init(clips: [NeoClip] = []) { self.clips = clips.filter(\.isPlayable) }
+
+    var canUndo: Bool { !undoStack.isEmpty }
+    var canRedo: Bool { !redoStack.isEmpty }
+    var duration: Double { clips.reduce(0) { $0 + $1.duration } }
+
+    /// The clip's place in the reel, counted from 1.
+    func number(of id: UUID) -> Int? { clips.firstIndex { $0.id == id }.map { $0 + 1 } }
+
+    /// True when the change did anything; an unchanged list adds no Undo step.
+    @discardableResult
+    private mutating func set(_ next: [NeoClip]) -> Bool {
+        let next = next.filter(\.isPlayable)
+        guard next != clips else { return false }
+        undoStack.append(clips)
+        if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
+        redoStack = []
+        clips = next
+        return true
+    }
+
+    @discardableResult mutating func add(_ clip: NeoClip) -> Bool { set(clips + [clip]) }
+
+    @discardableResult mutating func remove(_ id: UUID) -> Bool { set(clips.filter { $0.id != id }) }
+
+    @discardableResult mutating func removeAll() -> Bool { set([]) }
+
+    @discardableResult mutating func trim(_ id: UUID, to range: ClosedRange<Double>) -> Bool {
+        set(clips.map { clip in
+            guard clip.id == id, range.upperBound > range.lowerBound else { return clip }
+            var clip = clip
+            clip.start = range.lowerBound
+            clip.end = range.upperBound
+            return clip
+        })
+    }
+
+    /// `step` places later in the reel (negative: earlier), kept inside the list.
+    @discardableResult mutating func move(_ id: UUID, by step: Int) -> Bool {
+        guard let index = clips.firstIndex(where: { $0.id == id }) else { return false }
+        var next = clips
+        let clip = next.remove(at: index)
+        next.insert(clip, at: min(next.count, max(0, index + step)))
+        return set(next)
+    }
+
+    /// Put a dragged clip where another one is.
+    @discardableResult mutating func move(_ id: UUID, onto target: UUID) -> Bool {
+        guard id != target, let to = clips.firstIndex(where: { $0.id == target }),
+              let from = clips.firstIndex(where: { $0.id == id }) else { return false }
+        return move(id, by: to - from)
+    }
+
+    mutating func undo() {
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append(clips)
+        clips = previous
+    }
+
+    mutating func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(clips)
+        clips = next
+    }
+}
+
+/// A reel as it was when Generate, Rough Cut or Builder was pressed: later
+/// edits of the draft do not reach it.
+nonisolated struct NeoReelRequest: Identifiable, Sendable {
+    var id = UUID()
+    var projectID: Int64
+    var video: VideoRecord
+    var clips: [NeoClip]
+    var settings: NeoSettings
+    var title: String
+
+    /// Marks this reel's saved selection as Neo's, so the Full wizard never lists it.
+    var tag: String { NeoReelRequest.tagPrefix + id.uuidString }
+    static let tagPrefix = "neo:"
+}
+
+nonisolated enum NeoPlan {
+    /// The reel's plan: its clips in order, joined by hard cuts.
+    /// `sceneIDs` runs alongside `clips`.
+    static func plan(clips: [NeoClip], sceneIDs: [Int64], name: String, headline: String?) -> WizardPlan {
+        let pieces = zip(clips, sceneIDs).map { WizardPlanClip(sceneID: $1, start: $0.start, end: $0.end) }
+        return WizardPlan(targetDuration: clips.reduce(0) { $0 + $1.duration }, rationale: name,
+                          musicName: nil, musicVolume: 0, clips: pieces,
+                          transitions: Array(repeating: "cut", count: max(0, pieces.count - 1)), headline: headline)
+    }
+
+    /// The reel's name: the headline, else the first clip's title or words.
+    static func title(clips: [NeoClip], words: [TranscriptQATrim.Word], headline: String?) -> String {
+        let headline = headline?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !headline.isEmpty { return headline }
+        guard let first = clips.first else { return "Neo reel" }
+        return label(first, words: words, number: 1, limit: 60)
+    }
+
+    static func label(_ clip: NeoClip, words: [TranscriptQATrim.Word], number: Int, limit: Int = 120) -> String {
+        if let title = clip.title, !title.isEmpty { return title }
+        let text = MiniWizardTranscriptRules.text(for: clip.range, words: words)
+        return text.isEmpty ? "Clip \(number)" : MiniWizardTranscriptRules.title(text: text, number: number, limit: limit)
+    }
+}
+
+/// The transcript row and stored word behind a word on screen, for fixing it
+/// or changing who says it.
+nonisolated enum NeoWords {
+    static func row(at time: Double, rows: [TranscriptRow]) -> TranscriptRow? {
+        rows.first { !$0.isTranslation && $0.startTime <= time + 0.0005 && time < $0.endTime }
+    }
+
+    /// Nil when the line's stored words do not match its text one for one:
+    /// fixing by position would then touch the wrong word.
+    static func wordID(for word: TranscriptQATrim.Word, rows: [TranscriptRow]) -> TranscriptWordRules.WordID? {
+        for row in rows where !row.isTranslation && row.startTime <= word.end && word.start <= row.endTime {
+            guard let stored = TranscriptWordRules.aligned(row) else { continue }
+            if let index = stored.indices.first(where: {
+                abs(stored[$0].start - word.start) < 0.0005 && abs(stored[$0].end - word.end) < 0.0005
+                    && stored[$0].word.trimmingCharacters(in: .whitespacesAndNewlines) == word.text
+            }) { return .init(rowID: row.id, index: index) }
+        }
+        return nil
+    }
+
+    /// How many words of the recording touch the range.
+    static func count(in range: ClosedRange<Double>, words: [TranscriptQATrim.Word]) -> Int {
+        words.count { TranscriptQATrim.contains($0, in: range) }
+    }
+}

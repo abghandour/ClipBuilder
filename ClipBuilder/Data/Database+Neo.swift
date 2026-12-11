@@ -1,0 +1,53 @@
+import Foundation
+
+/// The AI Wizard's Neo tab: the reel being put together, per project and
+/// source video, and the saved take the renderer makes its reel from.
+/// Local to this Mac; Team Sync does not carry it.
+extension Database {
+    func neoDraft(projectID: Int64, videoID: Int64) throws -> [NeoClip] {
+        guard let json = try connection.query("SELECT clips_json FROM neo_reels WHERE project_id = ? AND video_id = ?",
+                                              [.integer(projectID), .integer(videoID)]).first?["clips_json"]?.stringValue else { return [] }
+        return try JSONDecoder().decode([NeoClip].self, from: Data(json.utf8))
+    }
+
+    func saveNeoDraft(projectID: Int64, videoID: Int64, clips: [NeoClip]) throws {
+        let json = String(decoding: try JSONEncoder().encode(clips), as: UTF8.self)
+        try connection.execute("""
+            INSERT INTO neo_reels (project_id, video_id, clips_json) VALUES (?, ?, ?)
+            ON CONFLICT(project_id, video_id) DO UPDATE SET clips_json = excluded.clips_json, updated_at = datetime('now')
+            """, [.integer(projectID), .integer(videoID), .text(json)])
+    }
+
+    /// The take the renderer makes this reel from, saved once per request: a
+    /// rough cut rendered again reuses it. The renderer only takes saved
+    /// takes, and the tag keeps this one out of the other wizards' lists.
+    func neoTake(_ request: NeoReelRequest, options: WizardStep1Options) throws -> WizardSelectionTake {
+        try connection.transaction {
+            if let saved = try fetchWizardSelections(projectID: request.projectID, miniBatch: request.tag).first,
+               let take = try fetchWizardSelectionTakes(selectionID: saved.id).last { return take }
+            let videoID = request.video.id
+            let runID = try activeAnalysisRun(videoID: videoID).run?.id
+            let hasTurns = try !fetchSpeakerTurns(videoID: videoID).isEmpty
+            let conversational = request.video.type == .podcast || request.video.type == .interview || hasTurns
+            let clips = request.clips.filter(\.isPlayable)
+            guard !clips.isEmpty else { throw WizardSelectionError.missingTake }
+            let sceneIDs = try clips.map { clip in
+                let id = try sceneID(videoID: videoID, runID: runID, start: clip.start, end: clip.end)
+                // Speaker framing only looks at scenes tagged so.
+                if conversational {
+                    try connection.execute("INSERT OR IGNORE INTO scene_tags (scene_id, tag) VALUES (?, ?)",
+                                           [.integer(id), .text("podcast")])
+                }
+                return id
+            }
+            let headline = request.settings.headline?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let plan = NeoPlan.plan(clips: clips, sceneIDs: sceneIDs, name: request.title,
+                                    headline: headline.isEmpty ? nil : headline)
+            var step1 = options
+            step1.targetDurationSeconds = nil
+            let id = try insertWizardSelection(projectID: request.projectID, name: request.title,
+                recipe: options.formatPreset ?? "custom", step1Options: step1, miniBatch: request.tag)
+            return try insertWizardSelectionTake(selectionID: id, plan: plan)
+        }
+    }
+}

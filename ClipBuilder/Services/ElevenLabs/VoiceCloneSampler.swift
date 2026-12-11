@@ -1,6 +1,8 @@
 import Foundation
 
-/// Pure selection: no database, media work, or network calls.
+/// Which speech goes to ElevenLabs for a clone: up to two minutes of the
+/// person alone, from anywhere in their footage. Pure selection: no database,
+/// media work, or network calls.
 nonisolated enum VoiceCloneSampler {
     struct Sample: Sendable, Equatable {
         let videoID: Int64
@@ -15,104 +17,104 @@ nonisolated enum VoiceCloneSampler {
         var seconds: Double { ranges.reduce(0) { $0 + $1.duration } }
     }
 
-    private struct Candidate {
-        let sample: Sample
-        let rowEnds: [Double]
-    }
+    static let target = 120.0
+    /// Less than this is not enough to clone from.
+    static let minimum = 10.0
+    /// Below this, turns the speaker map is unsure of are used too.
+    private static let enough = 30.0
+    private static let sure = 0.6
 
-    static func select(personKey: String, name: String, turns: [SpeakerTurn],
-                       transcripts: [TranscriptRow]) -> Selection {
-        let rowsByVideo = Dictionary(grouping: transcripts.filter {
-            !$0.isTranslation && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && $0.startTime.isFinite && $0.endTime.isFinite && $0.endTime > $0.startTime
-                && ($0.speakerKey == nil || $0.speakerKey == personKey)
-        }, by: \.videoID)
+    /// One video is used up before the next: a second room and microphone
+    /// only blur the voice. `preferredVideoID` (the video being dubbed) comes
+    /// first, then whichever has the most clear speech.
+    static func select(personKey: String, name: String, turns: [SpeakerTurn], transcripts: [TranscriptRow],
+                       preferredVideoID: Int64? = nil) -> Selection {
         let turnsByVideo = Dictionary(grouping: turns.filter {
             $0.start.isFinite && $0.end.isFinite && $0.end > max(0, $0.start)
         }, by: \.videoID)
-        var candidates: [Int64: [Candidate]] = [:]
-        for (videoID, videoTurns) in turnsByVideo {
-            let rows = (rowsByVideo[videoID] ?? []).sorted { $0.startTime < $1.startTime }
-            let others = videoTurns.filter { $0.personKey != personKey }
-            var accepted: [Sample] = []
-            let own = videoTurns.filter {
-                $0.personKey == personKey && $0.confidence >= 0.6 && $0.end - $0.start >= 3
-            }.sorted { ($0.start, $0.end) < ($1.start, $1.end) }
-            for turn in own {
-                var clean = [max(0, turn.start)..<turn.end]
-                // Unknown speakers also block the sample: they are not proven
-                // to be this person. Already selected audio must not count twice.
-                let blocked = others.map { ($0.start - 0.3)..<($0.end + 0.3) }
-                    + accepted.map { $0.start..<$0.end }
-                for block in blocked {
-                    clean = clean.flatMap { range -> [Range<Double>] in
-                        guard range.overlaps(block) else { return [range] }
-                        var pieces: [Range<Double>] = []
-                        if range.lowerBound < block.lowerBound {
-                            pieces.append(range.lowerBound..<min(range.upperBound, block.lowerBound))
-                        }
-                        if range.upperBound > block.upperBound {
-                            pieces.append(max(range.lowerBound, block.upperBound)..<range.upperBound)
-                        }
-                        return pieces
-                    }
-                }
-                for range in clean {
-                    let complete = rows.filter {
-                        $0.startTime >= range.lowerBound && $0.endTime <= range.upperBound
-                    }
-                    guard let first = complete.first, let end = complete.map(\.endTime).max(),
-                          end - first.startTime >= 3 else { continue }
-                    let sample = Sample(videoID: videoID, start: first.startTime, end: end)
-                    accepted.append(sample)
-                    candidates[videoID, default: []].append(Candidate(sample: sample,
-                        rowEnds: complete.map(\.endTime).sorted()))
-                }
-            }
+        let rowsByVideo = Dictionary(grouping: transcripts.filter {
+            !$0.isTranslation && $0.speakerKey != nil
+                && $0.startTime.isFinite && $0.endTime.isFinite && $0.endTime > $0.startTime
+        }, by: \.videoID)
+        var clear: [Int64: [Range<Double>]] = [:]
+        var unsure: [Int64: [Range<Double>]] = [:]
+        for (id, videoTurns) in turnsByVideo {
+            let rows = rowsByVideo[id] ?? []
+            // Lines the user gave to this person are theirs, whatever the speaker map heard.
+            let corrected = rows.filter { $0.speakerKey == personKey }.map { $0.startTime..<$0.endTime }
+            // Unknown speakers also block: they are not proven to be this person.
+            let others = subtracting(corrected, from: videoTurns.filter { $0.personKey != personKey }
+                    .map { max(0, $0.start - 0.3)..<($0.end + 0.3) })
+                + rows.filter { $0.speakerKey != personKey }.map { $0.startTime..<$0.endTime }
+            let own = videoTurns.filter { $0.personKey == personKey }
+            let sureSpans = subtracting(others, from: merged(corrected + own.filter { $0.confidence >= sure }
+                .map { max(0, $0.start)..<$0.end }))
+            clear[id] = sureSpans
+            unsure[id] = subtracting(others + sureSpans, from: merged(own.filter { $0.confidence < sure }
+                .map { max(0, $0.start)..<$0.end }))
         }
-        for id in candidates.keys {
-            candidates[id]?.removeAll { candidate in
-                !candidate.rowEnds.contains { end in
-                    end - candidate.sample.start >= 3 && end - candidate.sample.start <= 120
-                }
-            }
-            candidates[id]?.sort {
-                if $0.sample.duration != $1.sample.duration { return $0.sample.duration > $1.sample.duration }
-                return $0.sample.start < $1.sample.start
-            }
+        func total(_ id: Int64) -> Double { (clear[id] ?? []).reduce(0) { $0 + length($1) } }
+        let videoIDs = turnsByVideo.keys.sorted {
+            if ($0 == preferredVideoID) != ($1 == preferredVideoID) { return $0 == preferredVideoID }
+            let a = total($0), b = total($1)
+            return a == b ? $0 < $1 : a > b
         }
-        // Round-robin across videos, longest available turn first in each
-        // round. Only whole transcript rows may fill the remaining budget.
         var selected: [Sample] = []
         var seconds = 0.0
-        while candidates.values.contains(where: { !$0.isEmpty }), seconds < 120 {
-            let videoIDs = candidates.keys.filter { candidates[$0]?.isEmpty == false }.sorted {
-                let lhs = candidates[$0]?.first?.sample.duration ?? 0
-                let rhs = candidates[$1]?.first?.sample.duration ?? 0
-                return lhs == rhs ? $0 < $1 : lhs > rhs
-            }
-            for (index, id) in videoIDs.enumerated() {
-                guard let candidate = candidates[id]?.removeFirst() else { continue }
-                let sample = candidate.sample
-                // Reserve one complete row span for the remaining videos so
-                // a single long interview cannot consume the entire sample.
-                let reserved = videoIDs.dropFirst(index + 1).compactMap { otherID -> Double? in
-                    guard !selected.contains(where: { $0.videoID == otherID }),
-                          let next = candidates[otherID]?.first,
-                          let end = next.rowEnds.first(where: { $0 - next.sample.start >= 3 }) else { return nil }
-                    return end - next.sample.start
-                }.reduce(0, +)
-                let budgetEnd = sample.start + max(0, 120 - seconds - reserved)
-                guard let end = candidate.rowEnds.last(where: { $0 <= budgetEnd }),
-                      end - sample.start >= 3 else { continue }
-                let trimmed = Sample(videoID: id, start: sample.start, end: end)
-                selected.append(trimmed)
-                seconds += trimmed.duration
+        // Long stretches first; short answers only top up.
+        func take(_ spans: [Int64: [Range<Double>]], pieces: [ClosedRange<Double>]) {
+            for id in videoIDs {
+                for lengths in pieces {
+                    let candidates = (spans[id] ?? []).filter { lengths.contains(length($0)) }
+                        .sorted { length($0) == length($1) ? $0.lowerBound < $1.lowerBound : length($0) > length($1) }
+                    for span in candidates {
+                        let remaining = target - seconds
+                        guard remaining >= 1 else { return }
+                        let sample = Sample(videoID: id, start: span.lowerBound,
+                                            end: min(span.upperBound, span.lowerBound + remaining))
+                        // A long stretch was already taken in the first pass.
+                        guard !selected.contains(where: { $0.videoID == id && $0.start == sample.start }) else { continue }
+                        selected.append(sample)
+                        seconds += sample.duration
+                    }
+                }
             }
         }
-        let reason = seconds < 30
+        take(clear, pieces: [3...Double.greatestFiniteMagnitude, 1.5...3])
+        if seconds < enough { take(unsure, pieces: [3...Double.greatestFiniteMagnitude]) }
+        let order = Dictionary(uniqueKeysWithValues: videoIDs.enumerated().map { ($1, $0) })
+        selected.sort { ($0.videoID == $1.videoID) ? $0.start < $1.start : (order[$0.videoID] ?? 0) < (order[$1.videoID] ?? 0) }
+        let reason = seconds < minimum
             ? "Only \(Int(seconds.rounded(.down))) s of \(name) alone; analyze more of their footage or pick a voice."
             : nil
         return Selection(ranges: selected, reason: reason)
+    }
+
+    private static func length(_ range: Range<Double>) -> Double { range.upperBound - range.lowerBound }
+
+    private static func merged(_ ranges: [Range<Double>]) -> [Range<Double>] {
+        var result: [Range<Double>] = []
+        for range in ranges.filter({ !$0.isEmpty }).sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if let last = result.last, range.lowerBound <= last.upperBound {
+                result[result.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
+            } else {
+                result.append(range)
+            }
+        }
+        return result
+    }
+
+    private static func subtracting(_ blocks: [Range<Double>], from ranges: [Range<Double>]) -> [Range<Double>] {
+        var result = ranges
+        for block in merged(blocks) {
+            result = result.flatMap { range -> [Range<Double>] in
+                guard range.overlaps(block) else { return [range] }
+                var pieces: [Range<Double>] = []
+                if range.lowerBound < block.lowerBound { pieces.append(range.lowerBound..<block.lowerBound) }
+                if range.upperBound > block.upperBound { pieces.append(block.upperBound..<range.upperBound) }
+                return pieces
+            }
+        }
+        return result
     }
 }

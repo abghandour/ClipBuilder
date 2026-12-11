@@ -26,6 +26,8 @@ nonisolated struct WizardAssistant: PageAssistant {
         }
         if running { return .unavailable("The Wizard is already working.") }
         switch mode {
+        case .neo:
+            return .unavailable("Ask AI works in Express and Full.")
         case .express:
             return hasVideo ? .send : .unavailable("Choose a source video in Express first.")
         case .full:

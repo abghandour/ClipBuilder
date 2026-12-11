@@ -272,7 +272,8 @@ struct RoughCutReviewSheet: View {
     private func still(for cut: RoughCut, at time: Double) -> some View {
         if stale || editsOverlays || editsFocus, let previewOptions, let takeID = cut.takeID,
            let moment = WizardPreviewClips.moment(in: WizardPreviewClips.clips(review.previewClips, ofTake: takeID), at: time) {
-            pinnedStill(options: previewOptions, moment: moment)
+            pinnedStill(options: previewOptions, moment: moment,
+                        reel: WizardPreviewClips.clips(review.previewClips, ofTake: takeID), playhead: time)
         }
     }
 
@@ -294,7 +295,8 @@ struct RoughCutReviewSheet: View {
                                            safeAreaOnly: safeArea))
     }
 
-    private func pinnedStill(options: WizardOptions, moment: WizardPreviewMoment) -> some View {
+    private func pinnedStill(options: WizardOptions, moment: WizardPreviewMoment,
+                             reel: [WizardPreviewClip], playhead: Double) -> some View {
         let editing = editsOverlays || editsFocus
         var onMove: ((PreviewElement, CustomPosition) -> Void)?
         var onPlaceOverlay: ((OverlayComponent, CGRect) -> Void)?
@@ -312,7 +314,8 @@ struct RoughCutReviewSheet: View {
         return WizardPreviewColumn(scenes: review.previewClips.map(\.scene), clips: review.previewClips,
                                    options: options, profile: store.activeProfile,
                                    thumbnails: store.thumbnails, onMove: onMove, onPlaceOverlay: onPlaceOverlay,
-                                   onPlaceFocusFrame: onPlaceFocusFrame, pinned: moment)
+                                   onPlaceFocusFrame: onPlaceFocusFrame, pinned: moment,
+                                   reel: reel, playhead: playhead)
             .clipShape(RoundedRectangle(cornerRadius: Theme.mediaRadius))
             .allowsHitTesting(editing)
             .accessibilityLabel(label)
@@ -537,6 +540,9 @@ struct RoughCutReviewSheet: View {
         .environment(\.settingsRowDividers, false)
         .disabled(busy || pendingJob != nil)
         .task { availableLookIDs = await EffectControls.availablePresetIDs() }
+        .fillsOverlayWords(!hasOverlays || busy || pendingJob != nil ? nil : MiniOverlayRows.wordsKey(
+            settings: overlaySettings.wrappedValue, videoIDs: review.videoIDs, profile: store.activeProfile.profileName),
+                           texts: overlaySettings.wrappedValue.overlayTexts) { overlaySettings.wrappedValue.overlayTexts = $0 }
     }
 
     /// Effect, transition and the framing rows.
@@ -608,7 +614,8 @@ struct RoughCutReviewSheet: View {
         _ = store.selectProject(review.projectID)
         store.isShowingProjectsHome = false
         store.selectedSection = .wizard
-        store.wizardMode = review.namespace == WizardAssistant.expressNamespace ? .express : .full
+        store.wizardMode = review.namespace == NeoBatch.namespace ? .neo
+            : review.namespace == WizardAssistant.expressNamespace ? .express : .full
         store.assistant.sendCommand(actionID, text: framing.joined, expressOverlays: hasOverlays ? extras.overlays : nil,
                                     namespace: review.namespace)
         finish()

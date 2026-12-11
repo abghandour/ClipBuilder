@@ -61,6 +61,8 @@ nonisolated struct ElevenLabsVoice: Decodable, Sendable, Equatable {
     var labels: [String: String]?
     var verifiedLanguages: [VerifiedLanguage]?
     var createdAtUnix: Int?
+    /// A sample of the voice, on a public link.
+    var previewURL: String?
 
     nonisolated struct VerifiedLanguage: Decodable, Sendable, Equatable {
         var language: String
@@ -73,6 +75,7 @@ nonisolated struct ElevenLabsVoice: Decodable, Sendable, Equatable {
         case name, category, labels
         case verifiedLanguages = "verified_languages"
         case createdAtUnix = "created_at_unix"
+        case previewURL = "preview_url"
     }
 }
 
@@ -96,6 +99,12 @@ nonisolated struct ElevenLabsClient: Sendable {
     func subscription() async throws -> ElevenLabsSubscription {
         let data = try await send(path: "/v1/user/subscription")
         return try JSONDecoder().decode(ElevenLabsSubscription.self, from: data)
+    }
+
+    /// Ids of the models this account can speak with.
+    func speechModels() async throws -> Set<String> {
+        let models = try JSONDecoder().decode([SpeechModel].self, from: try await send(path: "/v1/models"))
+        return Set(models.filter { $0.can_do_text_to_speech == true }.map(\.model_id))
     }
 
     /// Every voice on the account. The list comes in pages of 100; a page says
@@ -305,6 +314,11 @@ nonisolated struct ElevenLabsClient: Sendable {
 
             enum CodingKeys: String, CodingKey { case voiceID = "voice_id" }
         }
+    }
+
+    nonisolated private struct SpeechModel: Decodable {
+        var model_id: String
+        var can_do_text_to_speech: Bool?
     }
 
     nonisolated private struct AddedVoice: Decodable {

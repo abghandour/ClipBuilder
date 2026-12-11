@@ -398,12 +398,61 @@ nonisolated enum CaptionPresets {
         TextShadowPresets.all.first { $0.name == name }.map { TextShadowPresets.apply($0, to: nil) }
     }
 
+    private static let pgPreferredOriginal = pgPreferred
+
+    /// An older version of the app that saves a profile drops the settings
+    /// it does not know, which leaves PG Preferred with wide, jumping,
+    /// short-lived captions. A copy that is still PG Preferred gets them
+    /// back; anything the user set, in any setting, is kept.
+    static func restorePGPreferred(_ style: inout CaptionStyle) {
+        guard style.animation == "soft-fade", style.reveal == "word", style.highlight == "color",
+              style.emphasis == "color" else { return }
+        fillPGPreferred(&style, from: pgPreferredOriginal)
+    }
+
+    private static func fillPGPreferred(_ style: inout CaptionStyle, from original: CaptionStyle) {
+        guard style.font == original.font, style.letterSpacing == original.letterSpacing,
+              style.text?.size == original.text?.size, style.emphasisDecor?.size == original.emphasisDecor?.size else { return }
+        let dropped = style.revealLayout == nil && style.highlightHold == nil && style.lineSpacing == nil
+            && style.wordSpacing == nil && style.lineBreaks == nil
+        // The preset as it was before rows fitted themselves.
+        let earlier = style.rowFit == nil && style.pageHold == nil && style.revealLayout == original.revealLayout
+            && style.lineSpacing == 136 && style.wordSpacing == 19.15
+        guard dropped || earlier else { return }
+        style.rowFit = style.rowFit ?? original.rowFit
+        style.pageHold = style.pageHold ?? original.pageHold
+        style.wordSpacing = original.wordSpacing
+        style.lineSpacing = original.lineSpacing
+        // The sizes it had then, unless the user picked others.
+        if style.text?.decor?.size == 1.25, style.emphasisDecor?.decor?.size == 1.92375 {
+            style.text?.decor?.size = original.text?.decor?.size
+            style.emphasisDecor?.decor?.size = original.emphasisDecor?.decor?.size
+        }
+        guard dropped else { return }
+        style.revealLayout = original.revealLayout
+        style.highlightHold = original.highlightHold
+        style.lineBreaks = original.lineBreaks
+        style.colorSpace = style.colorSpace ?? original.colorSpace
+        style.animationMinimumWordDuration = style.animationMinimumWordDuration ?? original.animationMinimumWordDuration
+        if style.emphasisDecor?.fitLineMinimumScale == nil, style.emphasisDecor?.highlightHold == nil, style.emphasisDecor?.glowIn == nil {
+            style.emphasisDecor?.fitLineMinimumScale = original.emphasisDecor?.fitLineMinimumScale
+            style.emphasisDecor?.highlightHold = original.emphasisDecor?.highlightHold
+            style.emphasisDecor?.glowIn = original.emphasisDecor?.glowIn
+        }
+        if !style.hasAlternateEmphasis {
+            style.emphasis2 = original.emphasis2
+            style.emphasis2Color = original.emphasis2Color
+            style.emphasis2Font = original.emphasis2Font
+            style.emphasis2Decor = original.emphasis2Decor
+        }
+    }
+
     private static var pgPreferred: CaptionStyle {
         var style = clean
         // Closest measured stock macOS face; no external font dependency.
         style.font = "HelveticaNeue-Medium"
         style.color = "#fcfcfc"
-        style.text = CaptionWordDecor(decor: TextDecor(size: 1.25), size: 120)
+        style.text = CaptionWordDecor(decor: TextDecor(size: 1.175), size: 120)
         style.strokeWidth = 0
         style.letterSpacing = -6.7
         style.highlight = "color"
@@ -417,7 +466,7 @@ nonisolated enum CaptionPresets {
         // The reference's enlarged word turns white with no glow when its
         // word ends, then a white glow grows over about eight frames and stays.
         style.emphasisDecor = CaptionWordDecor(
-            decor: TextDecor(size: 1.92375, shadowOn: true, shadowColor: "#ffffff", shadowOpacity: 0.5, shadowX: 0, shadowY: 0,
+            decor: TextDecor(size: 1.645, shadowOn: true, shadowColor: "#ffffff", shadowOpacity: 0.5, shadowX: 0, shadowY: 0,
                              shadowBlur: 0.14, shadowStyle: "glow", shadowStrength: 1, maxWidthFrac: 0.87),
             size: 120, letterSpacing: -6.48, fitLineMinimumScale: 0.6, highlightHold: false,
             glowIn: CaptionWordDecor.defaultGlowIn)
@@ -437,8 +486,10 @@ nonisolated enum CaptionPresets {
         style.revealMotion = true
         style.animationMinimumWordDuration = 0.2
         style.lineBreaks = "clause"
-        style.lineSpacing = 136
-        style.wordSpacing = 19.15
+        style.lineSpacing = 126
+        style.wordSpacing = 11
+        style.rowFit = 0.8
+        style.pageHold = 1.5
         style.position = "custom:0.50325,0.5531"
         style.decor = TextDecor(shadowOn: true, shadowColor: "#000000", shadowOpacity: 0.35,
                                shadowX: 0, shadowY: -0.02, shadowBlur: 0.04, shadowStyle: "soft",

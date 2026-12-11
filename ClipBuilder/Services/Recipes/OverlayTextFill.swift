@@ -46,6 +46,35 @@ nonisolated enum OverlayTextFill {
         var fights: [String] = []
         var people: [String] = []
         var transcript: String = ""
+        /// Who talks, longest first.
+        var speakers: [Speaker] = []
+
+        struct Speaker: Equatable, Sendable {
+            var name: String
+            var role: PersonCategory? = nil
+            var seconds: Double
+            /// How many of the library's videos they speak in: a host speaks in many.
+            var videos = 1
+        }
+
+        /// The person the video is about: in an interview the guest, never
+        /// the one asking. Nil when nobody stands out.
+        var subject: String? {
+            func asks(_ speaker: Speaker) -> Bool {
+                let name = speaker.name.lowercased()
+                return [.press, .official, .staff].contains(speaker.role) || name.contains("interviewer") || name.contains("host")
+            }
+            var guests = speakers.filter { !asks($0) }
+            if guests.count > 1 {
+                // Nobody's role is filed: the one heard all over the library is the host.
+                let busiest = guests.max { $0.videos < $1.videos }!
+                let others = guests.filter { $0 != busiest }.map(\.videos).max() ?? 0
+                if busiest.role == nil, busiest.videos >= 3, busiest.videos > others * 2 { guests.removeAll { $0 == busiest } }
+            }
+            guests.sort { $0.seconds > $1.seconds }
+            guard let first = guests.first else { return nil }
+            return guests.count == 1 || first.seconds >= guests[1].seconds * 2 ? first.name : nil
+        }
 
         var isEmpty: Bool { fights.isEmpty && people.isEmpty && transcript.isEmpty && title.isEmpty }
     }
@@ -60,7 +89,9 @@ nonisolated enum OverlayTextFill {
         }
         lines += [
             "Write new words for each slot that fit THIS footage, in the same role as the example (a first name stays a first name, a headline stays a headline), with the same letter case and line breaks (\\n), and about the same length.",
-            "The examples are from another video: never reuse their names or facts. Use only names and facts the footage gives.",
+            "Where an example is a person's name, or part of one, use the person the video is about. In an interview that is the guest who answers, never the interviewer or host. A name over two slots is split the same way: first name, then the rest.",
+            "An example that fits any video as it is (the show's name, a label such as INTERVIEW) stays word for word.",
+            "The other examples are from another video: never reuse their names or facts. Use only names and facts the footage gives.",
         ]
         if !hints.isEmpty {
             lines.append("The user typed these words for the previous title; reuse them where they fit: "
@@ -70,6 +101,13 @@ nonisolated enum OverlayTextFill {
         for item in footage {
             lines.append("- Video: \(item.title)")
             if !item.fights.isEmpty { lines.append("  Fight: " + item.fights.joined(separator: "; ")) }
+            if let subject = item.subject { lines.append("  The person this video is about: \(subject)") }
+            let total = item.speakers.reduce(0) { $0 + $1.seconds }
+            if total > 0 {
+                lines.append("  Who talks: " + item.speakers.prefix(6).map { speaker in
+                    "\(speaker.name)\(speaker.role.map { " (\($0.label))" } ?? "") \(Int((speaker.seconds / total * 100).rounded()))%"
+                }.joined(separator: ", "))
+            }
             if !item.people.isEmpty { lines.append("  People in it: " + item.people.joined(separator: "; ")) }
             if !item.transcript.isEmpty { lines.append("  What is said: \(item.transcript)") }
         }

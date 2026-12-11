@@ -36,6 +36,8 @@ struct MiniSettingsCard: View {
             }
             .accessibilityLabel("Settings")
         }
+        .fillsOverlayWords(MiniOverlayRows.wordsKey(settings: settings, videoIDs: [run.video.id], profile: store.activeProfile.profileName),
+                           texts: settings.overlayTexts) { settings.overlayTexts = $0 }
         .environment(\.formCaptionIndent, SettingsRowMetrics.labelWidth + Theme.spaceM)
         .environment(\.settingsRowDividers, false)
         .environment(\.settingsDetailBelow, true)

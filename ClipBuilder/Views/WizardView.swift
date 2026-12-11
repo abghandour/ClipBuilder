@@ -107,6 +107,7 @@ struct WizardView: View {
     @AppStorage(WizardExpressExtras.overlayPositionKey) var fixedOverlayPosition = ""
     @AppStorage(WizardExpressExtras.framingKey) var framing = ""
     @AppStorage(WizardExpressExtras.overlayEditsKey) var fixedOverlayEdits = ""
+    @AppStorage(WizardExpressExtras.overlayAvoidOverlapKey) var fixedOverlayAvoidOverlap = false
     @AppStorage(WizardExpressExtras.watermarkOverlayKey) var watermarkOverlay = ""
     @AppStorage(WizardExpressExtras.watermarkOpacityKey) var watermarkOpacity = 0.0
     @AppStorage(WizardExpressExtras.introBumperKey) var introBumperLibraryPath = ""

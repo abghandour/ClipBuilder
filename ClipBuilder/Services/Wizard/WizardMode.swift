@@ -2,11 +2,12 @@ import Foundation
 
 /// Navigation preference only; Full and Express keep independent settings.
 nonisolated enum WizardMode: String, CaseIterable, Sendable {
-    // Express first: it is the default and sits on the left of the switch.
-    case express, full
+    // The tabs' order. Express is the default (see `remembered`).
+    case neo, express, full
 
     var label: String {
         switch self {
+        case .neo: "Neo"
         case .full: "Full"
         case .express: "Express"
         }
@@ -14,6 +15,7 @@ nonisolated enum WizardMode: String, CaseIterable, Sendable {
 
     var systemImage: String {
         switch self {
+        case .neo: "sparkles"
         case .full: "wand.and.stars"
         case .express: "wand.and.stars.inverse"
         }

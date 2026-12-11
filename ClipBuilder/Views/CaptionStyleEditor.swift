@@ -165,6 +165,20 @@ struct CaptionStyleEditor: View {
                     }.help("Words with a shorter on-screen interval appear immediately; seconds")
                 }
             }
+            TextLookRow("Fit rows to width") {
+                Toggle("Fit rows to width", isOn: Binding(
+                    get: { style.resolvedRowFit != nil },
+                    set: { style.rowFit = $0 ? 0.8 : 0 }))
+                if let fit = style.resolvedRowFit {
+                    Slider(value: Binding(get: { fit }, set: { style.rowFit = $0 }), in: 0.5...0.95, step: 0.05)
+                    Text(fit, format: .percent.precision(.fractionLength(0))).monospacedDigit().fixedSize()
+                }
+            }.help("A row that is too wide shrinks on its own, small words first, so wide rows end at the same edges")
+            TextLookRow("Stay after speech") {
+                Slider(value: setting(\.pageHold, default: 0), in: 0...3, step: 0.1)
+                Text("\(style.resolvedPageHold.formatted(.number.precision(.fractionLength(1)))) s")
+                    .monospacedDigit().fixedSize()
+            }.help("How long a caption stays up after its last word, unless the next one comes in or the shot ends")
             TextLookRow("Emoji") { Toggle("Emoji", isOn: setting(\.emoji, default: false)) }
                 .help("Append a matching emoji when the page contains a supported keyword")
             TextLookRow("Speaker colours") { Toggle("Speaker colours", isOn: setting(\.speakerColors, default: false)) }

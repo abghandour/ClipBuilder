@@ -100,12 +100,11 @@ struct VoicePickerRulesTests {
         sections.stock = ["s1", "s2", "s3", "s4", "s5"].map { VoiceChoice(id: $0, title: $0, detail: "", face: face) }
         func go(_ move: VoicePickerRules.Move, _ id: String?) -> String? { VoicePickerRules.move(move, from: id, in: sections) }
         #expect(go(.down, nil) == "c1")
-        #expect(go(.down, "c1") == "c3")
-        #expect(go(.down, "c2") == "c3")       // short last row
+        #expect(go(.down, "c1") == "c2")       // Cloned is one column
         #expect(go(.down, "c3") == "s1")       // into Stock, same column
-        #expect(go(.up, "s2") == "c3")         // Cloned's last row has no second column
+        #expect(go(.up, "s2") == "c3")         // Cloned has no second column
         #expect(go(.up, "s1") == "c3")
-        #expect(go(.up, "c3") == "c1")
+        #expect(go(.up, "c3") == "c2")
         #expect(go(.up, "c1") == nil)
         #expect(go(.down, "s4") == "s5")
         #expect(go(.down, "s5") == nil)
@@ -115,6 +114,18 @@ struct VoicePickerRulesTests {
         #expect(go(.right, "s5") == nil)
         #expect(go(.down, "gone") == "c1")
         #expect(VoicePickerRules.move(.down, from: nil, in: .init()) == nil)
+    }
+
+    @Test func anOpenPickerKeepsItsRowsInPlace() {
+        let face = VoiceFace.make(name: "x", gender: .unknown)
+        func row(_ id: String, _ detail: String = "") -> VoiceChoice { VoiceChoice(id: id, title: id, detail: detail, isCloned: true, face: face) }
+        let opened = VoicePickerRules.Sections(cloned: [row("a"), row("b"), row("gone")], stock: [row("s")])
+        let now = VoicePickerRules.Sections(suggested: [row("b", "assigned")], cloned: [row("new"), row("a")], stock: [row("s")])
+        let kept = now.keepingPlaces(of: opened)
+        #expect(kept.suggested.isEmpty)
+        #expect(kept.cloned.map(\.id) == ["a", "b", "new"])
+        #expect(kept.cloned[1].detail == "assigned")
+        #expect(kept.stock.map(\.id) == ["s"])
     }
 
     @Test func typingJumpsToTheFirstNameWithThatPrefix() {

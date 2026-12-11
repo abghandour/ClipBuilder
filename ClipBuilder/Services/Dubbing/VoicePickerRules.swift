@@ -11,24 +11,61 @@ nonisolated struct VoiceChoice: Identifiable, Equatable, Sendable {
     var detail: String
     var isCloned = false
     var clonedAt: Date?
+    /// Made by this app rather than on elevenlabs.io; shown with the app's icon.
+    var madeInClipBuilder = false
     /// The person this clone was made from, when the profile knows them.
     var personKey: String?
+    /// `personKey` is a likely match, not a certain one; the avatar gets a "?".
+    var personIsGuess = false
     /// The clone the profile remembers (and shares with the team) for that person.
     var isRememberedClone = false
     /// When the account last generated audio with this voice, when known.
     var lastUsedAt: Date?
     /// Generations with this voice among the account's last 1,000; nil when none or unknown.
     var useCount: Int?
+    /// Why the voice is in the Suggested section; nil elsewhere.
+    var suggestion: String?
     var face: VoiceFace
 }
 
 nonisolated enum VoicePickerRules {
     struct Sections: Equatable, Sendable {
+        /// Voices that belong to the speaker, best first. They are not repeated below.
+        var suggested: [VoiceChoice] = []
         var cloned: [VoiceChoice] = []
         var stock: [VoiceChoice] = []
 
+        /// In reading order.
+        var all: [VoiceChoice] { suggested + cloned + stock }
+
         func choice(_ id: String) -> VoiceChoice? {
-            cloned.first { $0.id == id } ?? stock.first { $0.id == id }
+            all.first { $0.id == id }
+        }
+
+        /// The same voices in the places they have in `shown`, so a row never
+        /// moves under the pointer while the picker is open. Voices `shown`
+        /// lacks come after; ones that are gone leave.
+        func keepingPlaces(of shown: Sections) -> Sections {
+            let current = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let placed = Set(shown.all.map(\.id))
+            func arranged(_ part: KeyPath<Sections, [VoiceChoice]>) -> [VoiceChoice] {
+                shown[keyPath: part].compactMap { current[$0.id] } + self[keyPath: part].filter { !placed.contains($0.id) }
+            }
+            return Sections(suggested: arranged(\.suggested), cloned: arranged(\.cloned), stock: arranged(\.stock))
+        }
+
+        /// The same voices, with these moved up into Suggested.
+        func suggesting(_ suggestions: [VoiceSuggestions.Suggestion]) -> Sections {
+            var result = self
+            result.suggested = suggestions.compactMap { suggestion in
+                guard var choice = choice(suggestion.voice) else { return nil }
+                choice.suggestion = suggestion.reason
+                return choice
+            }
+            let moved = Set(result.suggested.map(\.id))
+            result.cloned.removeAll { moved.contains($0.id) }
+            result.stock.removeAll { moved.contains($0.id) }
+            return result
         }
     }
 
@@ -36,13 +73,15 @@ nonisolated enum VoicePickerRules {
     ///   - clones: person key to ElevenLabs voice id, from the profile.
     ///   - people: person key and display name, to find whose voice an
     ///     unremembered clone is (an older clone of the same person).
+    ///   - owners: ElevenLabs voice id to the person the user assigned it to; empty for nobody.
+    ///   - heard: voice identifier to the person key its own sample sounds like.
     ///   - usage: ElevenLabs voice id to its use in the account's recent history.
     static func sections(voices: [DubSynthesizer.Voice], clones: [String: String],
                          people: [(key: String, name: String)],
+                         owners: [String: String] = [:], heard: [String: String] = [:],
                          usage: [String: ElevenLabsVoiceUse] = [:]) -> Sections {
         let personByVoice = Dictionary(clones.map { (ElevenLabsVoices.identifierPrefix + $0.value, $0.key) },
                                        uniquingKeysWith: { first, _ in first })
-        let personByName = Dictionary(people.map { (folded($0.name), $0.key) }, uniquingKeysWith: { first, _ in first })
         var sections = Sections()
         for voice in voices {
             let parts = split(voice.name)
@@ -50,9 +89,14 @@ nonisolated enum VoicePickerRules {
             let used = ElevenLabsVoices.voiceID(voice.identifier).flatMap { usage[$0] }
             if voice.isCloned {
                 let remembered = personByVoice[voice.identifier]
+                let assigned = ElevenLabsVoices.voiceID(voice.identifier).flatMap { owners[$0] }
+                // What the user said wins, then the profile's own clones, then a match.
+                let known = [assigned, remembered].compactMap { $0 }.first { key in people.contains { $0.key == key } }
+                let owner = assigned == "" ? nil : known.map { VoiceOwner.Match(personKey: $0, isGuess: false) }
+                    ?? VoiceOwner.find(title: parts.title, people: people, heard: heard[voice.identifier])
                 sections.cloned.append(VoiceChoice(
                     id: voice.identifier, title: parts.title, detail: parts.detail, isCloned: true,
-                    clonedAt: voice.createdAt, personKey: remembered ?? personByName[folded(parts.title)],
+                    clonedAt: voice.createdAt, madeInClipBuilder: voice.madeInClipBuilder, personKey: owner?.personKey, personIsGuess: owner?.isGuess ?? false,
                     isRememberedClone: remembered != nil, lastUsedAt: used?.lastUsed, useCount: used?.count, face: face))
             } else {
                 let detail = parts.detail.isEmpty && !ElevenLabsVoices.isElevenLabs(voice.identifier)
@@ -136,16 +180,19 @@ nonisolated enum VoicePickerRules {
     enum Move: Sendable { case up, down, left, right }
 
     /// Where an arrow key lands in the picker, which lays each section out
-    /// row by row in `columns` columns, Cloned above Stock. Left and right
+    /// row by row in `columns` columns, Cloned above Stock; Suggested, above
+    /// both, and Cloned are a single column. Left and right
     /// walk the reading order; up and down keep the column where they can and
     /// cross into the neighbouring section at its edge. Nil means stay put.
     static func move(_ move: Move, from id: String?, in sections: Sections, columns: Int = 2) -> String? {
-        let groups = [sections.cloned, sections.stock].filter { !$0.isEmpty }.map { $0.map(\.id) }
+        let shown = [(sections.suggested, 1), (sections.cloned, 1), (sections.stock, columns)].filter { !$0.0.isEmpty }
+        let groups = shown.map { $0.0.map(\.id) }
+        func width(_ group: Int) -> Int { shown[group].1 }
         let all = groups.flatMap { $0 }
         guard let id, let flat = all.firstIndex(of: id),
               let group = groups.firstIndex(where: { $0.contains(id) }),
               let index = groups[group].firstIndex(of: id) else { return all.first }
-        let ids = groups[group], column = index % columns
+        let ids = groups[group], columns = width(group), column = index % columns
         switch move {
         case .left: return flat > 0 ? all[flat - 1] : nil
         case .right: return flat + 1 < all.count ? all[flat + 1] : nil
@@ -159,9 +206,9 @@ nonisolated enum VoicePickerRules {
         case .up:
             if index >= columns { return ids[index - columns] }
             guard group > 0 else { return nil }
-            let previous = groups[group - 1]
-            let lastRow = (previous.count - 1) / columns * columns
-            return previous[min(lastRow + column, previous.count - 1)]
+            let previous = groups[group - 1], previousColumns = width(group - 1)
+            let lastRow = (previous.count - 1) / previousColumns * previousColumns
+            return previous[min(lastRow + min(column, previousColumns - 1), previous.count - 1)]
         }
     }
 
@@ -169,7 +216,7 @@ nonisolated enum VoicePickerRules {
     static func match(typed: String, in sections: Sections) -> String? {
         let typed = folded(typed)
         guard !typed.isEmpty else { return nil }
-        return (sections.cloned + sections.stock).first { folded($0.title).hasPrefix(typed) }?.id
+        return sections.all.first { folded($0.title).hasPrefix(typed) }?.id
     }
 
     private static func folded(_ name: String) -> String {

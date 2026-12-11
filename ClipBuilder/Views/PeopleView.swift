@@ -606,13 +606,9 @@ struct PeopleView: View {
                 .padding()
 
                 ScrollView {
-                    HStack {
-                        Text("ElevenLabs voice").font(.headline).lineLimit(1).fixedSize()
-                        VoiceCloneControls(store: store, personKey: person.key, name: person.displayName)
-                            .id("\(store.profileGeneration)|\(person.key)")
-                        Spacer()
-                    }
-                    .padding(.horizontal)
+                    PersonVoicesView(store: store, person: person)
+                        .id("\(store.profileGeneration)|\(person.key)")
+                        .padding(.horizontal)
                     HStack {
                         Text("Voice fingerprint").font(.headline).lineLimit(1).fixedSize()
                         VoiceFingerprintControls(store: store, personKey: person.key, name: person.displayName)

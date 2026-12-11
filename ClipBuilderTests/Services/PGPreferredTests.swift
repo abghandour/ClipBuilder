@@ -6,8 +6,21 @@ import Testing
 @testable import Clip_Builder
 
 struct PGPreferredTests {
-    private func style() throws -> CaptionStyle {
+    private func preset() throws -> CaptionStyle {
         try #require(CaptionPresets.styles.first { $0.name == "PG Preferred" }).style
+    }
+
+    /// The preset at the first reference reel's measurements, one size to a
+    /// page, which the frame observations below were read from.
+    private func style() throws -> CaptionStyle {
+        var style = try preset()
+        style.text?.decor?.size = 1.25
+        style.emphasisDecor?.decor?.size = 1.92375
+        style.lineSpacing = 136
+        style.wordSpacing = 19.15
+        style.rowFit = nil
+        style.pageHold = nil
+        return style
     }
 
     /// First visible frames in the 30-fps reference, numbered from one.
@@ -26,9 +39,10 @@ struct PGPreferredTests {
         let s = preset.style
         #expect(preset.family == .creator)
         #expect(s.font == "HelveticaNeue-Medium")
-        #expect(s.resolvedSize(for: .text) * (s.resolvedTextDecor(for: .text).size ?? 1) == 150)
+        #expect(s.resolvedSize(for: .text) * (s.resolvedTextDecor(for: .text).size ?? 1) == 141)
         #expect(s.resolvedLetterSpacing == -6.7)
-        #expect(s.resolvedLineSpacing == 136 && s.resolvedWordSpacing == 19.15)
+        #expect(s.resolvedLineSpacing == 126 && s.resolvedWordSpacing == 11
+            && s.resolvedRowFit == 0.8 && s.resolvedPageHold == 1.5)
         #expect(s.emphasisDecor?.letterSpacing == -6.48)
         #expect(s.emphasisDecor?.decor?.letterSpacing == nil)
         #expect(s.resolvedTextDecor(for: .emphasis).letterSpacing == -6.48)

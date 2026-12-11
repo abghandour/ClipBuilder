@@ -45,7 +45,7 @@ struct MiniWizardMemoryTests {
     @Test func everyAnswerHasAStableDistinctProfileKey() {
         let names: Set<String> = ["broll", "includeBRoll", "videoPath", "footageKind", "length", "quality", "preset", "framing", "cameraFocus", "interviewZoom",
             "interviewZoomMoves", "interviewCuts", "interviewPunchIn", "captions", "englishCaptions", "captionPosition", "speakerCaptionPositions", "captionStyleID", "introVideo", "outroVideo", "nameTags", "nameTagContent", "nameTagStyle", "nameTagStyleID", "nameTagPosition", "watermark", "outputMode",
-            "overlay", "overlayTemplate", "overlayStart", "overlayDuration", "overlayTexts", "overlayPosition", "overlayEdits", "introBumper", "outroBumper", "watermarkOverlay", "watermarkOpacity", "transition", "look",
+            "overlay", "overlayTemplate", "overlayStart", "overlayDuration", "overlayTexts", "overlayPosition", "overlayEdits", "overlayAvoidOverlap", "introBumper", "outroBumper", "watermarkOverlay", "watermarkOpacity", "transition", "look",
                                   "removeFillerWords", "muteSourceAudio", "music", "musicTrack", "settingsTab", "safeAreaOnly", "safeAreaPlatforms",
                                   "dub", "dubLanguage", "lipSync", "actionOverlays", "pauseOnContact", "pauseOnContactSeconds"]
         #expect(Set(MiniWizardMemory.Field.allCases.map(\.rawValue)) == names)

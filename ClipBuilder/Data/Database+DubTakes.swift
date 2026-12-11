@@ -47,6 +47,28 @@ extension Database {
         }
     }
 
+    /// Which voice each speaker was dubbed with in each video, most recent first.
+    func fetchDubVoiceHistory() throws -> [DubVoiceUse] {
+        var uses: [DubVoiceUse] = []
+        var index: [String: Int] = [:]
+        for row in try connection.query("""
+            SELECT speaker_key, voice, video_id, row_start, row_end FROM dub_takes
+            ORDER BY updated_at DESC, rowid DESC
+            """) {
+            guard let speaker = row["speaker_key"]?.stringValue, let voice = row["voice"]?.stringValue,
+                  let videoID = row["video_id"]?.intValue, let start = row["row_start"]?.doubleValue,
+                  let end = row["row_end"]?.doubleValue, start < end else { continue }
+            let key = "\(videoID)|\(voice)|\(speaker)"
+            if let at = index[key] {
+                uses[at].spans.append(start..<end)
+            } else {
+                index[key] = uses.count
+                uses.append(DubVoiceUse(speakerKey: speaker, voice: voice, videoID: videoID, spans: [start..<end]))
+            }
+        }
+        return uses
+    }
+
     func upsertDubTake(_ take: DubTake) throws {
         guard !take.audioFile.isEmpty, take.audioFile == URL(fileURLWithPath: take.audioFile).lastPathComponent else {
             throw ScriptError.invalid("A dub take must reference an audio leaf name.")

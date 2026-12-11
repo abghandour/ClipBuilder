@@ -7,9 +7,20 @@ nonisolated enum VoiceCloneWork {
         return ElevenLabsClient(apiKey: key)
     }
 
+    /// Up to two minutes of this person alone, and the files it is in.
     @concurrent
-    static func extract(personKey: String, name: String, database: Database, scratch: URL,
-                        log: @escaping @Sendable (String) -> Void) async throws -> [URL] {
+    static func cleanSpeech(personKey: String, name: String, preferredVideoID: Int64?, database: Database) async throws
+        -> (selection: VoiceCloneSampler.Selection, sources: [Int64: URL]) {
+        let speech = try await localSpeech(of: personKey, database: database)
+        let selection = VoiceCloneSampler.select(personKey: personKey, name: name, turns: speech.turns, transcripts: speech.rows,
+                                                 preferredVideoID: preferredVideoID)
+        return (selection, speech.sources)
+    }
+
+    /// Who speaks when in the videos on this Mac: those with `personKey`, or all of them.
+    @concurrent
+    static func localSpeech(of personKey: String?, database: Database) async throws
+        -> (turns: [SpeakerTurn], rows: [TranscriptRow], sources: [Int64: URL]) {
         let videos = try await database.fetchVideos()
         var turns: [SpeakerTurn] = []
         var rows: [TranscriptRow] = []
@@ -22,16 +33,26 @@ nonisolated enum VoiceCloneWork {
             let roster = try await database.fetchVideoPeople(videoID: video.id)
             let videoTurns = DubPlanning.namingTurns(try await database.fetchSpeakerTurns(videoID: video.id),
                                                      roster: roster)
-            guard videoTurns.contains(where: { $0.personKey == personKey }) else { continue }
+            guard personKey == nil || videoTurns.contains(where: { $0.personKey == personKey }) else { continue }
             sources[video.id] = URL(fileURLWithPath: path)
             turns += videoTurns
             rows += try await database.fetchTranscripts(videoID: video.id)
         }
-        let selection = VoiceCloneSampler.select(personKey: personKey, name: name, turns: turns, transcripts: rows)
+        return (turns, rows, sources)
+    }
+
+    @concurrent
+    static func extract(personKey: String, name: String, preferredVideoID: Int64?, database: Database, scratch: URL,
+                        log: @escaping @Sendable (String) -> Void) async throws -> [URL] {
+        let (selection, sources) = try await cleanSpeech(personKey: personKey, name: name,
+                                                         preferredVideoID: preferredVideoID, database: database)
         if let reason = selection.reason {
             throw NSError(domain: "VoiceClone", code: 1, userInfo: [NSLocalizedDescriptionKey: reason])
         }
         try Task.checkCancellation()
+        if selection.seconds < 60 {
+            log("Only \(Int(selection.seconds)) s of \(name) alone was found; a minute or two clones better.")
+        }
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         var filenames: [String] = []
         for (index, range) in selection.ranges.enumerated() {
@@ -43,6 +64,8 @@ nonisolated enum VoiceCloneWork {
             // Seek before the input: a turn 35 minutes in must not decode the first 35.
             try await FFmpeg.run(["-y", "-ss", String(range.start), "-i", source.path,
                 "-t", String(range.duration), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "44100",
+                // Short fades, so the joins do not click.
+                "-af", "afade=t=in:d=0.02,afade=t=out:st=\(max(0, range.duration - 0.02)):d=0.02",
                 "-c:a", "pcm_s16le", output.path], purpose: "Voice clone sample")
             filenames.append(filename)
         }

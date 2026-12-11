@@ -76,20 +76,32 @@ nonisolated enum LipSync {
         var name: String
     }
 
+    /// Whose mouth is redrawn: Sync Labs' guess, a point on one face, or a box on every frame.
+    struct SpeakerDetection: Encodable, Equatable {
+        var autoDetect = true
+        var frameNumber: Int?
+        /// Pixels in the sent picture, x then y.
+        var coordinates: [Int]?
+        /// One [x1, y1, x2, y2] per frame, in pixels.
+        var boundingBoxes: [[Int]]?
+        enum CodingKeys: String, CodingKey {
+            case autoDetect = "auto_detect"
+            case frameNumber = "frame_number"
+            case coordinates
+            case boundingBoxes = "bounding_boxes"
+        }
+    }
+
     struct GenerateRequest: Encodable, Equatable {
         struct Input: Encodable, Equatable {
             var type: String
             var assetId: String
         }
         struct Options: Encodable, Equatable {
-            struct SpeakerDetection: Encodable, Equatable {
-                var autoDetect = true
-                enum CodingKeys: String, CodingKey { case autoDetect = "auto_detect" }
-            }
             /// The reel and its audio are the same length; `cut_off` never
             /// loops or stretches the picture if they differ by a frame.
             var syncMode = "cut_off"
-            /// Two people in the shot: only the one speaking is re-timed.
+            /// Two people in the shot: only the one speaking is re-timed. See `LipSyncFaces`.
             var speakerDetection = SpeakerDetection()
             enum CodingKeys: String, CodingKey {
                 case syncMode = "sync_mode"
@@ -101,9 +113,11 @@ nonisolated enum LipSync {
         var options = Options()
     }
 
-    static func request(videoAsset: String, audioAsset: String, model: Model) -> GenerateRequest {
+    static func request(videoAsset: String, audioAsset: String, model: Model,
+                        speaker: SpeakerDetection = SpeakerDetection()) -> GenerateRequest {
         GenerateRequest(model: model.rawValue, input: [.init(type: "video", assetId: videoAsset),
-                                                       .init(type: "audio", assetId: audioAsset)])
+                                                       .init(type: "audio", assetId: audioAsset)],
+                        options: .init(speakerDetection: speaker))
     }
 
     // MARK: Answers

@@ -94,6 +94,7 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
     var fixedOverlayPosition: String?
     var framing: Framing?
     var fixedOverlayEdits: OverlayEdits?
+    var fixedOverlayAvoidOverlap: Bool?
     var introBumperPath: String?
     var outroBumperPath: String?
     var watermarkOverlayTemplate: String?
@@ -162,6 +163,7 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
         case fixedOverlayPosition
         case framing
         case fixedOverlayEdits
+        case fixedOverlayAvoidOverlap
         case introBumperPath
         case outroBumperPath
         case watermarkOverlayTemplate
@@ -229,6 +231,7 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
         try c.encodeIfPresent(fixedOverlayPosition, forKey: .fixedOverlayPosition)
         try c.encodeIfPresent(framing ?? WizardOptions.merge(step1: WizardStep1Options(), step2: self).requestedFraming, forKey: .framing)
         try c.encodeIfPresent(fixedOverlayEdits, forKey: .fixedOverlayEdits)
+        try c.encodeIfPresent(fixedOverlayAvoidOverlap, forKey: .fixedOverlayAvoidOverlap)
         try c.encodeIfPresent(introBumperPath, forKey: .introBumperPath)
         try c.encodeIfPresent(outroBumperPath, forKey: .outroBumperPath)
         try c.encodeIfPresent(watermarkOverlayTemplate, forKey: .watermarkOverlayTemplate)
@@ -337,6 +340,7 @@ nonisolated extension WizardOptions {
         result.fixedOverlayPosition = fixedOverlayPosition
         result.framing = framing
         result.fixedOverlayEdits = fixedOverlayEdits
+        result.fixedOverlayAvoidOverlap = fixedOverlayAvoidOverlap
         result.introBumperPath = introBumperPath
         result.outroBumperPath = outroBumperPath
         result.watermarkOverlayTemplate = watermarkOverlayTemplate
@@ -440,6 +444,7 @@ nonisolated extension WizardOptions {
         result.fixedOverlayPosition = step2.fixedOverlayPosition
         result.framing = step2.framing ?? base.framing
         result.fixedOverlayEdits = step2.fixedOverlayEdits
+        result.fixedOverlayAvoidOverlap = step2.fixedOverlayAvoidOverlap
         result.introBumperPath = step2.introBumperPath
         result.outroBumperPath = step2.outroBumperPath
         result.watermarkOverlayTemplate = step2.watermarkOverlayTemplate

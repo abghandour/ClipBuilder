@@ -217,11 +217,21 @@ struct WizardResultsSheet: View {
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .help(video.rationale ?? video.filename)
-                Text("\(video.filename) · \(video.duration.timecode)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.middle)
-                    .help(video.filename)
+                HStack(spacing: Theme.spaceS) {
+                    Text("\(video.filename) · \(video.duration.timecode)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                        .help(video.filename)
+                    Spacer(minLength: 0)
+                    Button("Show in Finder", systemImage: "folder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([video.url])
+                    }
+                    .controlSize(.small).lineLimit(1).fixedSize()
+                    // A reel kept only on Google Drive has no file here.
+                    .disabled(!FileManager.default.fileExists(atPath: video.path))
+                    .help("Show this video's file in Finder")
+                }
                 if let fillers = FillerCutRules.summary(fillerCuts[video.id] ?? []) {
                     Text(fillers)
                         .font(.caption).foregroundStyle(.secondary)

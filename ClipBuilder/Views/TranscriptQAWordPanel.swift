@@ -33,6 +33,12 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
     var draftSpans: [TranscriptDraftSpan] = []
     /// False when the passages are saved items that `otherRanges` already paints.
     var paintsDraftSpans = true
+    /// A passage keeps its number when it is the only one.
+    var numbersLoneSpan = false
+    /// What a passage is called in tooltips.
+    var spanNoun = "Selection"
+    /// False: only a passage's number selects it; a click on its words picks the word.
+    var clickSelectsSpan = true
     /// The number of `range` among them; nil while it is the only passage.
     var currentSpanNumber: Int? = nil
     /// A press with Shift held: the next span is another passage, not a
@@ -284,7 +290,7 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
                                     showsTranslation: showsTranslation,
                                     translation: translationLanguage.flatMap { translationsByLanguage[$0]?[line.id] },
                                     canTrim: canTrim,
-                                    spanSelection: spanSelection,
+                                    spanSelection: spanSelection, addsSpans: onBeginSpan != nil,
                                     store: store,
                                     onSelect: { actions.onSelect($0) },
                                     onSeek: { actions.onSeek($0) })
@@ -451,7 +457,7 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
 
     /// Every passage of a selection made of several, the current one included.
     private var numberedSpans: [TranscriptDraftSpan] {
-        guard spanSelection, !draftSpans.isEmpty else { return [] }
+        guard spanSelection, !draftSpans.isEmpty || (numbersLoneSpan && currentSpanNumber != nil) else { return [] }
         let current = currentSpanNumber.flatMap { number in
             range.upperBound > range.lowerBound ? TranscriptDraftSpan(number: number, range: range) : nil
         }
@@ -486,8 +492,8 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
             .buttonStyle(.plain)
             .position(x: first.minX + 4 + badgeShift, y: first.minY - 5)
             .disabled(!isEnabled || !canTrim)
-            .help(isCurrent ? "Selection \(span.number): the one being adjusted" : "Adjust selection \(span.number)")
-            .accessibilityLabel("Selection \(span.number)")
+            .help(isCurrent ? "\(spanNoun) \(span.number): the one being adjusted" : "Adjust \(spanNoun.lowercased()) \(span.number)")
+            .accessibilityLabel("\(spanNoun) \(span.number)")
         }
         if let last, let onDeleteSpan {
             Button { onDeleteSpan(span.number) } label: {
@@ -501,8 +507,8 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
             .contentShape(Rectangle())
             .position(x: last.maxX + 12 + deleteShift, y: last.minY - 5)
             .disabled(!isEnabled || !canTrim)
-            .help("Remove selection \(span.number)")
-            .accessibilityLabel("Remove selection \(span.number)")
+            .help("Remove \(spanNoun.lowercased()) \(span.number)")
+            .accessibilityLabel("Remove \(spanNoun.lowercased()) \(span.number)")
         }
     }
 
@@ -555,7 +561,7 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
                 let word = transcript.words[anchor]
                 if moved {
                     onCommit()
-                } else if !added, let onSelectSpan,
+                } else if !added, clickSelectsSpan, let onSelectSpan,
                           let other = draftSpans.filter({ TranscriptQATrim.contains(word, in: $0.range) })
                             .min(by: { ($0.range.upperBound - $0.range.lowerBound) < ($1.range.upperBound - $1.range.lowerBound) }) {
                     // A click on another passage of the selection edits that one.
@@ -670,6 +676,7 @@ private struct TranscriptQALineView: View, Equatable {
     let translation: String?
     let canTrim: Bool
     let spanSelection: Bool
+    let addsSpans: Bool
     /// Where the words' frames go; a reference, so not part of `==`.
     let store: TranscriptQAWordFrames
     let onSelect: (TranscriptQATrim.Word) -> Void
@@ -681,7 +688,7 @@ private struct TranscriptQALineView: View, Equatable {
             && lhs.selection == rhs.selection && lhs.startEdgeWordIDs == rhs.startEdgeWordIDs
             && lhs.otherRanges == rhs.otherRanges && lhs.spokenWordID == rhs.spokenWordID
             && lhs.showsTranslation == rhs.showsTranslation && lhs.translation == rhs.translation
-            && lhs.canTrim == rhs.canTrim && lhs.spanSelection == rhs.spanSelection
+            && lhs.canTrim == rhs.canTrim && lhs.spanSelection == rhs.spanSelection && lhs.addsSpans == rhs.addsSpans
     }
 
     private func isSelected(_ word: TranscriptQATrim.Word) -> Bool {
@@ -753,7 +760,8 @@ private struct TranscriptQALineView: View, Equatable {
                 }
                 // One accessibility element per line, not per word.
                 .accessibilityElement(children: .combine)
-                .help(spanSelection ? "Click a word to start a selection there, or press and drag to select a passage. Hold Shift to add another passage to the selection."
+                .help(spanSelection ? "Click a word to start a selection there, or press and drag to select a passage."
+                        + (!addsSpans ? "" : " Hold Shift to add another passage to the selection.")
                       : "Click to select just this word; drag an anchor or use the Start / End buttons to extend")
                 .onGeometryChange(for: CGPoint.self, of: { $0.frame(in: .named("qaWordViewport")).origin }) {
                     store.move(line: line.id, to: $0)
