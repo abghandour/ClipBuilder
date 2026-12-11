@@ -70,7 +70,9 @@ struct VoiceSuggestionsTests {
         sections.cloned = choices(["c", "d"])
         #expect(VoicePickerRules.move(.down, from: "a", in: sections) == "b")
         #expect(VoicePickerRules.move(.down, from: "b", in: sections) == "c")
-        #expect(VoicePickerRules.move(.up, from: "d", in: sections) == "b")
+        // Clones are one column too.
+        #expect(VoicePickerRules.move(.up, from: "d", in: sections) == "c")
+        #expect(VoicePickerRules.move(.up, from: "c", in: sections) == "b")
     }
 
     @Test func voiceprintsNeedACloseMatchAndCountRepeatedSpeechOnce() {

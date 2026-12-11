@@ -106,6 +106,9 @@ nonisolated extension WizardOptions {
         includeOutroBumper = try values.decodeIfPresent(Bool.self, forKey: .includeOutroBumper) ?? includeOutroBumper
         includeMiddleBumper = try values.decodeIfPresent(Bool.self, forKey: .includeMiddleBumper) ?? includeMiddleBumper
         musicFolder = try values.decodeIfPresent(String.self, forKey: .musicFolder)
+        // Encoded since music tracks were added but never read back: a
+        // recipe's or a saved run's track was dropped.
+        musicTrack = try values.decodeIfPresent(String.self, forKey: .musicTrack)
         fixedOverlayTemplate = try values.decodeIfPresent(String.self, forKey: .fixedOverlayTemplate)
         fixedOverlayStart = try values.decodeIfPresent(Double.self, forKey: .fixedOverlayStart)
         fixedOverlayDuration = try values.decodeIfPresent(Double.self, forKey: .fixedOverlayDuration)
