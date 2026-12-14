@@ -80,6 +80,7 @@ struct NewTranscriptControl: View {
                     store.transcribe(video: video, force: true, engine: engine)
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(blocked || !video.isPresent)
                 .keyboardShortcut(.defaultAction)
             }
         }

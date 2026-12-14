@@ -344,13 +344,14 @@ struct TranscriptSheet: View {
     }
 
     /// Caption emphasis for one text of a line. The button shows on the
-    /// line under the pointer or selected, and wherever words carry a mark
-    /// or an unapplied change; other lines stay text only.
+    /// selected line and wherever words carry a mark or an unapplied change;
+    /// other lines stay text only. Never on hover: a row that grows under
+    /// the pointer moves the next one away from the click.
     @ViewBuilder private func emphasisControl(_ row: TranscriptRow, lineID: Int64, hovered: Bool) -> some View {
         if !editMode, !compareMode, let words = emphasisWords(row) {
             let marked = words.count { $0.emphasis != nil }
             let open = emphasisRow == row.id
-            if open || hovered || selectedRowID == lineID || marked > 0 || emphasisDrafts[row.id] != nil {
+            if open || selectedRowID == lineID || marked > 0 || emphasisDrafts[row.id] != nil {
             HStack(spacing: 6) {
                 Button(open ? "Hide emphasis"
                        : marked > 0 ? "Emphasis on \(marked) word\(marked == 1 ? "" : "s")…" : "Emphasis…") {
@@ -389,7 +390,8 @@ struct TranscriptSheet: View {
                 text[range].underlineStyle = Text.LineStyle(pattern: .dash, color: .accentColor)
             case "none":
                 // Dimmed, not dotted: a dotted underline is a doubtful word.
-                text[range].foregroundColor = .secondary
+                // Translations are already secondary, so they go fainter.
+                text[range].foregroundColor = row.isTranslation ? Color.secondary.opacity(0.5) : .secondary
             default: break
             }
         }
@@ -929,7 +931,7 @@ struct TranscriptSheet: View {
                 }
                 .disabled(selectedSet == nil)
                 Button("New Transcript…") { showNewTranscript = true }
-                    .disabled(!video.isPresent || store.transcribingVideoIDs.contains(video.id))
+                    .disabled(!currentVideo.isPresent || store.transcribingVideoIDs.contains(video.id))
                 Divider()
                 Button("Delete This Version…", role: .destructive) { confirmDeleteSet = true }
                     .disabled(selectedTranscriptionKey.isEmpty || store.transcribingVideoIDs.contains(video.id))
@@ -1099,88 +1101,14 @@ struct TranscriptSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HStack(spacing: 0) {
-                    ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            let visible = visibleRows
-                            let current = currentRowID
-                            let blockEnds = groupBySpeaker
-                                ? Self.blockEnds(visible) { speakerLabel($0) == speakerLabel($1) && $0.isTranslation == $1.isTranslation }
-                                : []
-                            let exchangeSpans = Self.exchangeSpans(visible) { exchangeScene($0)?.id }
-                            // Room at the leading edge for the Q&A bracket.
-                            let gutter = groupBySpeaker || !exchangeSpans.isEmpty
-                            ForEach(Array(visible.enumerated()), id: \.element.id) { index, row in
-                                // Tags print where the line enters a
-                                // different scene, so a run of lines in one
-                                // exchange reads as one block under its tags.
-                                let previous = index > 0 ? sceneIDs(visible[index - 1]) : nil
-                                let sameSpeaker = index > 0 && speakerLabel(visible[index - 1]) == speakerLabel(row)
-                                    && visible[index - 1].isTranslation == row.isTranslation
-                                let grouped = groupBySpeaker && speakerLabel(row) != nil
-                                VStack(alignment: .leading, spacing: 0) {
-                                    // A hairline between lines; none inside one speaker's grouped run.
-                                    if index > 0, !(grouped && sameSpeaker) {
-                                        Divider().opacity(0.5).padding(.leading, gutter ? 18 : 0)
-                                    }
-                                    // Hover lives in the row, so moving the pointer
-                                    // redraws one line, not the sheet.
-                                    HoverTracking { hovered in
-                                        segmentRow(row, showTags: index == 0 || previous != sceneIDs(row),
-                                                   current: current == row.id, repeatedSpeaker: sameSpeaker,
-                                                   grouped: grouped, blockEnd: grouped && !sameSpeaker ? blockEnds[index] : nil,
-                                                   gutter: gutter, hovered: hovered)
-                                    }
-                                }
-                                // Include the padding and divider so the bracket has no gaps.
-                                .overlay(alignment: .leading) {
-                                    if let edge = exchangeSpans[index] {
-                                        let bracket = ExchangeBracket(edge: edge)
-                                            .frame(width: 18)
-                                            .frame(maxHeight: .infinity)
-                                            .contentShape(Rectangle())
-                                        if (edge == .first || edge == .only), let scene = exchangeScene(row) {
-                                            bracket.help("Q&A exchange \(scene.startTime.timecode)–\(scene.endTime.timecode)")
-                                        } else {
-                                            bracket
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .focusable()
-                    .focusEffectDisabled()
-                    .focused($listFocused)
-                    .onKeyPress(.space) {
-                        guard let row = selectedRow else { return .ignored }
-                        Task { await togglePlayback(row) }
-                        return .handled
-                    }
-                    .onKeyPress(.upArrow) { moveSelection(by: -1, proxy: proxy) }
-                    .onKeyPress(.downArrow) { moveSelection(by: 1, proxy: proxy) }
-                    .onChange(of: scrollTarget) { _, target in
-                        guard let target else { return }
-                        proxy.scrollTo(target, anchor: .top)
-                        scrollTarget = nil
-                    }
-                    // A click on an underlined word opens its fix strip.
-                    .environment(\.openURL, OpenURLAction { url in
-                        guard let id = Self.wordID(url) else { return .systemAction }
-                        fixingWord = fixingWord == id ? nil : id
-                        return .handled
-                    })
-                    .onAppear {
-                        // A topic picked in the Topics view lands here.
-                        if let target = scrollTarget {
-                            proxy.scrollTo(target, anchor: .top)
-                            scrollTarget = nil
-                        }
-                    }
-                    }
+                    linesList
                     if playerHidden {
                         Divider()
-                        Button("Show Player", systemImage: "sidebar.right") { playerHidden = false }
+                        Button("Show Player", systemImage: "sidebar.right") {
+                            playerHidden = false
+                            // The frame under the panel belongs to the line selected now.
+                            if let row = selectedRow { select(row) }
+                        }
                             .labelStyle(.iconOnly).buttonStyle(.borderlessHover)
                             .padding(8).frame(maxHeight: .infinity, alignment: .top)
                             .help("Show the player and who says the selected line")
@@ -1274,10 +1202,12 @@ struct TranscriptSheet: View {
             .layoutPriority(-1)
             AIInfoButton(video: video)
             versionMenu
-            // The Version menu has New Transcript…; this shows only progress
-            // and anchors the chooser.
+            // The Version menu has New Transcript…; with no version yet there
+            // is no menu, so the button shows. Otherwise only progress shows
+            // and this anchors the chooser.
             NewTranscriptControl(video: currentVideo, editedCount: editedCount, blocked: hasChanges || isSaving || editMode,
-                                 isPresented: $showNewTranscript, showsButton: false)
+                                 isPresented: $showNewTranscript,
+                                 showsButton: transcriptionSets.isEmpty && !missingTranscriptionPin)
             Text(editMode || hasChanges ? "Apply or discard your changes to switch versions."
                  : titleSummary)
                 .font(.caption).foregroundStyle(.secondary)
@@ -1332,6 +1262,8 @@ struct TranscriptSheet: View {
                 if !topics.isEmpty { Text("Topics \(topics.count)").tag(2) }
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
+            // The edit footer belongs to Lines: apply or discard first.
+            .disabled(editMode || hasChanges)
             if showsLines {
                 Divider().frame(height: 18)
                 showMenu
@@ -1365,11 +1297,12 @@ struct TranscriptSheet: View {
                         }
                     }
                 }
-                .disabled(rows.isEmpty)
+                // Exports what is saved: apply changes first.
+                .disabled(rows.isEmpty || hasChanges)
                 Button(analysisJob?.status == .running ? "Finding Topics & Cuts…" : "Find Topics & Cuts Again") {
                     store.startTranscriptAnalysis(video: video)
                 }
-                .disabled(rows.isEmpty || analysisJob?.status == .running || hasChanges || isSaving)
+                .disabled(rows.isEmpty || analysisJob?.status == .running || hasChanges || editMode || isSaving)
                 Divider()
                 Button(proofreadJob?.status == .running ? "Proofreading…"
                        : proofreadJob != nil || doubts.contains(where: { $0.suggestion != nil }) ? "Proofread Again" : "Proofread") {
@@ -1379,7 +1312,7 @@ struct TranscriptSheet: View {
                 Button("Corrections…") { showCorrections = true }
                 Divider()
                 Button("Revert All Edits… (\(editedCount))") { confirmRevertAll = true }
-                    .disabled(editedCount == 0 || hasChanges || isSaving)
+                    .disabled(editedCount == 0 || hasChanges || editMode || isSaving)
             } label: {
                 Label("Tools", systemImage: "ellipsis.circle").modifier(CompactLabel(compact: level >= 1, full: .titleOnly))
             }
@@ -1407,7 +1340,7 @@ struct TranscriptSheet: View {
                 .foregroundStyle(.secondary).truncationMode(.tail)
                 .help(hasChanges ? changeSummary : "")
                 .layoutPriority(-1)
-            if !showsQA {
+            if showsLines {
                 Toggle("Show what changed", isOn: $compareMode)
                     .toggleStyle(.checkbox).fixedSize()
                     .disabled(!canCompare)
@@ -1420,12 +1353,13 @@ struct TranscriptSheet: View {
             .lineLimit(1).fixedSize()
             .disabled(isSaving)
             .help(hasChanges ? "Throw away every change not applied yet (asks first)" : "Stop editing text")
+            // ⌘S, not Return: Return belongs to Find, Replace and the word fix.
             Button(applyTitle) { save(thenDismiss: false) }
                 .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut("s", modifiers: .command)
                 .lineLimit(1).fixedSize()
                 .disabled(!hasChanges || isSaving)
-                .help("Save every changed line, translation and speaker at once")
+                .help("Save every changed line, translation and speaker at once (⌘S)")
         }
         .lineLimit(1)
     }
@@ -1477,6 +1411,7 @@ struct TranscriptSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .help(AnalysisCoverage.message(for: coverage, type: currentVideo.type))
                 Button("Run exchanges") { store.rerun(.exchanges, video: currentVideo) }
+                    .disabled(hasChanges || editMode || isSaving)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .lineLimit(1)
@@ -1601,7 +1536,7 @@ struct TranscriptSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .help(message + " Fix Speakers takes the speakers you set as right, works out every other line again, splits lines where the speaker changes, and remembers the voices for other files.")
                 Button("Fix Speakers") { fixSpeakers() }
-                    .disabled(hasChanges || isSaving || isMappingSpeakers)
+                    .disabled(hasChanges || editMode || isSaving || isMappingSpeakers)
                     .controlSize(.small).fixedSize()
                     .help("Work out who is talking again, keeping the speakers you set by hand")
                 Spacer(minLength: 0)
@@ -1660,6 +1595,7 @@ struct TranscriptSheet: View {
             VStack(alignment: .leading, spacing: 5) {
                 if !continuation {
                     speakerMenu(row, quiet: repeatedSpeaker && !grouped)
+                        .disabled(isSaving || isMappingSpeakers)
                     Text("\(row.startTime.timecode)–\(end.timecode)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -1757,7 +1693,9 @@ struct TranscriptSheet: View {
         }
         // A click selects the line: the panel shows its frame and speaker.
         .contentShape(Rectangle())
-        .simultaneousGesture(TapGesture().onEnded { select(row) })
+        // Not simultaneous: a click on the line's Play, a tag or the word fix
+        // is theirs, and must not also select the line and move the frame.
+        .onTapGesture { select(row) }
     }
 
     private func isChanged(_ row: TranscriptRow) -> Bool { (drafts[row.id] ?? row.text) != row.text }
@@ -1786,7 +1724,7 @@ struct TranscriptSheet: View {
         ), axis: .vertical)
         .textFieldStyle(.plain)
         .lineLimit(1...8)
-        .disabled(isSaving)
+        .disabled(isSaving || isMappingSpeakers)
         .padding(.horizontal, 8).padding(.vertical, 6)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
     }
@@ -1874,7 +1812,7 @@ struct TranscriptSheet: View {
                 PlayerView(player: player)
                     .background(.black)
                     .overlay { talkerOverlay }
-                if playing == nil && (selectedRowID == nil || player == nil) {
+                if playing == nil && (selectedRow == nil || player == nil) {
                     Button {
                         Task { await play(start: 0, end: nil, label: "Whole video", rowID: nil) }
                     } label: {
@@ -1915,7 +1853,7 @@ struct TranscriptSheet: View {
                         .controlSize(.small)
                 }
                 if let row = currentRow {
-                    whoIsTalking(row).padding(.top, 4)
+                    whoIsTalking(row).padding(.top, 4).disabled(isSaving || isMappingSpeakers)
                 }
             } else if let row = selectedRow {
                 // Selected, not playing: the line, its controls and its speaker.
@@ -1933,21 +1871,23 @@ struct TranscriptSheet: View {
                         .disabled(playbackUnavailable)
                         .help("Play this line (Space)")
                 }
-                if !editMode, !compareMode, !row.isTranslation, emphasisWords(row) != nil {
+                if !editMode, !compareMode, !row.isTranslation, shows(row), emphasisWords(row) != nil {
                     Button(emphasisRow == row.id ? "Hide Caption Emphasis" : "Caption Emphasis…") {
                         emphasisRow = emphasisRow == row.id ? nil : row.id
+                        if emphasisRow != nil { scrollTarget = row.id }
                     }
                     .controlSize(.small).lineLimit(1).fixedSize()
                     .disabled(wordEditsBlocked || (drafts[row.id] ?? row.text) != row.text)
                     .help("Choose which words of this line the captions emphasise")
                 }
-                whoIsTalking(row).padding(.top, 4)
+                whoIsTalking(row).padding(.top, 4).disabled(isSaving || isMappingSpeakers)
             }
             Spacer(minLength: 0)
         }
         .padding(12)
         .overlay(alignment: .topTrailing) {
             Button("Hide Player", systemImage: "sidebar.right") {
+                // Also cancels a play or frame still opening.
                 stopPlayback(releasePlayer: false)
                 playerHidden = true
             }
@@ -1972,10 +1912,118 @@ struct TranscriptSheet: View {
     /// Select a line and, while nothing plays, show its first frame.
     private func select(_ row: TranscriptRow) {
         selectedRowID = row.id
-        // Typing in a line keeps its field; otherwise the list takes the keys.
-        if !editMode { listFocused = true }
+        // Typing in a line or a word fix keeps its field; otherwise the list takes the keys.
+        if !editMode, fixingWord == nil { listFocused = true }
         guard playing == nil, !playerHidden, !playbackUnavailable else { return }
         Task { await showFrame(at: row.startTime) }
+    }
+
+    /// Space and the arrows drive the list only when it has the keys and
+    /// no modifier is held (⇧↑ extends a selection, ⌘↑ jumps).
+    /// The transcript lines, with the keys that play and move through them.
+    private var linesList: some View {
+        ScrollViewReader { proxy in
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                let visible = visibleRows
+                let current = currentRowID
+                let blockEnds = groupBySpeaker
+                    ? Self.blockEnds(visible) { speakerLabel($0) == speakerLabel($1) && $0.isTranslation == $1.isTranslation }
+                    : []
+                let exchangeSpans = Self.exchangeSpans(visible) { exchangeScene($0)?.id }
+                // Room at the leading edge for the Q&A bracket.
+                let gutter = groupBySpeaker || !exchangeSpans.isEmpty
+                ForEach(Array(visible.enumerated()), id: \.element.id) { index, row in
+                    // Tags print where the line enters a
+                    // different scene, so a run of lines in one
+                    // exchange reads as one block under its tags.
+                    let previous = index > 0 ? sceneIDs(visible[index - 1]) : nil
+                    let sameSpeaker: Bool = continuesSpeaker(index, in: visible)
+                    let grouped = groupBySpeaker && speakerLabel(row) != nil
+                    VStack(alignment: .leading, spacing: 0) {
+                        // A hairline between lines; none inside one speaker's grouped run.
+                        if index > 0, !(grouped && sameSpeaker) {
+                            Divider().opacity(0.5).padding(.leading, gutter ? 18 : 0)
+                        }
+                        // Hover lives in the row, so moving the pointer
+                        // redraws one line, not the sheet.
+                        HoverTracking { hovered in
+                            segmentRow(row, showTags: index == 0 || previous != sceneIDs(row),
+                                       current: current == row.id, repeatedSpeaker: sameSpeaker,
+                                       grouped: grouped, blockEnd: grouped && !sameSpeaker ? blockEnds[index] : nil,
+                                       gutter: gutter, hovered: hovered)
+                        }
+                    }
+                    // Include the padding and divider so the bracket has no gaps.
+                    .overlay(alignment: .leading) {
+                        if let edge = exchangeSpans[index] {
+                            let bracket = ExchangeBracket(edge: edge)
+                                .frame(width: 18)
+                                .frame(maxHeight: .infinity)
+                                .contentShape(Rectangle())
+                            if (edge == .first || edge == .only), let scene = exchangeScene(row) {
+                                bracket.help("Q&A exchange \(scene.startTime.timecode)–\(scene.endTime.timecode)")
+                            } else {
+                                bracket
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($listFocused)
+        .onKeyPress(.space, phases: .down) { (press: KeyPress) -> KeyPress.Result in spaceKey(press) }
+        .onKeyPress(.upArrow, phases: [.down, .repeat]) { (press: KeyPress) -> KeyPress.Result in
+            arrowKey(press, step: -1, proxy: proxy)
+        }
+        .onKeyPress(.downArrow, phases: [.down, .repeat]) { (press: KeyPress) -> KeyPress.Result in
+            arrowKey(press, step: 1, proxy: proxy)
+        }
+        .onChange(of: scrollTarget) { _, target in
+            guard let target else { return }
+            proxy.scrollTo(target, anchor: .top)
+            scrollTarget = nil
+        }
+        // A click on an underlined word opens its fix strip.
+        .environment(\.openURL, OpenURLAction { url in
+            guard let id = Self.wordID(url) else { return .systemAction }
+            fixingWord = fixingWord == id ? nil : id
+            return .handled
+        })
+        .onAppear {
+            // A topic picked in the Topics view lands here.
+            if let target = scrollTarget {
+                proxy.scrollTo(target, anchor: .top)
+                scrollTarget = nil
+            }
+        }
+        }
+    }
+
+    /// The line continues the one before it: the same known speaker, both
+    /// spoken or both translated. Unknown speakers never run together.
+    private func continuesSpeaker(_ index: Int, in visible: [TranscriptRow]) -> Bool {
+        guard index > 0, let speaker = speakerLabel(visible[index]) else { return false }
+        let previous = visible[index - 1]
+        return speakerLabel(previous) == speaker && previous.isTranslation == visible[index].isTranslation
+    }
+
+    private func listKeys(_ press: KeyPress) -> Bool {
+        listFocused && !editMode && fixingWord == nil
+            && press.modifiers.isDisjoint(with: [.command, .control, .option, .shift])
+    }
+
+    private func spaceKey(_ press: KeyPress) -> KeyPress.Result {
+        guard listKeys(press), !playbackUnavailable, let row = selectedRow else { return .ignored }
+        Task { await togglePlayback(row) }
+        return .handled
+    }
+
+    private func arrowKey(_ press: KeyPress, step: Int, proxy: ScrollViewProxy) -> KeyPress.Result {
+        guard listKeys(press) else { return .ignored }
+        return moveSelection(by: step, proxy: proxy)
     }
 
     private func moveSelection(by step: Int, proxy: ScrollViewProxy) -> KeyPress.Result {
@@ -1983,6 +2031,7 @@ struct TranscriptSheet: View {
         guard !visible.isEmpty else { return .ignored }
         let index = selectedRowID.flatMap { id in visible.firstIndex { $0.id == id } }
         let next = index.map { min(max($0 + step, 0), visible.count - 1) } ?? (step > 0 ? 0 : visible.count - 1)
+        if next == index { return .handled }
         select(visible[next])
         proxy.scrollTo(visible[next].id)
         return .handled
@@ -1990,9 +2039,13 @@ struct TranscriptSheet: View {
 
     /// Seek the paused player to a time, so the panel shows that frame.
     private func showFrame(at time: Double) async {
+        guard playing == nil, !playerHidden, showsLines else { return }
         playToken &+= 1
         let token = playToken
-        guard let player = await preparedPlayer(), token == playToken, playing == nil else { return }
+        guard let player = await preparedPlayer(), token == playToken, playing == nil,
+              !playerHidden, showsLines, player === self.player else { return }
+        // The player's own Play may be running: a frame is shown paused.
+        player.pause()
         await player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
@@ -2338,8 +2391,10 @@ struct TranscriptSheet: View {
     private func play(start: Double, end: Double?, label: String, rowID: Int64?) async {
         playToken &+= 1
         let token = playToken
+        // Playing shows the panel, so its Stop is in sight.
+        playerHidden = false
         guard let player = await preparedPlayer(), token == playToken else { return }
-        stopPlayback(releasePlayer: false)
+        stopPlayback(releasePlayer: false, cancelPending: false)
         await player.seek(to: CMTime(seconds: start, preferredTimescale: 600),
                           toleranceBefore: .zero, toleranceAfter: .zero)
         // A newer request or a closed sheet wins.
@@ -2348,8 +2403,12 @@ struct TranscriptSheet: View {
         guard showsLines else { stopPlayback(releasePlayer: true); return }
         if let end {
             let stopAt = CMTime(seconds: max(end, start + 0.2), preferredTimescale: 600)
+            // At the end the play is over: the panel goes back to the selected
+            // line, and Space plays it again in one press.
             boundaryObserver = player.addBoundaryTimeObserver(forTimes: [NSValue(time: stopAt)], queue: .main) {
-                Task { @MainActor in player.pause() }
+                Task { @MainActor in
+                    if token == playToken { stopPlayback(releasePlayer: false) }
+                }
             }
         }
         timeObserver = player.addPeriodicTimeObserver(
@@ -2403,7 +2462,10 @@ struct TranscriptSheet: View {
         return player
     }
 
-    private func stopPlayback(releasePlayer: Bool) {
+    /// Stops what plays and, unless `cancelPending` is false (a play
+    /// clearing the way for itself), a play still opening the file.
+    private func stopPlayback(releasePlayer: Bool, cancelPending: Bool = true) {
+        if cancelPending { playToken &+= 1 }
         player?.pause()
         if let boundaryObserver { player?.removeTimeObserver(boundaryObserver) }
         boundaryObserver = nil
@@ -2553,6 +2615,8 @@ struct TranscriptSheet: View {
         let loadedDoubts = await Task.detached { TranscriptWordRules.doubts(in: loadedRows) }.value
         guard !Task.isCancelled, selected == selectedTranscriptionKey else { return }
         rows = loadedRows
+        // Fix Speakers and recuts give lines new ids: a gone line is not selected.
+        if let id = selectedRowID, !loadedRows.contains(where: { $0.id == id }) { selectedRowID = nil }
         // Find reads the loaded text: a Revert changes it under the same ids.
         loadRevision &+= 1
         rowsByID = Dictionary(loadedRows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
