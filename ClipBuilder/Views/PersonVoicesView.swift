@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 
 /// The People page's ElevenLabs voices of a person: clone theirs, hear one,
@@ -14,10 +15,19 @@ struct PersonVoicesView: View {
     /// The clone about to be taken away from the person.
     @State private var moving: VoiceChoice?
     @State private var leaving: VoiceChoice?
+    @State private var deleting: VoiceChoice?
+    /// The clone a new clone will replace; opens the clone sheet.
+    @State private var replacing: VoiceChoice?
+    /// How each voice was used lately, by ElevenLabs voice id.
+    @State private var usage: [String: ElevenLabsVoiceUse] = [:]
+    /// ElevenLabs' own sample of a voice, free to play, by voice id.
+    @State private var samples: [String: URL] = [:]
+    @AppStorage("PersonVoicesPossibleOpen") private var possibleOpen = true
 
     private var clones: [VoiceChoice] {
         VoicePickerRules.sections(voices: voices ?? [], clones: store.editingDefaults.clonedVoices ?? [:],
-                                  people: store.voicePeople, owners: store.editingDefaults.voiceOwners ?? [:]).cloned
+                                  people: store.voicePeople, owners: store.editingDefaults.voiceOwners ?? [:],
+                                  usage: usage).cloned
     }
 
     var body: some View {
@@ -44,7 +54,15 @@ struct PersonVoicesView: View {
                 }
                 Spacer(minLength: 0)
             }
-            ForEach(theirs) { row($0) }
+            let split = VoicePickerRules.personVoices(theirs, dubVoiceID: store.editingDefaults.dubVoices?[person.key])
+            ForEach(split.confirmed) { row($0) }
+            if !split.confirmed.isEmpty, store.editingDefaults.dubVoices?[person.key] == nil {
+                Label("No dub voice chosen: \(person.displayName)'s dubs use a stock voice until you pick Use for Dubs.",
+                      systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(.orange).lineLimit(2)
+            }
+            if !split.possible.isEmpty { possibleHeader(split.possible) }
+            if possibleOpen { ForEach(split.possible) { row($0) } }
             if let message = player.error {
                 Label(message, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.red).lineLimit(2)
             }
@@ -66,6 +84,11 @@ struct PersonVoicesView: View {
         } message: { choice in
             let owner = store.people.first { $0.key == choice.personKey }?.displayName ?? "Someone else"
             Text("\(owner) has it now. Their dubs stop using it" + (store.activeProfile.teamID == nil ? "." : " for everyone on your team."))
+        }
+        .deleteClonedVoiceAlert(store: store, choice: $deleting)
+        .sheet(item: $replacing) { choice in
+            VoiceCloneSheet(store: store, personKey: person.key, name: person.displayName,
+                            replaceID: ElevenLabsVoices.voiceID(choice.id))
         }
         .task(id: revision) { await load() }
         .onReceive(NotificationCenter.default.publisher(for: ElevenLabsVoices.settingsChanged)) { _ in revision += 1 }
@@ -116,20 +139,24 @@ struct PersonVoicesView: View {
             }
             .buttonStyle(.borderlessHover)
             .accessibilityLabel(player.playingID == choice.id ? "Stop \(choice.title)" : "Play \(choice.title)")
-            .help("Hear it. A phrase it has not said yet uses ElevenLabs credits.")
+            .help(sample(choice) != nil ? "Hear ElevenLabs' sample of it (free)"
+                  : "Hear it say the preview phrase. A phrase it has not said yet uses ElevenLabs credits.")
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 4) {
                     Text(choice.title).lineLimit(1).truncationMode(.tail)
                     if choice.madeInClipBuilder { ClipBuilderVoiceMark(size: 14) }
                 }
-                Text(VoicePickerRules.cloneCaption(choice)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(VoicePickerRules.personVoiceCaption(choice)).font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: Theme.spaceS)
             if choice.personIsGuess {
-                Label("Might be theirs", systemImage: "questionmark.circle.fill")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 Button("Confirm") { store.assignVoice(choice.id, to: person.key) }
                     .controlSize(.small).lineLimit(1).fixedSize()
+                    .help("This is \(person.displayName)'s voice")
+                Button("Not Theirs") { store.assignVoice(choice.id, to: nil) }
+                    .buttonStyle(.borderlessHover).controlSize(.small).lineLimit(1).fixedSize()
+                    .help("Not \(person.displayName)'s voice. It stays on ElevenLabs.")
             } else if inUse {
                 Label("Used for dubs", systemImage: "checkmark.circle.fill")
                     .font(.caption).foregroundStyle(Color.accentColor).lineLimit(1).fixedSize()
@@ -137,16 +164,71 @@ struct PersonVoicesView: View {
                 Button("Use for Dubs") { store.useVoiceForDubs(choice.id, personKey: person.key) }
                     .controlSize(.small).lineLimit(1).fixedSize()
             }
-            Button(choice.personIsGuess ? "Not Theirs" : "Unassign…") {
-                if choice.personIsGuess { store.assignVoice(choice.id, to: nil) } else { leaving = choice }
+            Menu {
+                if choice.madeInClipBuilder, !choice.personIsGuess {
+                    Button("Replace with New Clone…") { replacing = choice }
+                        .disabled(store.isVoiceCloneBusy(personKey: person.key) || store.isDeletingVoice(choice.id))
+                }
+                if !choice.personIsGuess {
+                    Button("Unassign…") { leaving = choice }
+                }
+                Divider()
+                Button("Delete from ElevenLabs…", role: .destructive) { deleting = choice }
+                    .disabled(store.isDeletingVoice(choice.id))
+            } label: {
+                if store.isDeletingVoice(choice.id) {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "ellipsis")
+                }
             }
-            .controlSize(.small).lineLimit(1).fixedSize()
-            .help("Not \(person.displayName)'s voice. It stays on ElevenLabs.")
-            DeleteClonedVoiceButton(store: store, choice: choice)
+            .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.borderlessHover).fixedSize()
+            .accessibilityLabel("More for \(choice.title), \(VoicePickerRules.personVoiceCaption(choice))")
+            .help("Replace, unassign or delete this voice")
         }
+        .padding(.horizontal, 6).padding(.vertical, 3)
+        .background(inUse ? Color.accentColor.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 7))
+        .overlay {
+            if inUse { RoundedRectangle(cornerRadius: 7).strokeBorder(Color.accentColor.opacity(0.35)) }
+        }
+        .opacity(choice.personIsGuess ? 0.92 : 1)
+    }
+
+    /// "Possible matches": clones only guessed from the person's name.
+    private func possibleHeader(_ possible: [VoiceChoice]) -> some View {
+        HStack(spacing: Theme.spaceS) {
+            Button { possibleOpen.toggle() } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: possibleOpen ? "chevron.down" : "chevron.right").font(.caption2.weight(.semibold))
+                        .frame(width: 10)
+                    Text("Possible matches").font(.callout.weight(.semibold))
+                    Text("\(possible.count) · named like \(person.displayName.split(separator: " ").first.map(String.init) ?? person.displayName), not confirmed")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .lineLimit(1).fixedSize()
+            }
+            .buttonStyle(.borderlessHover)
+            .accessibilityLabel(possibleOpen ? "Hide possible matches" : "Show \(possible.count) possible matches")
+            Spacer(minLength: Theme.spaceS)
+            if possible.count > 1 {
+                Button("Not Theirs for All") { store.unassignVoices(possible.map(\.id)) }
+                    .buttonStyle(.borderlessHover).controlSize(.small).lineLimit(1).fixedSize()
+                    .help("None of these is \(person.displayName)'s voice. They stay on ElevenLabs.")
+            }
+        }
+        .padding(.top, Theme.spaceXS)
+    }
+
+    private func sample(_ choice: VoiceChoice) -> URL? {
+        ElevenLabsVoices.voiceID(choice.id).flatMap { samples[$0] }
     }
 
     private func play(_ choice: VoiceChoice) {
+        if let url = sample(choice) {
+            // ElevenLabs' own sample: a download, no credits.
+            player.toggle(choice.id, phrase: "") { _, _ in try await Self.download(url) }
+            return
+        }
         let profile = store.activeProfile
         let custom = UserDefaults.standard.string(forKey: VoicePreview.phraseKey(profileName: profile.profileName)) ?? ""
         player.toggle(choice.id, phrase: VoicePreview.phrase(custom: custom, sample: VoicePreview.standardPhrase(brand: profile.brandName))) {
@@ -154,12 +236,38 @@ struct PersonVoicesView: View {
         }
     }
 
+    @concurrent
+    /// ElevenLabs' sample, kept in the caches folder by its link so a replay
+    /// does not download it again.
+    private static func download(_ url: URL) async throws -> URL {
+        let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("ElevenLabsVoiceSamples", isDirectory: true)
+        let name = SHA256.hash(data: Data(url.absoluteString.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        let named = folder.appendingPathComponent("\(name).\(url.pathExtension.isEmpty ? "mp3" : url.pathExtension)")
+        if FileManager.default.fileExists(atPath: named.path) { return named }
+        let (file, response) = try await URLSession.shared.download(from: url)
+        guard let status = (response as? HTTPURLResponse)?.statusCode, status == 200 else {
+            try? FileManager.default.removeItem(at: file)
+            throw URLError(.badServerResponse)
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: named)
+        try FileManager.default.moveItem(at: file, to: named)
+        return named
+    }
+
     private func load() async {
         do {
             let account = try await ElevenLabsVoiceCache.shared.voices()
             guard !Task.isCancelled else { return }
             voices = ElevenLabsVoices.voices(from: account, language: "en").filter(\.isCloned)
+            samples = Dictionary(account.compactMap { voice in
+                voice.previewURL.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? (voice.voiceID, $0) : nil }
+            }, uniquingKeysWith: { first, _ in first })
             error = nil
+            let used = await ElevenLabsVoiceCache.shared.usage()
+            guard !Task.isCancelled else { return }
+            usage = used
         } catch {
             guard !Task.isCancelled else { return }
             self.error = error.userMessage

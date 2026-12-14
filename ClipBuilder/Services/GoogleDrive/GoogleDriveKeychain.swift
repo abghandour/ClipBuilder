@@ -19,8 +19,19 @@ nonisolated struct KeychainAPI: Sendable {
     /// keychain's password prompt on a shared screen.
     static let disabledDefaultsKey = "ClipBuilderNoKeychain"
 
-    /// The real keychain, unless this launch turned it off.
-    static let system = UserDefaults.standard.bool(forKey: disabledDefaultsKey) ? disabled : live
+    /// The real keychain, unless this launch turned it off. A bare
+    /// `-ClipBuilderNoKeychain` with no value counts too: UserDefaults
+    /// ignores it, and the prompt it was meant to prevent then appears.
+    static let system = UserDefaults.standard.bool(forKey: disabledDefaultsKey)
+        || bareFlag(in: Array(ProcessInfo.processInfo.arguments.dropFirst())) ? disabled : live
+
+    /// The flag with no value after it: last, or followed by another flag.
+    static func bareFlag(in arguments: [String]) -> Bool {
+        arguments.indices.contains { index in
+            arguments[index] == "-" + disabledDefaultsKey
+                && (index == arguments.count - 1 || arguments[index + 1].hasPrefix("-"))
+        }
+    }
 
     /// No keychain at all: every key reads as absent, and saving one is
     /// refused so the app says so instead of pretending it was kept.

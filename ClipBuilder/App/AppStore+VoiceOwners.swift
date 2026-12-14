@@ -33,6 +33,23 @@ extension AppStore {
         if let personKey { Task { await restoreClone(id, of: personKey) } }
     }
 
+    /// Says none of these clones is anybody's here, in one save.
+    func unassignVoices(_ identifiers: [String]) {
+        let ids = identifiers.compactMap(ElevenLabsVoices.voiceID)
+        guard !ids.isEmpty else { return }
+        saveVoiceEditing { editing in
+            var owners = editing.voiceOwners ?? [:]
+            for id in ids { owners[id] = "" }
+            editing.voiceOwners = owners
+            for (key, voice) in editing.dubVoices ?? [:] where identifiers.contains(voice) {
+                editing.dubVoices?[key] = nil
+            }
+            for (key, clone) in editing.clonedVoices ?? [:] where ids.contains(clone) {
+                editing.clonedVoices?[key] = nil
+            }
+        }
+    }
+
     /// A clone Clip Builder made, taken away from someone and given to a person
     /// without one, is the one Re-clone and Remove act on.
     private func restoreClone(_ id: String, of personKey: String) async {

@@ -12,6 +12,8 @@ struct VoiceCloneControls: View {
     /// The video to take their speech from first.
     var preferredVideoID: Int64? = nil
     @State private var showConsent = false
+    /// Re-clone opens the sheet with the current clone chosen to replace.
+    @State private var replaceID: String?
     /// They already have a voice that was not cloned for them here.
     var hasVoice = false
     @State private var showRemove = false
@@ -37,7 +39,8 @@ struct VoiceCloneControls: View {
                 // the account is known to hold the clone, never while checking.
                 if inThisAccount == true { cloneMenu }
             } else {
-                Button(hasVoice ? "Clone Another…" : "Clone voice…") { showConsent = true }.lineLimit(1).fixedSize()
+                Button(hasVoice ? "New Clone…" : "Clone Voice…") { replaceID = nil; showConsent = true }.lineLimit(1).fixedSize()
+                    .help("Pick clips of \(name) speaking alone and clone their voice on ElevenLabs")
             }
         }
         .disabled(store.isVoiceCloneBusy(personKey: personKey))
@@ -46,12 +49,8 @@ struct VoiceCloneControls: View {
             accountRevision += 1
         }
         .sheet(isPresented: $showConsent) {
-            VoiceCloneConsentSheet(name: name, replaces: cloneID == nil ? nil : store.activeProfile.teamID == nil
-                ? "When the new clone is ready, the one you have now is deleted from ElevenLabs. It cannot be brought back."
-                : "When the new clone is ready, the one your team uses now is deleted from ElevenLabs. It cannot be brought back.") { removeNoise in
-                store.startVoiceClone(personKey: personKey, preferredVideoID: preferredVideoID,
-                                      removeBackgroundNoise: removeNoise)
-            }
+            VoiceCloneSheet(store: store, personKey: personKey, name: name,
+                            preferredVideoID: preferredVideoID, replaceID: replaceID)
         }
         .confirmationDialog("Remove \(name)'s cloned voice?", isPresented: $showRemove) {
             Button("Remove clone", role: .destructive) { store.removeVoiceClone(personKey: personKey) }
@@ -63,7 +62,8 @@ struct VoiceCloneControls: View {
 
     private var cloneMenu: some View {
         Menu {
-            Button("Re-clone…") { showConsent = true }
+            Button("Re-clone…") { replaceID = cloneID; showConsent = true }
+                .disabled(cloneID.map { store.isDeletingVoice(ElevenLabsVoices.identifierPrefix + $0) } == true)
             Button("Remove clone…", role: .destructive) { showRemove = true }
         } label: {
             Label("Clone options", systemImage: "ellipsis.circle")

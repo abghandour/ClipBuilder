@@ -1,5 +1,15 @@
 import Foundation
 
+/// What a new clone does to the person's clones there are now.
+nonisolated enum VoiceCloneReplacement: Sendable, Equatable {
+    /// Deletes the person's clone (the one Re-clone acts on) once the new one is saved.
+    case current
+    /// Keeps every clone; the old one stays theirs.
+    case keep
+    /// Deletes this ElevenLabs voice id once the new one is saved.
+    case voice(String)
+}
+
 extension AppStore {
     func isVoiceCloneBusy(personKey: String) -> Bool {
         voiceCloneInFlight.contains("\(profileGeneration)|\(personKey)")
@@ -8,16 +18,32 @@ extension AppStore {
     /// Call only after the consent sheet's checkbox has been accepted.
     /// `preferredVideoID` is the video to take the speech from first; noise
     /// removal hurts a recording that is already clean.
-    func startVoiceClone(personKey: String, preferredVideoID: Int64? = nil, removeBackgroundNoise: Bool = false) {
+    /// `picked`: the stretches ticked in the clone sheet (nil picks as the
+    /// sampler does). `voiceName`: the name on ElevenLabs, before the app's
+    /// suffix (nil uses the person's name).
+    func startVoiceClone(personKey: String, preferredVideoID: Int64? = nil, removeBackgroundNoise: Bool = false,
+                         picked: [VoiceCloneSampler.Sample]? = nil, voiceName: String? = nil,
+                         replacing: VoiceCloneReplacement = .current) {
         guard let database, let person = people.first(where: { $0.key == personKey }),
               !isVoiceCloneBusy(personKey: personKey) else { return }
         let generation = profileGeneration
         let operation = "\(generation)|\(personKey)"
-        let previousID = editingDefaults.clonedVoices?[personKey]
+        let previousID: String? = switch replacing {
+        case .current: editingDefaults.clonedVoices?[personKey]
+        case .keep: nil
+        case .voice(let id): id
+        }
+        // The voice to replace is locked like a delete, so Delete cannot race it.
+        let deleteLock = previousID.map { "\(generation)|delete|\(ElevenLabsVoices.identifierPrefix + $0)" }
+        if let deleteLock, voiceCloneInFlight.contains(deleteLock) { return }
         voiceCloneInFlight.insert(operation)
+        if let deleteLock { voiceCloneInFlight.insert(deleteLock) }
         jobs.start(.voiceClone, title: "Clone \(person.displayName)'s voice", project: nil,
                    profileGeneration: generation, subjectID: personKey,
-                   cleanup: { self.voiceCloneInFlight.remove(operation) }) { log in
+                   cleanup: {
+                       self.voiceCloneInFlight.remove(operation)
+                       if let deleteLock { self.voiceCloneInFlight.remove(deleteLock) }
+                   }) { log in
             let scratch = FileManager.default.temporaryDirectory
                 .appendingPathComponent("ClipBuilder-voice-clone-\(UUID().uuidString)", isDirectory: true)
             var createdID: String?
@@ -26,7 +52,7 @@ extension AppStore {
             do {
                 log("Picking clean speech for \(person.displayName)…")
                 let files = try await VoiceCloneWork.extract(personKey: personKey, name: person.displayName, preferredVideoID: preferredVideoID,
-                                                            database: database, scratch: scratch, log: log)
+                                                            picked: picked, database: database, scratch: scratch, log: log)
                 try Task.checkCancellation()
                 guard generation == self.profileGeneration, self.database === database else { throw CancellationError() }
                 let uploader = try await VoiceCloneWork.client()
@@ -42,12 +68,13 @@ extension AppStore {
                 // Let an in-flight mutation return its ID even after Stop. The
                 // parent checks cancellation immediately and deletes that ID.
                 createdID = try await Task.detached {
-                    try await uploader.addVoice(name: person.displayName + ElevenLabsVoices.cloneNameSuffix, files: files,
+                    try await uploader.addVoice(name: Self.cloneName(voiceName, person: person.displayName) + ElevenLabsVoices.cloneNameSuffix,
+                                                files: files,
                         labels: ["gender": gender, "source": "clip-builder"], removeBackgroundNoise: removeBackgroundNoise)
                 }.value
                 try Task.checkCancellation()
                 log("Refreshing ElevenLabs voices…")
-                try await ElevenLabsVoiceCache.shared.refresh()
+                let account = try await ElevenLabsVoiceCache.shared.refresh()
                 guard try await VoiceCloneWork.client().apiKey == uploader.apiKey else {
                     throw NSError(domain: "VoiceClone", code: 2, userInfo: [NSLocalizedDescriptionKey:
                         "The ElevenLabs key changed while cloning. Start again with the current account."])
@@ -62,16 +89,41 @@ extension AppStore {
                 }
                 log("Saving \(person.displayName)'s cloned voice…")
                 var editing = self.editingDefaults
+                // Read now, not when the job started: the user may have moved
+                // or unassigned voices while it ran.
+                let currentID = editing.clonedVoices?[personKey]
+                let keptID = currentID.flatMap { current in
+                    current != previousID && current != id
+                        && (editing.voiceOwners?[current] ?? personKey) == personKey ? current : nil
+                }
+                // Replace only a voice that is still theirs and still on the account.
+                let replacedID = previousID.flatMap { old in
+                    old != id && (editing.voiceOwners?[old] ?? personKey) == personKey
+                        && account.contains(where: { $0.voiceID == old }) ? old : nil
+                }
                 var voices = editing.dubVoices ?? [:]
                 var clones = editing.clonedVoices ?? [:]
                 voices[personKey] = ElevenLabsVoices.identifierPrefix + id
                 clones[personKey] = id
                 editing.dubVoices = voices
                 editing.clonedVoices = clones
+                if let keptID {
+                    editing.voiceOwners = (editing.voiceOwners ?? [:]).merging([keptID: personKey]) { _, new in new }
+                }
+                // The replaced voice is about to be deleted: nobody is dubbed with it any more.
+                if let previousID = replacedID {
+                    editing.voiceOwners?[previousID] = nil
+                    for (key, voice) in editing.dubVoices ?? [:] where voice == ElevenLabsVoices.identifierPrefix + previousID {
+                        editing.dubVoices?[key] = nil
+                    }
+                    for (key, clone) in editing.clonedVoices ?? [:] where clone == previousID && key != personKey {
+                        editing.clonedVoices?[key] = nil
+                    }
+                }
                 try self.saveVoiceCloneEditing(editing)
                 committed = true
                 NotificationCenter.default.post(name: ElevenLabsVoices.settingsChanged, object: nil)
-                if let previousID, previousID != id {
+                if let previousID = replacedID {
                     log("Removing the previous clone…")
                     // Replacement is already saved. A cleanup failure must not
                     // delete the new voice or lose the old ID from the error.
@@ -99,6 +151,12 @@ extension AppStore {
                 throw error
             }
         }
+    }
+
+    /// The clone's name on ElevenLabs: what the user typed, else the person's name.
+    nonisolated static func cloneName(_ typed: String?, person: String) -> String {
+        let name = typed?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? person : name
     }
 
     /// The visible controls ask for confirmation before calling this.

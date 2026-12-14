@@ -133,6 +133,28 @@ nonisolated enum VoicePickerRules {
         return (a.lastUsedAt ?? .distantPast) > (b.lastUsedAt ?? .distantPast)
     }
 
+    /// A person's voices on the People page: the confirmed ones (the one
+    /// dubs use first, then the most recently used, then the newest) and the
+    /// ones only guessed from their name, in the same order.
+    static func personVoices(_ theirs: [VoiceChoice], dubVoiceID: String?) -> (confirmed: [VoiceChoice], possible: [VoiceChoice]) {
+        let ordered = theirs.sorted { a, b in
+            if (a.id == dubVoiceID) != (b.id == dubVoiceID) { return a.id == dubVoiceID }
+            if let recent = moreRecentlyUsed(a, b) { return recent }
+            if a.clonedAt != b.clonedAt { return (a.clonedAt ?? .distantPast) > (b.clonedAt ?? .distantPast) }
+            return a.id < b.id
+        }
+        return (ordered.filter { !$0.personIsGuess }, ordered.filter(\.personIsGuess))
+    }
+
+    /// A People-page voice row's second line: where it was made, when, and use.
+    static func personVoiceCaption(_ choice: VoiceChoice, now: Date = Date(), locale: Locale = .current,
+                                   timeZone: TimeZone = .current) -> String {
+        let source = choice.madeInClipBuilder ? "Clip Builder" : "ElevenLabs"
+        let use = choice.useCount.map { $0 > 0 ? "used \($0)×" : nil } ?? nil
+        return [source, cloneCaption(choice, now: now, locale: locale, timeZone: timeZone), use ?? "not used lately"]
+            .joined(separator: " · ")
+    }
+
     /// The use count beside a voice's name, "14×"; nil for a voice not used lately.
     static func useLabel(_ choice: VoiceChoice) -> String? {
         guard let count = choice.useCount, count > 0 else { return nil }

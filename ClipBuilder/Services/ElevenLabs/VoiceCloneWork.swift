@@ -33,19 +33,59 @@ nonisolated enum VoiceCloneWork {
             let roster = try await database.fetchVideoPeople(videoID: video.id)
             let videoTurns = DubPlanning.namingTurns(try await database.fetchSpeakerTurns(videoID: video.id),
                                                      roster: roster)
-            guard personKey == nil || videoTurns.contains(where: { $0.personKey == personKey }) else { continue }
+            let videoRows = try await database.fetchTranscripts(videoID: video.id)
+            // Lines the user gave the person count, even where no speaker turn names them.
+            guard personKey == nil || videoTurns.contains(where: { $0.personKey == personKey })
+                    || videoRows.contains(where: { $0.speakerKey == personKey }) else { continue }
             sources[video.id] = URL(fileURLWithPath: path)
             turns += videoTurns
-            rows += try await database.fetchTranscripts(videoID: video.id)
+            rows += videoRows
         }
         return (turns, rows, sources)
     }
 
+    /// What the clone sheet lists: every clean stretch of the person per
+    /// video on this Mac, the videos themselves, and the names of videos
+    /// with the person that are on Google Drive only. Reads the database;
+    /// no ffmpeg, no network.
+    struct Listing: Sendable {
+        let candidates: VoiceCloneSampler.Candidates
+        let videos: [Int64: VideoRecord]
+        let driveOnly: [String]
+    }
+
     @concurrent
-    static func extract(personKey: String, name: String, preferredVideoID: Int64?, database: Database, scratch: URL,
+    static func loadCandidates(personKey: String, name: String, preferredVideoID: Int64?,
+                               database: Database) async throws -> Listing {
+        let speech = try await localSpeech(of: personKey, database: database)
+        let candidates = VoiceCloneSampler.candidates(personKey: personKey, name: name, turns: speech.turns,
+                                                      transcripts: speech.rows, preferredVideoID: preferredVideoID)
+        var videos: [Int64: VideoRecord] = [:]
+        var driveOnly: [String] = []
+        for video in try await database.fetchVideos() {
+            if speech.sources[video.id] != nil { videos[video.id] = video; continue }
+            guard video.isDriveOnly else { continue }
+            if try await database.fetchVideoPeople(videoID: video.id).contains(where: { $0.key == personKey }) {
+                driveOnly.append(video.filename)
+            }
+        }
+        return Listing(candidates: candidates, videos: videos, driveOnly: driveOnly)
+    }
+
+    /// `picked`: the stretches the user ticked in the clone sheet; nil picks
+    /// as the sampler does.
+    @concurrent
+    static func extract(personKey: String, name: String, preferredVideoID: Int64?, picked: [VoiceCloneSampler.Sample]? = nil,
+                        database: Database, scratch: URL,
                         log: @escaping @Sendable (String) -> Void) async throws -> [URL] {
-        let (selection, sources) = try await cleanSpeech(personKey: personKey, name: name,
+        var (selection, sources) = try await cleanSpeech(personKey: personKey, name: name,
                                                          preferredVideoID: preferredVideoID, database: database)
+        if let picked {
+            let seconds = picked.reduce(0) { $0 + $1.duration }
+            selection = VoiceCloneSampler.Selection(ranges: picked, reason: seconds < VoiceCloneSampler.minimum
+                ? "Only \(Int(seconds.rounded(.down))) s of \(name) picked; pick at least \(Int(VoiceCloneSampler.minimum)) s."
+                : nil)
+        }
         if let reason = selection.reason {
             throw NSError(domain: "VoiceClone", code: 1, userInfo: [NSLocalizedDescriptionKey: reason])
         }

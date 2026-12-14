@@ -34,12 +34,8 @@ struct DeleteClonedVoiceButton: View {
         .disabled(store.isDeletingVoice(choice.id))
         .accessibilityLabel("Delete \(choice.title)")
         .help("Delete \(choice.title) from your ElevenLabs account")
-        .alert("Delete \(choice.title)?", isPresented: $confirming) {
-            Button("Delete", role: .destructive) { store.deleteClonedVoice(choice.id, title: choice.title) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(Self.message(choice: choice, team: store.activeProfile.teamID != nil))
-        }
+        .deleteClonedVoiceAlert(store: store, choice: Binding(get: { confirming ? choice : nil },
+                                                               set: { confirming = $0 != nil }))
     }
 
     static func message(choice: VoiceChoice, team: Bool) -> String {
@@ -48,5 +44,20 @@ struct DeleteClonedVoiceButton: View {
         parts.append(team ? "Anyone dubbed with it gets another voice next time, for everyone on your team."
                           : "Anyone dubbed with it gets another voice next time.")
         return parts.joined(separator: " ")
+    }
+}
+
+extension View {
+    /// The modal alert before a cloned voice is deleted from ElevenLabs; a
+    /// non-nil `choice` shows it. For delete items in menus.
+    func deleteClonedVoiceAlert(store: AppStore, choice: Binding<VoiceChoice?>) -> some View {
+        alert("Delete \(choice.wrappedValue?.title ?? "this voice")?",
+              isPresented: Binding(get: { choice.wrappedValue != nil }, set: { if !$0 { choice.wrappedValue = nil } }),
+              presenting: choice.wrappedValue) { voice in
+            Button("Delete", role: .destructive) { store.deleteClonedVoice(voice.id, title: voice.title) }
+            Button("Cancel", role: .cancel) {}
+        } message: { voice in
+            Text(DeleteClonedVoiceButton.message(choice: voice, team: store.activeProfile.teamID != nil))
+        }
     }
 }
