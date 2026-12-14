@@ -48,6 +48,8 @@ nonisolated enum VoiceCloneSampler {
         let text: String
         /// The default pick takes this stretch (or its first `picked` seconds).
         let picked: Double
+        /// Measured sound, when the video's audio quality was measured.
+        var quality: VoiceAudioQuality.Clip? = nil
         var duration: Double { end - start }
         var id: String { "\(videoID)|\(start)" }
     }
@@ -57,7 +59,10 @@ nonisolated enum VoiceCloneSampler {
         let videoID: Int64
         let clips: [Clip]
         var id: Int64 { videoID }
-        var clearSeconds: Double { clips.filter { $0.basis != .unsure }.reduce(0) { $0 + $1.duration } }
+        /// Sure speech with no measured problem.
+        var clearSeconds: Double {
+            clips.filter { $0.basis != .unsure && $0.quality?.isPoor != true }.reduce(0) { $0 + $1.duration }
+        }
         var pickedSeconds: Double { clips.reduce(0) { $0 + $1.picked } }
     }
 
@@ -72,6 +77,8 @@ nonisolated enum VoiceCloneSampler {
 
     private struct Spans {
         var clear: [Int64: [Range<Double>]] = [:]
+        /// Clear stretches whose measured sound is poor: used only to top up.
+        var poorClear: [Int64: [Range<Double>]] = [:]
         var unsure: [Int64: [Range<Double>]] = [:]
         var corrected: [Int64: [Range<Double>]] = [:]
         /// Other and unknown voices, with their margins: an edge on one was trimmed.
@@ -81,7 +88,7 @@ nonisolated enum VoiceCloneSampler {
     }
 
     private static func spans(personKey: String, turns: [SpeakerTurn], transcripts: [TranscriptRow],
-                              preferredVideoID: Int64?) -> Spans {
+                              preferredVideoID: Int64?, quality: [Int64: VoiceAudioQuality.Profile]) -> Spans {
         let turnsByVideo = Dictionary(grouping: turns.filter {
             $0.start.isFinite && $0.end.isFinite && $0.end > max(0, $0.start)
         }, by: \.videoID)
@@ -104,18 +111,28 @@ nonisolated enum VoiceCloneSampler {
             let own = videoTurns.filter { $0.personKey == personKey }
             let sureSource = merged(corrected + own.filter { $0.confidence >= sure }.map { max(0, $0.start)..<$0.end })
             let sureSpans = subtracting(others, from: sureSource)
-            result.clear[id] = sureSpans
+            let isPoor: (Range<Double>) -> Bool = { span in
+                quality[id].flatMap { VoiceAudioQuality.clip($0, start: span.lowerBound, end: span.upperBound) }?.isPoor ?? false
+            }
+            result.clear[id] = sureSpans.filter { !isPoor($0) }
+            result.poorClear[id] = sureSpans.filter(isPoor)
             let unsureSource = merged(own.filter { $0.confidence < sure }.map { max(0, $0.start)..<$0.end })
             result.unsure[id] = subtracting(others + sureSpans, from: unsureSource)
             result.corrected[id] = merged(corrected)
             result.others[id] = merged(others)
             result.own[id] = own
         }
-        func total(_ id: Int64) -> Double { (result.clear[id] ?? []).reduce(0) { $0 + length($1) } }
+        // Only stretches long enough to be used: a trimmed sliver ranks nothing.
+        func total(_ spans: [Int64: [Range<Double>]], _ id: Int64) -> Double {
+            (spans[id] ?? []).filter { length($0) >= 1.5 }.reduce(0) { $0 + length($1) }
+        }
+        // Clean speech first, then noisy sure speech, then unsure: when every
+        // video is noisy the one with the most speech still leads alone.
+        func rank(_ id: Int64) -> [Double] { [total(result.clear, id), total(result.poorClear, id), total(result.unsure, id)] }
         result.videoIDs = ids.sorted {
             if ($0 == preferredVideoID) != ($1 == preferredVideoID) { return $0 == preferredVideoID }
-            let a = total($0), b = total($1)
-            return a == b ? $0 < $1 : a > b
+            let a = rank($0), b = rank($1)
+            return a == b ? $0 < $1 : b.lexicographicallyPrecedes(a)
         }
         return result
     }
@@ -125,8 +142,9 @@ nonisolated enum VoiceCloneSampler {
     /// pick stays there. `preferredVideoID` (the video being dubbed) comes
     /// first, then whichever has the most clear speech.
     static func select(personKey: String, name: String, turns: [SpeakerTurn], transcripts: [TranscriptRow],
-                       preferredVideoID: Int64? = nil) -> Selection {
-        let found = spans(personKey: personKey, turns: turns, transcripts: transcripts, preferredVideoID: preferredVideoID)
+                       preferredVideoID: Int64? = nil, quality: [Int64: VoiceAudioQuality.Profile] = [:]) -> Selection {
+        let found = spans(personKey: personKey, turns: turns, transcripts: transcripts, preferredVideoID: preferredVideoID,
+                          quality: quality)
         let videoIDs = found.videoIDs
         var selected: [Sample] = []
         var seconds = 0.0
@@ -152,6 +170,8 @@ nonisolated enum VoiceCloneSampler {
             }
         }
         take(found.clear, pieces: [3...Double.greatestFiniteMagnitude, 1.5...3])
+        // Music, crowd or noise measured: only when little else is there.
+        if seconds < enough { take(found.poorClear, pieces: [3...Double.greatestFiniteMagnitude, 1.5...3]) }
         if seconds < enough { take(found.unsure, pieces: [3...Double.greatestFiniteMagnitude]) }
         let order = Dictionary(uniqueKeysWithValues: videoIDs.enumerated().map { ($1, $0) })
         selected.sort { ($0.videoID == $1.videoID) ? $0.start < $1.start : (order[$0.videoID] ?? 0) < (order[$1.videoID] ?? 0) }
@@ -165,10 +185,11 @@ nonisolated enum VoiceCloneSampler {
     /// the default pick marked. Within a video: lines set by hand, then sure,
     /// then unsure; longer first. Stretches under 1.5 s are left out.
     static func candidates(personKey: String, name: String, turns: [SpeakerTurn], transcripts: [TranscriptRow],
-                           preferredVideoID: Int64? = nil) -> Candidates {
-        let found = spans(personKey: personKey, turns: turns, transcripts: transcripts, preferredVideoID: preferredVideoID)
+                           preferredVideoID: Int64? = nil, quality: [Int64: VoiceAudioQuality.Profile] = [:]) -> Candidates {
+        let found = spans(personKey: personKey, turns: turns, transcripts: transcripts, preferredVideoID: preferredVideoID,
+                          quality: quality)
         let selection = select(personKey: personKey, name: name, turns: turns, transcripts: transcripts,
-                               preferredVideoID: preferredVideoID)
+                               preferredVideoID: preferredVideoID, quality: quality)
         let rowsByVideo = Dictionary(grouping: transcripts.filter { !$0.isTranslation }, by: \.videoID)
         let videos = found.videoIDs.compactMap { id -> VideoClips? in
             let others = found.others[id] ?? []
@@ -192,14 +213,18 @@ nonisolated enum VoiceCloneSampler {
                     .reduce(0) { $0 + $1.duration }
                 return Clip(videoID: id, start: span.lowerBound, end: span.upperBound,
                             basis: byHand ? .setByHand : unsure ? .unsure : .sure,
-                            confidence: confidence, trimmed: trimmed, text: text, picked: picked)
+                            confidence: confidence, trimmed: trimmed, text: text, picked: picked,
+                            quality: quality[id].flatMap { VoiceAudioQuality.clip($0, start: span.lowerBound, end: span.upperBound) })
             }
             let rank: (Basis) -> Int = { $0 == .setByHand ? 0 : $0 == .sure ? 1 : 2 }
             let clips = ((found.clear[id] ?? []).map { clip($0, unsure: false) }
+                         + (found.poorClear[id] ?? []).map { clip($0, unsure: false) }
                          + (found.unsure[id] ?? []).map { clip($0, unsure: true) })
                 .filter { $0.duration >= 1.5 }
                 .sorted { a, b in
                     if rank(a.basis) != rank(b.basis) { return rank(a.basis) < rank(b.basis) }
+                    let aPoor = a.quality?.isPoor ?? false, bPoor = b.quality?.isPoor ?? false
+                    if aPoor != bPoor { return !aPoor }
                     return a.duration == b.duration ? a.start < b.start : a.duration > b.duration
                 }
             return clips.isEmpty ? nil : VideoClips(videoID: id, clips: clips)

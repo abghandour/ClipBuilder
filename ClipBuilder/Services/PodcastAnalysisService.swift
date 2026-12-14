@@ -120,6 +120,7 @@ actor PodcastAnalysisService {
                                     words: segments.flatMap { $0.words ?? [] },
                                     audioTrust: tracked.audioTrust, log: log)
         try await database.replaceSpeakerTurns(videoID: video.id, transcriptionKey: transcriptionKey, turns: resolved)
+        await Self.measureVoiceQuality(video: video, log: log)
         await Self.recutTranscriptBySpeaker(video: video, database: database, transcriptionKey: transcriptionKey, turns: resolved, log: log)
         let podcastSettings = capturedSettings ?? (profile.editing ?? ProfileEditingDefaults(seedingFrom: SettingsStore.loadSettings())).podcast.settings()
         let enrichment = TranscriptFeatureAnalyzer.analyze(
@@ -301,6 +302,24 @@ actor PodcastAnalysisService {
         return turns
     }
 
+    /// Measures the sound for voice cloning (noise, music, crowd) once per
+    /// video, into the source cache, off the main actor. A failure only
+    /// logs: the clone sheet then offers Measure Audio.
+    @concurrent
+    static func measureVoiceQuality(video: VideoRecord, log: @escaping @Sendable (String) -> Void) async {
+        guard let path = video.path, !Task.isCancelled, FileManager.default.fileExists(atPath: path) else { return }
+        let source = URL(fileURLWithPath: path)
+        guard VoiceAudioQuality.cached(source: source) == nil else { return }
+        do {
+            _ = try await VoiceAudioQuality.measured(source: source)
+            await MainActor.run { NotificationCenter.default.post(name: VoiceAudioQuality.measuredNotification, object: nil) }
+            log("Measured voice audio quality of \(video.filename)")
+        } catch is CancellationError {
+        } catch {
+            log("Could not measure voice audio quality of \(video.filename): \(error.localizedDescription)")
+        }
+    }
+
     /// Once the turns are known, rows that straddle a speaker change are
     /// split at the word gap so every row has one speaker (captions and the
     /// transcript editor both read better). A failure only logs: the turns
@@ -353,6 +372,7 @@ actor PodcastAnalysisService {
                                words: segments.flatMap { $0.words ?? [] },
                                audioTrust: tracked.audioTrust, log: log)
         try await database.replaceSpeakerTurns(videoID: video.id, transcriptionKey: transcriptionKey, turns: resolved)
+        await measureVoiceQuality(video: video, log: log)
         await recutTranscriptBySpeaker(video: video, database: database, transcriptionKey: transcriptionKey, turns: resolved, log: log)
         let named = Set(resolved.compactMap(\.personKey)).count
         log("Speaker map for \(video.filename): \(resolved.count) turns, layout \(visual.layout.label.lowercased())"

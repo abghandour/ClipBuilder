@@ -13,7 +13,7 @@ nonisolated enum VoiceCloneWork {
         -> (selection: VoiceCloneSampler.Selection, sources: [Int64: URL]) {
         let speech = try await localSpeech(of: personKey, database: database)
         let selection = VoiceCloneSampler.select(personKey: personKey, name: name, turns: speech.turns, transcripts: speech.rows,
-                                                 preferredVideoID: preferredVideoID)
+                                                 preferredVideoID: preferredVideoID, quality: quality(speech.sources))
         return (selection, speech.sources)
     }
 
@@ -52,14 +52,23 @@ nonisolated enum VoiceCloneWork {
         let candidates: VoiceCloneSampler.Candidates
         let videos: [Int64: VideoRecord]
         let driveOnly: [String]
+        /// Videos on this Mac whose audio quality has not been measured yet.
+        let unmeasured: [Int64]
+    }
+
+    /// The measured audio quality of these videos, from the cache only.
+    static func quality(_ sources: [Int64: URL]) -> [Int64: VoiceAudioQuality.Profile] {
+        sources.compactMapValues { VoiceAudioQuality.cached(source: $0) }
     }
 
     @concurrent
     static func loadCandidates(personKey: String, name: String, preferredVideoID: Int64?,
                                database: Database) async throws -> Listing {
         let speech = try await localSpeech(of: personKey, database: database)
+        let measured = quality(speech.sources)
         let candidates = VoiceCloneSampler.candidates(personKey: personKey, name: name, turns: speech.turns,
-                                                      transcripts: speech.rows, preferredVideoID: preferredVideoID)
+                                                      transcripts: speech.rows, preferredVideoID: preferredVideoID,
+                                                      quality: measured)
         var videos: [Int64: VideoRecord] = [:]
         var driveOnly: [String] = []
         for video in try await database.fetchVideos() {
@@ -69,7 +78,8 @@ nonisolated enum VoiceCloneWork {
                 driveOnly.append(video.filename)
             }
         }
-        return Listing(candidates: candidates, videos: videos, driveOnly: driveOnly)
+        return Listing(candidates: candidates, videos: videos, driveOnly: driveOnly,
+                       unmeasured: candidates.videos.map(\.videoID).filter { measured[$0] == nil })
     }
 
     /// `picked`: the stretches the user ticked in the clone sheet; nil picks
@@ -77,7 +87,8 @@ nonisolated enum VoiceCloneWork {
     @concurrent
     static func extract(personKey: String, name: String, preferredVideoID: Int64?, picked: [VoiceCloneSampler.Sample]? = nil,
                         database: Database, scratch: URL,
-                        log: @escaping @Sendable (String) -> Void) async throws -> [URL] {
+                        log: @escaping @Sendable (String) -> Void) async throws
+        -> (files: [URL], source: (videos: [String], seconds: Double)) {
         var (selection, sources) = try await cleanSpeech(personKey: personKey, name: name,
                                                          preferredVideoID: preferredVideoID, database: database)
         if let picked {
@@ -100,13 +111,15 @@ nonisolated enum VoiceCloneWork {
             guard let source = sources[range.videoID] else { throw URLError(.fileDoesNotExist) }
             log("Extracting clean speech \(index + 1) of \(selection.ranges.count)…")
             let filename = "sample-\(index).wav"
+            // Float, so a loud recording's peaks over full scale are not
+            // flattened into clipping before the MP3 encode.
             let output = scratch.appendingPathComponent(filename)
             // Seek before the input: a turn 35 minutes in must not decode the first 35.
             try await FFmpeg.run(["-y", "-ss", String(range.start), "-i", source.path,
                 "-t", String(range.duration), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "44100",
                 // Short fades, so the joins do not click.
                 "-af", "afade=t=in:d=0.02,afade=t=out:st=\(max(0, range.duration - 0.02)):d=0.02",
-                "-c:a", "pcm_s16le", output.path], purpose: "Voice clone sample")
+                "-c:a", "pcm_f32le", output.path], purpose: "Voice clone sample")
             filenames.append(filename)
         }
         try Task.checkCancellation()
@@ -120,7 +133,11 @@ nonisolated enum VoiceCloneWork {
             "-vn", "-ac", "1", "-ar", "44100", "-c:a", "libmp3lame", "-b:a", "192k", output.path],
             purpose: "Voice clone audio")
         try Task.checkCancellation()
-        return [output]
+        // The source files, the one most speech came from first.
+        let byVideo = Dictionary(grouping: selection.ranges, by: \.videoID).mapValues { $0.reduce(0) { $0 + $1.duration } }
+        let names = byVideo.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
+            .compactMap { sources[$0.key]?.lastPathComponent }
+        return ([output], (names, selection.seconds))
     }
 
     @concurrent

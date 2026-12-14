@@ -1,6 +1,6 @@
 # Voice Clone Picker Plan
 
-2026-12-14 · Status: phases 1–3 implemented (agy neon reviewed, two passes); phases 4–5 not started
+2026-12-14 · Status: all five phases implemented (agy neon reviewed); phase 5 judges noise, music and crowd, not clipping
 
 Source: agy Gemini Neon critique of the clone sheet and the People page's
 ElevenLabs voices list (18/40), `build-debug/review/voice-clone-ui/review.md`;

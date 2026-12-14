@@ -147,12 +147,12 @@ nonisolated enum VoicePickerRules {
     }
 
     /// A People-page voice row's second line: where it was made, when, and use.
-    static func personVoiceCaption(_ choice: VoiceChoice, now: Date = Date(), locale: Locale = .current,
-                                   timeZone: TimeZone = .current) -> String {
+    static func personVoiceCaption(_ choice: VoiceChoice, footage: ClonedVoiceSource? = nil, now: Date = Date(),
+                                   locale: Locale = .current, timeZone: TimeZone = .current) -> String {
         let source = choice.madeInClipBuilder ? "Clip Builder" : "ElevenLabs"
         let use = choice.useCount.map { $0 > 0 ? "used \($0)×" : nil } ?? nil
-        return [source, cloneCaption(choice, now: now, locale: locale, timeZone: timeZone), use ?? "not used lately"]
-            .joined(separator: " · ")
+        return [source, cloneCaption(choice, now: now, locale: locale, timeZone: timeZone), footage?.summary, use ?? "not used lately"]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 
     /// The use count beside a voice's name, "14×"; nil for a voice not used lately.

@@ -116,4 +116,11 @@ struct VoiceCloneSamplerTests {
         #expect(select([]).reason?.contains("0 s of Alice") == true)
         #expect(select([turn(0, 10)]).reason == nil)
     }
+
+    @Test func aClonesSourceSaysHowMuchFromWhere() {
+        #expect(ClonedVoiceSource(videos: ["Interview.mov"], seconds: 108).summary == "1m 48s from Interview.mov")
+        #expect(ClonedVoiceSource(videos: ["A.mov", "B.mov"], seconds: 45).summary == "45 s from A.mov +1 more")
+        #expect(ClonedVoiceSource(videos: nil, seconds: 120).summary == "2m of speech")
+        #expect(ClonedVoiceSource().summary == nil)
+    }
 }

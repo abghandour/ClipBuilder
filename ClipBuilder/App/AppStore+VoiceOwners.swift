@@ -114,6 +114,7 @@ extension AppStore {
 
     nonisolated static func forget(id: String, identifier: String, in editing: inout ProfileEditingDefaults) {
         editing.voiceOwners?[id] = nil
+        editing.clonedVoiceSources?[id] = nil
         editing.clonedVoices = editing.clonedVoices?.filter { $0.value != id }
         editing.dubVoices = editing.dubVoices?.filter { $0.value != identifier }
     }

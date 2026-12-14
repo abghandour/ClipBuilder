@@ -146,7 +146,7 @@ struct PersonVoicesView: View {
                     Text(choice.title).lineLimit(1).truncationMode(.tail)
                     if choice.madeInClipBuilder { ClipBuilderVoiceMark(size: 14) }
                 }
-                Text(VoicePickerRules.personVoiceCaption(choice)).font(.caption).foregroundStyle(.secondary)
+                Text(VoicePickerRules.personVoiceCaption(choice, footage: footage(choice))).font(.caption).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: Theme.spaceS)
@@ -183,7 +183,7 @@ struct PersonVoicesView: View {
                 }
             }
             .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.borderlessHover).fixedSize()
-            .accessibilityLabel("More for \(choice.title), \(VoicePickerRules.personVoiceCaption(choice))")
+            .accessibilityLabel("More for \(choice.title), \(VoicePickerRules.personVoiceCaption(choice, footage: footage(choice)))")
             .help("Replace, unassign or delete this voice")
         }
         .padding(.horizontal, 6).padding(.vertical, 3)
@@ -217,6 +217,10 @@ struct PersonVoicesView: View {
             }
         }
         .padding(.top, Theme.spaceXS)
+    }
+
+    private func footage(_ choice: VoiceChoice) -> ClonedVoiceSource? {
+        ElevenLabsVoices.voiceID(choice.id).flatMap { store.editingDefaults.clonedVoiceSources?[$0] }
     }
 
     private func sample(_ choice: VoiceChoice) -> URL? {

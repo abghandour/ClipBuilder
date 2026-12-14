@@ -51,7 +51,7 @@ extension AppStore {
             var committed = false
             do {
                 log("Picking clean speech for \(person.displayName)…")
-                let files = try await VoiceCloneWork.extract(personKey: personKey, name: person.displayName, preferredVideoID: preferredVideoID,
+                let (files, source) = try await VoiceCloneWork.extract(personKey: personKey, name: person.displayName, preferredVideoID: preferredVideoID,
                                                             picked: picked, database: database, scratch: scratch, log: log)
                 try Task.checkCancellation()
                 guard generation == self.profileGeneration, self.database === database else { throw CancellationError() }
@@ -111,8 +111,12 @@ extension AppStore {
                     editing.voiceOwners = (editing.voiceOwners ?? [:]).merging([keptID: personKey]) { _, new in new }
                 }
                 // The replaced voice is about to be deleted: nobody is dubbed with it any more.
+                editing.clonedVoiceSources = (editing.clonedVoiceSources ?? [:]).merging(
+                    [id: ClonedVoiceSource(videos: source.videos, seconds: source.seconds,
+                                           removedNoise: removeBackgroundNoise, clonedAt: Date())]) { _, new in new }
                 if let previousID = replacedID {
                     editing.voiceOwners?[previousID] = nil
+                    editing.clonedVoiceSources?[previousID] = nil
                     for (key, voice) in editing.dubVoices ?? [:] where voice == ElevenLabsVoices.identifierPrefix + previousID {
                         editing.dubVoices?[key] = nil
                     }
@@ -153,6 +157,72 @@ extension AppStore {
         }
     }
 
+    func isMeasuringVoiceQuality(personKey: String) -> Bool {
+        voiceCloneInFlight.contains("\(profileGeneration)|quality|\(personKey)")
+    }
+
+    /// Measures the audio quality of these videos in the background (the
+    /// clone sheet's Measure Audio); analysis does the same for new footage.
+    func measureVoiceQuality(videoIDs: [Int64], personKey: String) {
+        guard let database, !videoIDs.isEmpty, !isMeasuringVoiceQuality(personKey: personKey) else { return }
+        let generation = profileGeneration
+        let operation = "\(generation)|quality|\(personKey)"
+        voiceCloneInFlight.insert(operation)
+        jobs.start(.voiceClone, title: "Measure audio quality", project: nil,
+                   profileGeneration: generation, subjectID: "quality|\(personKey)",
+                   cleanup: { self.voiceCloneInFlight.remove(operation) }) { log in
+            let wanted = Set(videoIDs)
+            // On disk now, as the clone sheet decides, not the cached availability.
+            let videos = await Self.onDisk(try await database.fetchVideos().filter { wanted.contains($0.id) })
+            var measured = 0
+            var failed: [String] = []
+            // The sheet shows whatever finished, also after a failure or Stop.
+            defer {
+                if measured > 0, generation == self.profileGeneration {
+                    NotificationCenter.default.post(name: VoiceAudioQuality.measuredNotification, object: nil)
+                }
+            }
+            for (index, video) in videos.enumerated() {
+                try Task.checkCancellation()
+                guard let path = video.path else { continue }
+                log("Measuring the sound of \(video.filename) (\(index + 1) of \(videos.count))…")
+                do {
+                    _ = try await VoiceAudioQuality.measured(source: URL(fileURLWithPath: path))
+                    measured += 1
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    log("Could not measure \(video.filename): \(error.localizedDescription)")
+                    failed.append(video.filename)
+                }
+            }
+            if videos.isEmpty { throw VoiceQualityError.noFiles }
+            // The job row keeps the failure; what did finish is already shown.
+            if !failed.isEmpty { throw VoiceQualityError.failed(failed) }
+            log("Audio quality measured")
+            return nil
+        }
+    }
+
+    /// The videos whose file is on this Mac, checked off the main actor
+    /// (a sleeping external disk can take seconds to answer).
+    @concurrent
+    nonisolated static func onDisk(_ videos: [VideoRecord]) async -> [VideoRecord] {
+        videos.filter { video in video.path.map { FileManager.default.fileExists(atPath: $0) } == true }
+    }
+
+    enum VoiceQualityError: LocalizedError {
+        case noFiles
+        case failed([String])
+
+        var errorDescription: String? {
+            switch self {
+            case .noFiles: "None of these videos is on this Mac."
+            case let .failed(names): "Could not measure the sound of \(names.joined(separator: ", "))."
+            }
+        }
+    }
+
     /// The clone's name on ElevenLabs: what the user typed, else the person's name.
     nonisolated static func cloneName(_ typed: String?, person: String) -> String {
         let name = typed?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -182,6 +252,7 @@ extension AppStore {
                    profile.editing?.clonedVoices?[personKey] == id {
                     profile.editing?.clonedVoices?[personKey] = nil
                     profile.editing?.voiceOwners?[id] = nil
+                    profile.editing?.clonedVoiceSources?[id] = nil
                     profile.editing?.dubVoices?[personKey] = nil
                     try ProfileStore.save(profile)
                 }
@@ -192,6 +263,7 @@ extension AppStore {
                 var editing = self.editingDefaults
                 editing.clonedVoices?[personKey] = nil
                 editing.voiceOwners?[id] = nil
+                editing.clonedVoiceSources?[id] = nil
                 editing.dubVoices?[personKey] = nil
                 do { try self.saveVoiceCloneEditing(editing) }
                 catch {

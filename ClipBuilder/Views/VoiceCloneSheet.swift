@@ -26,6 +26,12 @@ struct VoiceCloneSheet: View {
     @State private var replacing: String?
     @State private var voiceName = ""
     @State private var removeNoise = false
+    /// The noise box was set by hand: suggestions no longer change it.
+    @State private var removeNoiseEdited = false
+    /// Bumped when new sound measurements arrive; reloads cancel with the sheet.
+    @State private var reloadRevision = 0
+    @State private var loaded = false
+    @State private var reloadAfterLoad = false
     @State private var permission = false
     /// The ticks were changed: the sheet's own cut replaces the app's pick.
     @State private var edited = false
@@ -60,6 +66,14 @@ struct VoiceCloneSheet: View {
         .frame(width: 640)
         .environment(store)
         .task { await load() }
+        .task(id: reloadRevision) {
+            guard reloadRevision > 0 else { return }
+            await reloadListing()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: VoiceAudioQuality.measuredNotification)) { _ in
+            // A measurement during the first load is read once it is done.
+            if loaded { reloadRevision += 1 } else { reloadAfterLoad = true }
+        }
         .onDisappear { player.stop() }
     }
 
@@ -178,6 +192,25 @@ struct VoiceCloneSheet: View {
                 ForEach(Array(listing.candidates.videos.enumerated()), id: \.element.id) { index, video in
                     videoGroup(video, best: index == 0, listing: listing)
                 }
+                if !listing.unmeasured.isEmpty {
+                    HStack(spacing: Theme.spaceS) {
+                        Label(listing.unmeasured.count == 1
+                              ? "The sound of 1 video is not measured yet, so its clips are ranked without noise or music."
+                              : "The sound of \(listing.unmeasured.count) videos is not measured yet, so their clips are ranked without noise or music.",
+                              systemImage: "waveform.badge.magnifyingglass")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: Theme.spaceS)
+                        if store.isMeasuringVoiceQuality(personKey: personKey) {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Button("Measure Audio") {
+                                store.measureVoiceQuality(videoIDs: listing.unmeasured, personKey: personKey)
+                            }
+                            .controlSize(.small).lineLimit(1).fixedSize()
+                            .help("Measures noise, music and crowd in the background; follow it in the status row")
+                        }
+                    }
+                }
                 if !listing.driveOnly.isEmpty {
                     Label(listing.driveOnly.count == 1
                           ? "1 more video with \(firstName) is on Google Drive only. Download it in Sources to use it."
@@ -292,6 +325,13 @@ struct VoiceCloneSheet: View {
                     case .sure: chip("Sure \(clip.confidence.formatted(.number.precision(.fractionLength(2))))")
                     case .unsure: chip("Unsure \(clip.confidence.formatted(.number.precision(.fractionLength(2))))", tint: .orange)
                     }
+                    if let quality = clip.quality {
+                        if quality.problems.isEmpty {
+                            chip("Clean audio · \(Int(quality.snr.rounded())) dB", tint: .green)
+                        } else {
+                            ForEach(quality.problems, id: \.self) { chip($0, tint: .orange) }
+                        }
+                    }
                     if clip.trimmed { chip("Edge trimmed: another voice near", tint: .orange) }
                     if clip.duration >= 20 { chip("Long, uninterrupted") }
                     if ticked.contains(clip.id) {
@@ -324,7 +364,7 @@ struct VoiceCloneSheet: View {
         let sent = sentClips(listing)
         let videos = Set(sent.map(\.videoID)).count
         let unsure = sent.filter { $0.basis == .unsure }.count
-        let suggestion = VoiceCloneSampler.noiseSuggestion(for: noiseVideoType(listing))
+        let suggestion = noiseSuggestion(listing)
         return VStack(alignment: .leading, spacing: Theme.spaceS) {
             if videos > 1 {
                 Label("Clips from \(videos) videos: a second room or microphone can blur the voice.", systemImage: "exclamationmark.triangle.fill")
@@ -355,13 +395,16 @@ struct VoiceCloneSheet: View {
                 }
             }
             if let replacing, let title = replaceable.first(where: { $0.id == replacing })?.title {
-                Label("When the new clone is ready, \(title) is deleted from ElevenLabs\(store.activeProfile.teamID == nil ? "" : " for everyone on your team"). It cannot be brought back.",
+                let footage = store.editingDefaults.clonedVoiceSources?[replacing]?.summary.map { ", made from \($0)," } ?? ""
+                Label("When the new clone is ready, \(title)\(footage) is deleted from ElevenLabs\(store.activeProfile.teamID == nil ? "" : " for everyone on your team"). It cannot be brought back.",
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: Theme.spaceS) {
-                    Toggle("Remove background noise", isOn: $removeNoise).toggleStyle(.checkbox)
+                    Toggle("Remove background noise", isOn: Binding(
+                        get: { removeNoise },
+                        set: { removeNoise = $0; removeNoiseEdited = true })).toggleStyle(.checkbox)
                     if let suggestion {
                         Text(suggestion.why).font(.caption).foregroundStyle(.secondary)
                             .padding(.horizontal, 6).padding(.vertical, 1)
@@ -415,16 +458,61 @@ struct VoiceCloneSheet: View {
             guard !Task.isCancelled else { return }
             self.listing = listing
             resetPicks(listing)
-            openVideos = Set(listing.candidates.videos.prefix(1).map(\.videoID))
-                .union(listing.candidates.videos.filter { $0.pickedSeconds > 0 }.map(\.videoID))
-            if let suggestion = VoiceCloneSampler.noiseSuggestion(for: noiseVideoType(listing)) {
+            openVideos = picksOpen(listing)
+            if let suggestion = noiseSuggestion(listing) {
                 removeNoise = suggestion.on
             }
         } catch {
             guard !Task.isCancelled else { return }
             loadError = error.userMessage
         }
+        // The clips are in: a measurement can reload them while the voices load.
+        if !Task.isCancelled {
+            loaded = true
+            if reloadAfterLoad { reloadAfterLoad = false; reloadRevision += 1 }
+        }
         await voices
+    }
+
+    /// The best video and every video the app's pick uses.
+    private func picksOpen(_ listing: VoiceCloneWork.Listing) -> Set<Int64> {
+        Set(listing.candidates.videos.prefix(1).map(\.videoID))
+            .union(listing.candidates.videos.filter { $0.pickedSeconds > 0 }.map(\.videoID))
+    }
+
+    /// Reads the clips again after their sound was measured. The app's pick
+    /// is redone unless the ticks were changed; changed ticks are kept.
+    private func reloadListing() async {
+        guard let database = store.database,
+              let fresh = try? await VoiceCloneWork.loadCandidates(personKey: personKey, name: name,
+                                                                   preferredVideoID: preferredVideoID, database: database)
+        else { return }
+        guard !Task.isCancelled else { return }
+        let ids = Set(fresh.candidates.videos.flatMap { $0.clips.map(\.id) })
+        listing = fresh
+        if edited {
+            ticked = ticked.intersection(ids)
+        } else {
+            resetPicks(fresh)
+            openVideos.formUnion(picksOpen(fresh))
+        }
+        if !removeNoiseEdited, let suggestion = noiseSuggestion(fresh) { removeNoise = suggestion.on }
+    }
+
+    /// From the measured sound of what is sent when that covers most of it,
+    /// else from the type of the video most of it comes from.
+    private func noiseSuggestion(_ listing: VoiceCloneWork.Listing) -> (on: Bool, why: String)? {
+        let sent = sentSeconds(selection(listing))
+        let measured = listing.candidates.videos.flatMap(\.clips).compactMap { clip -> (quality: VoiceAudioQuality.Clip, seconds: Double)? in
+            guard let quality = clip.quality, let seconds = sent[clip.id], seconds > 0 else { return nil }
+            return (quality, seconds)
+        }
+        let measuredSeconds = measured.reduce(0) { $0 + $1.seconds }
+        let sentTotal = sent.values.reduce(0, +)
+        if sentTotal > 0, measuredSeconds * 2 >= sentTotal, let suggestion = VoiceAudioQuality.noiseSuggestion(measured) {
+            return suggestion
+        }
+        return VoiceCloneSampler.noiseSuggestion(for: noiseVideoType(listing))
     }
 
     /// The type of the video most of what is sent comes from.
