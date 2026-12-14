@@ -11,6 +11,9 @@ struct NewTranscriptControl: View {
     /// Unsaved changes in the sheet: a new version would switch away from them.
     let blocked: Bool
     @Binding var isPresented: Bool
+    /// False where another menu offers New Transcript…: nothing shows but
+    /// the progress, and an invisible anchor for the chooser.
+    var showsButton = true
 
     /// The model picked last time, offered first the next.
     @AppStorage("TranscriptLastEngine") private var lastEngine = ""
@@ -32,6 +35,10 @@ struct NewTranscriptControl: View {
                     .help("Stop transcribing this video")
             }
             .accessibilityElement(children: .contain)
+        } else if !showsButton {
+            Color.clear.frame(width: 1, height: 1)
+                .accessibilityHidden(true)
+                .popover(isPresented: $isPresented, arrowEdge: .bottom) { chooser }
         } else {
             Button("New Transcript", systemImage: "waveform.badge.plus") { isPresented = true }
                 .lineLimit(1).fixedSize()

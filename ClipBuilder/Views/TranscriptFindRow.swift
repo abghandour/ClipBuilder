@@ -16,6 +16,12 @@ struct TranscriptFindRow: View {
     var doubtCount: Int
     var onStep: (_ forward: Bool) -> Void
     var onDoubtStep: (_ forward: Bool) -> Void
+    /// Where given, "Doubtful N" is a button that shows only lines with a
+    /// doubtful word (on) or every line again.
+    var doubtFilterOn = false
+    var onDoubtFilter: (() -> Void)?
+    /// Where given, a Clear Filters button shows (a filter is on).
+    var onClearFilters: (() -> Void)?
 
     private var hasQuery: Bool { !TranscriptSearchRules.query(searchText).isEmpty }
 
@@ -65,9 +71,26 @@ struct TranscriptFindRow: View {
             Spacer(minLength: 8)
             // Before the pills, which keep their place at the trailing edge
             // when a filter leaves no doubtful word on show.
+            if let onClearFilters {
+                Button("Clear Filters", systemImage: "line.3.horizontal.decrease.circle") { onClearFilters() }
+                    .lineLimit(1).fixedSize()
+                    .help("Show every line of every speaker again")
+            }
             if doubtCount > 0 {
-                Text("Doubtful").foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                Text(doubtCount.formatted()).fontWeight(.semibold).monospacedDigit().lineLimit(1).fixedSize()
+                if let onDoubtFilter {
+                    Toggle(isOn: Binding(get: { doubtFilterOn }, set: { _ in onDoubtFilter() })) {
+                        HStack(spacing: 4) {
+                            Text("Doubtful").foregroundStyle(doubtFilterOn ? .primary : .secondary)
+                            Text(doubtCount.formatted()).fontWeight(.semibold).monospacedDigit()
+                        }
+                    }
+                    .toggleStyle(.button).lineLimit(1).fixedSize()
+                    .help(doubtFilterOn ? "Showing only lines with a doubtful word. Click to show every line."
+                          : "Show only lines with a doubtful word")
+                } else {
+                    Text("Doubtful").foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                    Text(doubtCount.formatted()).fontWeight(.semibold).monospacedDigit().lineLimit(1).fixedSize()
+                }
                 stepper(disabled: false, previous: "Previous doubtful word", next: "Next doubtful word", action: onDoubtStep)
             }
             if speakers.count > 1 {
@@ -124,22 +147,27 @@ struct TranscriptFindRow: View {
 
     private func pill(_ name: String?, title: String, count: Int?) -> some View {
         let selected = speakerFilter == name
-        let color = name.map { SpeakerColors.color(for: $0) } ?? Color.primary
         return Button {
             // A second click on the speaker on show goes back to everyone.
             speakerFilter = selected ? nil : name
         } label: {
-            HStack(spacing: 4) {
-                Text(title).fontWeight(.semibold)
-                if let count { Text(count.formatted()).monospacedDigit().opacity(0.75) }
+            // A filter, not a speaker tag: neutral, with the speaker's colour
+            // as a dot; the one on show is filled and outlined.
+            HStack(spacing: 5) {
+                if let name {
+                    Circle().fill(SpeakerColors.color(for: name)).frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                }
+                Text(title).fontWeight(selected ? .semibold : .regular)
+                if let count { Text(count.formatted()).monospacedDigit().foregroundStyle(.secondary) }
             }
             .font(.caption)
-            .foregroundStyle(color)
+            .foregroundStyle(.primary)
             .lineLimit(1)
-            .padding(.horizontal, 9).padding(.vertical, 2)
-            .background(color.opacity(name == nil ? 0.10 : 0.18), in: Capsule())
-            .overlay { if selected { Capsule().strokeBorder(color, lineWidth: 1.5) } }
-            .opacity(speakerFilter == nil || selected || name == nil ? 1 : 0.5)
+            .padding(.horizontal, 9).padding(.vertical, 3)
+            .background(selected ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.quinary), in: Capsule())
+            .overlay(Capsule().strokeBorder(selected ? Color.secondary : Color.secondary.opacity(0.25),
+                                            lineWidth: selected ? 1.2 : 1))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)

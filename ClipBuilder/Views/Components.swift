@@ -1034,10 +1034,23 @@ struct TagChip: View {
     let tag: String
 
     /// Friendly labels for the tags the podcast pass writes.
-    static let labels: [String: String] = ["reel-highlight": "Reel", "q&a": "Q&A", "chapter": "Chapter"]
+    static let labels: [String: String] = ["reel-highlight": "Reel", "q&a": "Q&A", "chapter": "Chapter",
+                                           "transcript-pick": "Pick"]
+
+    static func label(_ tag: String) -> String { labels[tag] ?? tag }
+
+    /// A chip that plays what it tags shows a play glyph before its name.
+    var plays = false
 
     var body: some View {
-        Text(Self.labels[tag] ?? tag)
+        HStack(spacing: 3) {
+            if plays {
+                Image(systemName: "play.fill").font(.system(size: 7))
+                    .foregroundStyle(tag == "reel-highlight" ? Color.white : Color.accentColor)
+                    .accessibilityHidden(true)
+            }
+            Text(Self.label(tag))
+        }
             .font(.caption2)
             .fontWeight(tag == "reel-highlight" ? .semibold : .regular)
             .foregroundStyle(tag == "reel-highlight" ? Color.white : .primary)

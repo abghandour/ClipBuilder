@@ -170,6 +170,14 @@ struct TranscriptSheet: View {
     /// Words marked right, not applied yet: line, position, the word.
     @State private var emphasisDrafts: [Int64: TranscriptEmphasisRules.Edit] = [:]
     @State private var emphasisRow: Int64?
+    @State private var confirmDiscardEdits = false
+    /// The line clicked last: the panel shows it while nothing plays.
+    @State private var selectedRowID: Int64?
+    /// The list has the keys: Space plays the selected line, arrows move it.
+    @FocusState private var listFocused: Bool
+    @AppStorage("TranscriptPlayerHidden") private var playerHidden = false
+    /// The "set by hand" notice was closed for this sheet.
+    @State private var hidesLearnNotice = false
     @State private var confirmedWords: [Int64: [Int: String]] = [:]
     @State private var fixingWord: TranscriptWordRules.WordID?
     @State private var showCorrections = false
@@ -335,24 +343,33 @@ struct TranscriptSheet: View {
             text: row.text, words: row.words, start: row.startTime, end: row.endTime)
     }
 
-    @ViewBuilder private func emphasisControl(_ row: TranscriptRow) -> some View {
+    /// Caption emphasis for one text of a line. The button shows on the
+    /// line under the pointer or selected, and wherever words carry a mark
+    /// or an unapplied change; other lines stay text only.
+    @ViewBuilder private func emphasisControl(_ row: TranscriptRow, lineID: Int64, hovered: Bool) -> some View {
         if !editMode, !compareMode, let words = emphasisWords(row) {
+            let marked = words.count { $0.emphasis != nil }
+            let open = emphasisRow == row.id
+            if open || hovered || selectedRowID == lineID || marked > 0 || emphasisDrafts[row.id] != nil {
             HStack(spacing: 6) {
-                Button(emphasisRow == row.id ? "Hide emphasis" : "Emphasis…") {
-                    emphasisRow = emphasisRow == row.id ? nil : row.id
+                Button(open ? "Hide emphasis"
+                       : marked > 0 ? "Emphasis on \(marked) word\(marked == 1 ? "" : "s")…" : "Emphasis…") {
+                    emphasisRow = open ? nil : row.id
                 }.controlSize(.mini).fixedSize()
+                .help("Choose which words the captions emphasise in this text")
                 if emphasisDrafts[row.id] != nil {
                     Text("Changed, not applied").foregroundStyle(.orange).fixedSize()
                     Button("Undo emphasis") { emphasisDrafts[row.id] = nil }.controlSize(.mini).fixedSize()
                 }
             }.font(.caption).lineLimit(1)
                 .disabled(wordEditsBlocked || (drafts[row.id] ?? row.text) != row.text)
-            if emphasisRow == row.id {
+            if open {
                 TranscriptEmphasisStrip(words: words) { selected, mark in
                     var edit = emphasisDrafts[row.id] ?? .init(text: row.text, marks: [:])
                     for index in selected { edit.marks[index] = mark }
                     emphasisDrafts[row.id] = edit
                 }.disabled(wordEditsBlocked || (drafts[row.id] ?? row.text) != row.text)
+            }
             }
         }
     }
@@ -371,7 +388,8 @@ struct TranscriptSheet: View {
                 text[range].font = .body.italic()
                 text[range].underlineStyle = Text.LineStyle(pattern: .dash, color: .accentColor)
             case "none":
-                text[range].underlineStyle = Text.LineStyle(pattern: .dot, color: .secondary)
+                // Dimmed, not dotted: a dotted underline is a doubtful word.
+                text[range].foregroundColor = .secondary
             default: break
             }
         }
@@ -616,6 +634,10 @@ struct TranscriptSheet: View {
                 .keyboardShortcut("f", modifiers: .command)
                 Button("Next Match") { stepMatch(forward: true) }.keyboardShortcut("g", modifiers: .command)
                 Button("Previous Match") { stepMatch(forward: false) }.keyboardShortcut("g", modifiers: [.command, .shift])
+                Button("Edit Text") {
+                    if showsLines, !editMode, !isSaving, !rows.isEmpty, !isMappingSpeakers { editMode = true }
+                }
+                .keyboardShortcut("e", modifiers: .command)
             }
             .opacity(0).accessibilityHidden(true).allowsHitTesting(false)
         }
@@ -627,7 +649,13 @@ struct TranscriptSheet: View {
         TranscriptFindRow(searchText: $searchText, matchCount: searchMatches.count, currentMatch: currentMatch,
                           focused: $searchFocused, showsReplace: $showsReplace, canReplace: !wordEditsBlocked && !editMode,
                           speakers: speakerChoices, speakerFilter: $speakerFilter, doubtCount: openDoubts.count,
-                          onStep: stepMatch, onDoubtStep: { stepDoubt(from: fixingWord, forward: $0) })
+                          onStep: stepMatch, onDoubtStep: { stepDoubt(from: fixingWord, forward: $0) },
+                          doubtFilterOn: tagFilter == Self.doubtfulFilter,
+                          onDoubtFilter: { tagFilter = tagFilter == Self.doubtfulFilter ? "" : Self.doubtfulFilter },
+                          onClearFilters: tagFilter.isEmpty && speakerFilter == nil ? nil : {
+                              tagFilter = ""
+                              speakerFilter = nil
+                          })
         if showsReplace, !TranscriptSearchRules.query(searchText).isEmpty, !editMode, !wordEditsBlocked {
             TranscriptReplaceStrip(query: TranscriptSearchRules.query(searchText), replaceText: $replaceText,
                                    canReplaceCurrent: replaceTarget != nil,
@@ -759,7 +787,7 @@ struct TranscriptSheet: View {
         let all = languages
         let missing = allowAdd && !rows.isEmpty && translationJob?.status != .running ? missingLanguages : []
         if all.count > 1 || !missing.isEmpty {
-            Menu("Languages") {
+            Menu(languageMenuTitle) {
                 if all.count > 1 {
                     ForEach(all, id: \.self) { language in
                         Toggle(DubLanguageChoices.name(language.code) + (language.isTranslation ? "" : " (spoken)"), isOn: Binding(
@@ -782,13 +810,20 @@ struct TranscriptSheet: View {
         }
     }
 
+    /// The menu fallback still says which languages are on show.
+    private var languageMenuTitle: String {
+        let all = languages
+        let shown = all.filter { !hiddenLanguages.contains($0) }
+        guard all.count > 1 else { return "Languages" }
+        return "Languages: " + shown.map { TranscriptTranslationRows.shortLabel($0, among: all) }.joined(separator: " + ")
+    }
+
     @ViewBuilder
     private func languagePills(allowAdd: Bool) -> some View {
         let all = languages
         let missing = allowAdd && !rows.isEmpty ? missingLanguages : []
         if all.count > 1 || !missing.isEmpty {
             HStack(spacing: 6) {
-                Text("Languages").foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 if all.count > 1 {
                     ForEach(all, id: \.self) { language in
                         let shown = !hiddenLanguages.contains(language)
@@ -800,7 +835,8 @@ struct TranscriptSheet: View {
                                 Image(systemName: "checkmark").font(.caption2.weight(.bold))
                                     .foregroundStyle(Color.accentColor).opacity(shown ? 1 : 0)
                                     .accessibilityHidden(true)
-                                Text(name).foregroundStyle(shown ? .primary : .secondary)
+                                Text(TranscriptTranslationRows.shortLabel(language, among: all))
+                                    .foregroundStyle(shown ? .primary : .secondary)
                                 if !language.isTranslation { Text("spoken").foregroundStyle(.secondary) }
                             }
                             .font(.callout).lineLimit(1).fixedSize()
@@ -812,6 +848,7 @@ struct TranscriptSheet: View {
                         .buttonStyle(.plain)
                         .help(shown ? "Hide the \(name) \(language.isTranslation ? "translation" : "text")"
                               : "Show the \(name) \(language.isTranslation ? "translation" : "text")")
+                        .accessibilityLabel(name + (language.isTranslation ? "" : ", spoken"))
                         .accessibilityAddTraits(shown ? .isSelected : [])
                     }
                 }
@@ -1030,11 +1067,10 @@ struct TranscriptSheet: View {
         VStack(spacing: 0) {
             titleBar
                 .padding(.horizontal).padding(.top, 14).padding(.bottom, 10)
-            Group {
-                if editMode || hasChanges { editBar } else { toolbar }
-            }
-            .padding(.horizontal).padding(.vertical, 8)
-            .background(editMode || hasChanges ? Color.orange.opacity(0.12) : Color.clear)
+            // The toolbar stays while text is edited; what waits for Apply
+            // sits in the footer at the bottom.
+            toolbar
+                .padding(.horizontal).padding(.vertical, 8)
             if showsLines, !rows.isEmpty, !isLoading {
                 VStack(alignment: .leading, spacing: 6) { findRow }
                     .padding(.horizontal).padding(.bottom, 8)
@@ -1071,9 +1107,9 @@ struct TranscriptSheet: View {
                             let blockEnds = groupBySpeaker
                                 ? Self.blockEnds(visible) { speakerLabel($0) == speakerLabel($1) && $0.isTranslation == $1.isTranslation }
                                 : []
-                            let exchangeSpans = groupBySpeaker
-                                ? Self.exchangeSpans(visible) { exchangeScene($0)?.id }
-                                : [:]
+                            let exchangeSpans = Self.exchangeSpans(visible) { exchangeScene($0)?.id }
+                            // Room at the leading edge for the Q&A bracket.
+                            let gutter = groupBySpeaker || !exchangeSpans.isEmpty
                             ForEach(Array(visible.enumerated()), id: \.element.id) { index, row in
                                 // Tags print where the line enters a
                                 // different scene, so a run of lines in one
@@ -1083,9 +1119,18 @@ struct TranscriptSheet: View {
                                     && visible[index - 1].isTranslation == row.isTranslation
                                 let grouped = groupBySpeaker && speakerLabel(row) != nil
                                 VStack(alignment: .leading, spacing: 0) {
-                                    segmentRow(row, showTags: index == 0 || previous != sceneIDs(row),
-                                               current: current == row.id, repeatedSpeaker: sameSpeaker,
-                                               grouped: grouped, blockEnd: grouped && !sameSpeaker ? blockEnds[index] : nil)
+                                    // A hairline between lines; none inside one speaker's grouped run.
+                                    if index > 0, !(grouped && sameSpeaker) {
+                                        Divider().opacity(0.5).padding(.leading, gutter ? 18 : 0)
+                                    }
+                                    // Hover lives in the row, so moving the pointer
+                                    // redraws one line, not the sheet.
+                                    HoverTracking { hovered in
+                                        segmentRow(row, showTags: index == 0 || previous != sceneIDs(row),
+                                                   current: current == row.id, repeatedSpeaker: sameSpeaker,
+                                                   grouped: grouped, blockEnd: grouped && !sameSpeaker ? blockEnds[index] : nil,
+                                                   gutter: gutter, hovered: hovered)
+                                    }
                                 }
                                 // Include the padding and divider so the bracket has no gaps.
                                 .overlay(alignment: .leading) {
@@ -1104,6 +1149,16 @@ struct TranscriptSheet: View {
                             }
                         }
                     }
+                    .focusable()
+                    .focusEffectDisabled()
+                    .focused($listFocused)
+                    .onKeyPress(.space) {
+                        guard let row = selectedRow else { return .ignored }
+                        Task { await togglePlayback(row) }
+                        return .handled
+                    }
+                    .onKeyPress(.upArrow) { moveSelection(by: -1, proxy: proxy) }
+                    .onKeyPress(.downArrow) { moveSelection(by: 1, proxy: proxy) }
                     .onChange(of: scrollTarget) { _, target in
                         guard let target else { return }
                         proxy.scrollTo(target, anchor: .top)
@@ -1123,12 +1178,25 @@ struct TranscriptSheet: View {
                         }
                     }
                     }
-                    Divider()
-                    videoPanel
-                        .frame(width: 400)
+                    if playerHidden {
+                        Divider()
+                        Button("Show Player", systemImage: "sidebar.right") { playerHidden = false }
+                            .labelStyle(.iconOnly).buttonStyle(.borderlessHover)
+                            .padding(8).frame(maxHeight: .infinity, alignment: .top)
+                            .help("Show the player and who says the selected line")
+                    } else {
+                        Divider()
+                        videoPanel
+                            .frame(width: 400)
+                    }
                 }
             }
-
+            if editMode || hasChanges {
+                Divider()
+                editBar
+                    .padding(.horizontal).padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.12))
+            }
         }
         .frame(minWidth: 900, idealWidth: 1320, maxWidth: .infinity,
                minHeight: 480, idealHeight: 680, maxHeight: .infinity)
@@ -1171,6 +1239,12 @@ struct TranscriptSheet: View {
         } message: {
             Text("Put the transcriber's text back on \(editedCount) lines? Their word timings and any translations and topics derived from the edits are refreshed too.")
         }
+        .confirmationDialog("Discard your changes?", isPresented: $confirmDiscardEdits) {
+            Button("Discard", role: .destructive) { discardEdits() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(changeSummary + " not applied yet. Discarding them can't be undone.")
+        }
         .confirmationDialog("Discard unsaved transcript changes?", isPresented: $confirmDiscard) {
             Button("Discard", role: .destructive) { dismiss() }
             Button("Apply and Close") { save(thenDismiss: true) }
@@ -1200,7 +1274,10 @@ struct TranscriptSheet: View {
             .layoutPriority(-1)
             AIInfoButton(video: video)
             versionMenu
-            newTranscriptControl
+            // The Version menu has New Transcript…; this shows only progress
+            // and anchors the chooser.
+            NewTranscriptControl(video: currentVideo, editedCount: editedCount, blocked: hasChanges || isSaving || editMode,
+                                 isPresented: $showNewTranscript, showsButton: false)
             Text(editMode || hasChanges ? "Apply or discard your changes to switch versions."
                  : titleSummary)
                 .font(.caption).foregroundStyle(.secondary)
@@ -1208,18 +1285,14 @@ struct TranscriptSheet: View {
                 .help(editMode || hasChanges ? "" : titleSummary)
                 .layoutPriority(-2)
             Spacer(minLength: 8)
-            if editMode || hasChanges {
-                Button("Done") { dismiss() }
-                    .lineLimit(1).fixedSize()
-                    .disabled(true)
-                    .help("Apply or discard your changes first")
-            } else {
-                Button("Done") { dismiss() }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .lineLimit(1).fixedSize()
-                    .disabled(isSaving)
+            // A plain button without Return: Return belongs to the work in
+            // the sheet, and closing with changes asks what to do with them.
+            Button("Done") {
+                if hasChanges { confirmDiscard = true } else { dismiss() }
             }
+            .lineLimit(1).fixedSize()
+            .disabled(isSaving)
+            .help(hasChanges ? "Close, after choosing to apply or discard your changes" : "Close the transcript")
         }
     }
 
@@ -1230,7 +1303,9 @@ struct TranscriptSheet: View {
         let filtered = showsLines && (!tagFilter.isEmpty || speakerFilter != nil)
         var parts = [filtered ? "\(shown) of \(lines) lines" : "\(lines) lines"]
         if showsLines, let speakerFilter { parts.append("\(speakerFilter) only") }
-        parts.append(languages.map { DubLanguageChoices.name($0.code) }.joined(separator: " + "))
+        let all = languages
+        parts.append(all.map { TranscriptTranslationRows.shortLabel($0, among: all) + ($0.isTranslation ? "" : " spoken") }
+            .joined(separator: " · "))
         if editedCount > 0 { parts.append("\(editedCount) edited") }
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
@@ -1240,13 +1315,17 @@ struct TranscriptSheet: View {
     /// icons and say what they are in their tooltips.
     private var toolbar: some View {
         ViewThatFits(in: .horizontal) {
-            toolbar(compact: false)
-            toolbar(compact: true)
+            toolbar(level: 0)
+            toolbar(level: 1)
+            toolbar(level: 2)
         }
     }
 
-    private func toolbar(compact: Bool) -> some View {
-        HStack(spacing: 10) {
+    /// Level 0 names every action; level 1 drops the titles of Cleanup Cuts
+    /// and Tools; level 2 leaves only icons, Fix Speakers and Edit Text last.
+    private func toolbar(level: Int) -> some View {
+        let compact = level >= 2
+        return HStack(spacing: 10) {
             Picker("View", selection: viewChoice) {
                 Text("Lines").tag(0)
                 if !qaSections.isEmpty { Text("Q&A \(qaSections.count)").tag(1) }
@@ -1256,7 +1335,7 @@ struct TranscriptSheet: View {
             if showsLines {
                 Divider().frame(height: 18)
                 showMenu
-                languageControls(allowAdd: true)
+                languageControls(allowAdd: !editMode && !hasChanges)
                 groupToggle(compact: compact)
             }
             Spacer(minLength: 8)
@@ -1265,7 +1344,7 @@ struct TranscriptSheet: View {
                 showTools = true
             } label: {
                 HStack(spacing: 5) {
-                    Label("Cleanup Cuts", systemImage: "scissors").modifier(CompactLabel(compact: compact))
+                    Label("Cleanup Cuts", systemImage: "scissors").modifier(CompactLabel(compact: level >= 1))
                     if pendingCuts > 0 {
                         Text(pendingCuts.formatted()).fontWeight(.semibold).foregroundStyle(.orange).monospacedDigit()
                     }
@@ -1273,7 +1352,7 @@ struct TranscriptSheet: View {
                 .lineLimit(1)
             }
             .fixedSize()
-            .disabled(rows.isEmpty)
+            .disabled(rows.isEmpty || editMode || hasChanges)
             .accessibilityLabel("Cleanup Cuts")
             .help(pendingCuts > 0
                   ? "Cleanup Cuts: \(pendingCuts) pause, filler and repeat cut\(pendingCuts == 1 ? "" : "s") waiting for a decision"
@@ -1302,7 +1381,7 @@ struct TranscriptSheet: View {
                 Button("Revert All Edits… (\(editedCount))") { confirmRevertAll = true }
                     .disabled(editedCount == 0 || hasChanges || isSaving)
             } label: {
-                Label("Tools", systemImage: "ellipsis.circle").modifier(CompactLabel(compact: compact, full: .titleOnly))
+                Label("Tools", systemImage: "ellipsis.circle").modifier(CompactLabel(compact: level >= 1, full: .titleOnly))
             }
             .fixedSize()
             .help("Tools: export this transcript's captions, look for topics and cleanup cuts again, have AI proofread it for misheard words, manage the words this profile always fixes, or put every edited line back")
@@ -1310,9 +1389,9 @@ struct TranscriptSheet: View {
                 Button("Edit Text", systemImage: "pencil") { editMode = true }
                     .modifier(CompactLabel(compact: compact))
                     .lineLimit(1).fixedSize()
-                    .disabled(isSaving || rows.isEmpty || isMappingSpeakers)
+                    .disabled(editMode || isSaving || rows.isEmpty || isMappingSpeakers)
                     .help(isMappingSpeakers ? "Wait for Fix Speakers to finish; it replaces the lines"
-                          : "Edit Text: correct lines and their translations; nothing is saved until you apply")
+                          : "Edit Text (Command-E): correct lines and their translations; nothing is saved until you apply")
             }
         }
         .lineLimit(1)
@@ -1329,22 +1408,18 @@ struct TranscriptSheet: View {
                 .help(hasChanges ? changeSummary : "")
                 .layoutPriority(-1)
             if !showsQA {
-                Divider().frame(height: 18)
-                languageControls(allowAdd: false)
                 Toggle("Show what changed", isOn: $compareMode)
                     .toggleStyle(.checkbox).fixedSize()
                     .disabled(!canCompare)
                     .help("Show each changed line's earlier text under it")
             }
             Spacer(minLength: 8)
-            Button(hasChanges ? "Discard Changes" : "Stop Editing") {
-                drafts = [:]
-                speakerDrafts = [:]
-                dropPendingWordWork()
-                editMode = false
+            Button(hasChanges ? "Discard…" : "Stop Editing") {
+                if hasChanges { confirmDiscardEdits = true } else { discardEdits() }
             }
             .lineLimit(1).fixedSize()
             .disabled(isSaving)
+            .help(hasChanges ? "Throw away every change not applied yet (asks first)" : "Stop editing text")
             Button(applyTitle) { save(thenDismiss: false) }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
@@ -1353,6 +1428,13 @@ struct TranscriptSheet: View {
                 .help("Save every changed line, translation and speaker at once")
         }
         .lineLimit(1)
+    }
+
+    private func discardEdits() {
+        drafts = [:]
+        speakerDrafts = [:]
+        dropPendingWordWork()
+        editMode = false
     }
 
     private var applyTitle: String {
@@ -1410,7 +1492,7 @@ struct TranscriptSheet: View {
             : tagFilter == Self.changedByMapFilter ? "Changed by Fix Speakers"
             : tagFilter == Self.editedFilter ? "Edited (\(editedCount))"
             : tagFilter == Self.doubtfulFilter ? "Doubtful words"
-            : tagFilter == "reel-highlight" ? "Reel" : tagFilter
+            : TagChip.label(tagFilter)
     }
 
     private var showMenu: some View {
@@ -1423,7 +1505,7 @@ struct TranscriptSheet: View {
             Divider()
             ForEach(allLineTags, id: \.self) { tag in
                 let count = rows.count { lineTags[$0.id]?.contains(tag) == true }
-                Button("\(tag == "reel-highlight" ? "Reel" : tag) (\(count))") { tagFilter = tag }
+                Button("\(TagChip.label(tag)) (\(count))") { tagFilter = tag }
             }
             if !changedByMap.isEmpty {
                 Divider()
@@ -1473,6 +1555,20 @@ struct TranscriptSheet: View {
             }
             .fixedSize()
             .disabled(busy)
+            // Speakers set by hand that the map has not learned yet (a menu
+            // label draws only its title, so the count sits on the button).
+            .overlay(alignment: .topTrailing) {
+                if unlearnedCorrections > 0, !turns.isEmpty, !isMappingSpeakers {
+                    Text(unlearnedCorrections.formatted())
+                        .font(.caption2.weight(.bold)).monospacedDigit()
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Color.orange, in: Capsule())
+                        .offset(x: 6, y: -7)
+                        .allowsHitTesting(false)
+                        .accessibilityLabel("\(unlearnedCorrections) speakers set by hand not learned yet")
+                }
+            }
             .help(hasChanges || editMode ? "Apply or discard your text changes first"
                   : isMappingSpeakers ? "Working out who is talking…"
                   : turns.isEmpty ? "Fix Speakers: work out who is talking from the picture and the voices, name each line's speaker, and split every line where the speaker changes. Nothing changes when only one voice or no speech is found."
@@ -1495,18 +1591,23 @@ struct TranscriptSheet: View {
                 }
             }
             .font(.caption).lineLimit(1)
-        } else if unlearnedCorrections > 0, !turns.isEmpty {
+        } else if unlearnedCorrections > 0, !turns.isEmpty, !hidesLearnNotice {
             let pending = unlearnedCorrections
-            let message = "\(pending) line\(pending == 1 ? "" : "s") attributed by hand — Fix Speakers to teach the tracker \(pending == 1 ? "that voice" : "those voices") and fix the rest of this file"
+            let message = pending == 1 ? "1 speaker you set by hand isn't used on the other lines yet."
+                : "\(pending) speakers you set by hand aren't used on the other lines yet."
             HStack(spacing: 8) {
                 Label(message, systemImage: "waveform.badge.exclamationmark")
                     .foregroundStyle(Color.orange).truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: true)
-                    .help(message + ". The speaker map still disagrees with these lines. Fix Speakers uses your attributions as ground truth, remaps every other line, splits lines where the speaker changes, and remembers the voices for other files.")
+                    .help(message + " Fix Speakers takes the speakers you set as right, works out every other line again, splits lines where the speaker changes, and remembers the voices for other files.")
                 Button("Fix Speakers") { fixSpeakers() }
                     .disabled(hasChanges || isSaving || isMappingSpeakers)
                     .controlSize(.small).fixedSize()
-                    .help("Rerun who-is-talking with your attributions as ground truth")
+                    .help("Work out who is talking again, keeping the speakers you set by hand")
+                Spacer(minLength: 0)
+                Button("Hide", systemImage: "xmark") { hidesLearnNotice = true }
+                    .labelStyle(.iconOnly).buttonStyle(.borderlessHover).foregroundStyle(.secondary)
+                    .help("Hide this note. The count stays on the Fix Speakers button.")
             }
             .font(.caption).lineLimit(1)
         } else if let recutNote {
@@ -1520,7 +1621,8 @@ struct TranscriptSheet: View {
     /// the text column, which holds text only (the spoken line and its
     /// translations, each behind its language code).
     private func segmentRow(_ row: TranscriptRow, showTags: Bool, current: Bool, repeatedSpeaker: Bool,
-                            grouped: Bool = false, blockEnd: Double? = nil) -> some View {
+                            grouped: Bool = false, blockEnd: Double? = nil, gutter: Bool = false,
+                            hovered: Bool = false) -> some View {
         let playing = self.playing?.rowID == row.id
         // Grouped: only the block's first line carries playback, time
         // and speaker controls; empty columns keep the rest aligned.
@@ -1557,7 +1659,7 @@ struct TranscriptSheet: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 if !continuation {
-                    speakerMenu(row)
+                    speakerMenu(row, quiet: repeatedSpeaker && !grouped)
                     Text("\(row.startTime.timecode)–\(end.timecode)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -1617,7 +1719,7 @@ struct TranscriptSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 if shows(row) {
                     textLine(code: languageCode(row)) { originalText(row) }
-                    emphasisControl(row)
+                    emphasisControl(row, lineID: row.id, hovered: hovered).padding(.leading, 34)
                 }
                 if !editMode, let doubt = fixingDoubt, doubt.id.rowID == row.id {
                     let open = openDoubts
@@ -1636,22 +1738,26 @@ struct TranscriptSheet: View {
                 }
                 ForEach(translations) { translation in
                     textLine(code: languageCode(translation)) { translationText(translation, of: row) }
-                    emphasisControl(translation)
+                    emphasisControl(translation, lineID: row.id, hovered: hovered).padding(.leading, 34)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal)
-        .padding(.leading, groupBySpeaker ? 18 : 0)
+        .padding(.leading, gutter ? 18 : 0)
         .padding(.top, continuation ? 1 : 10)
         .padding(.bottom, grouped ? 2 : 10)
-        .background(current ? Color.accentColor.opacity(0.16) : changed ? Color.orange.opacity(0.07) : Color.clear)
+        .background(current ? Color.accentColor.opacity(0.16) : changed ? Color.orange.opacity(0.07)
+                    : selectedRowID == row.id ? Color.accentColor.opacity(0.08) : Color.clear)
         .overlay(alignment: .leading) {
             if current || changed {
                 Rectangle().fill(current ? Color.accentColor : Color.orange).frame(width: 3)
                     .accessibilityHidden(true)
             }
         }
+        // A click selects the line: the panel shows its frame and speaker.
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { select(row) })
     }
 
     private func isChanged(_ row: TranscriptRow) -> Bool { (drafts[row.id] ?? row.text) != row.text }
@@ -1768,7 +1874,7 @@ struct TranscriptSheet: View {
                 PlayerView(player: player)
                     .background(.black)
                     .overlay { talkerOverlay }
-                if playing == nil {
+                if playing == nil && (selectedRowID == nil || player == nil) {
                     Button {
                         Task { await play(start: 0, end: nil, label: "Whole video", rowID: nil) }
                     } label: {
@@ -1777,7 +1883,7 @@ struct TranscriptSheet: View {
                                 .font(.system(size: 36))
                             Text(playbackUnavailable
                                  ? "The video is not on this Mac — download it from the Drive menu"
-                                 : "Press ▶ on a line or click a tag to watch it here.\nClick to watch from the start.")
+                                 : "Click a line to see it here, or ▶ to watch it.\nClick here to watch from the start.")
                                 .font(.caption)
                                 .multilineTextAlignment(.center)
                         }
@@ -1811,15 +1917,83 @@ struct TranscriptSheet: View {
                 if let row = currentRow {
                     whoIsTalking(row).padding(.top, 4)
                 }
+            } else if let row = selectedRow {
+                // Selected, not playing: the line, its controls and its speaker.
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(speakerLabel(row) ?? "Line").font(.caption.weight(.semibold)).lineLimit(1)
+                        Text("\(row.startTime.timecode)–\(row.endTime.timecode)")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    PlaybackSpeedControl(rate: $speed)
+                        .onChange(of: speed) { _, speed in player?.setReviewSpeed(speed) }
+                    Button("Play Line", systemImage: "play.fill") { Task { await togglePlayback(row) } }
+                        .controlSize(.small).lineLimit(1).fixedSize()
+                        .disabled(playbackUnavailable)
+                        .help("Play this line (Space)")
+                }
+                if !editMode, !compareMode, !row.isTranslation, emphasisWords(row) != nil {
+                    Button(emphasisRow == row.id ? "Hide Caption Emphasis" : "Caption Emphasis…") {
+                        emphasisRow = emphasisRow == row.id ? nil : row.id
+                    }
+                    .controlSize(.small).lineLimit(1).fixedSize()
+                    .disabled(wordEditsBlocked || (drafts[row.id] ?? row.text) != row.text)
+                    .help("Choose which words of this line the captions emphasise")
+                }
+                whoIsTalking(row).padding(.top, 4)
             }
             Spacer(minLength: 0)
         }
         .padding(12)
+        .overlay(alignment: .topTrailing) {
+            Button("Hide Player", systemImage: "sidebar.right") {
+                stopPlayback(releasePlayer: false)
+                playerHidden = true
+            }
+            .labelStyle(.iconOnly).buttonStyle(.borderlessHover)
+            .padding(16)
+            .help("Hide the player; the transcript takes the room")
+        }
     }
 
     private var currentRow: TranscriptRow? {
         guard let id = currentRowID else { return nil }
         return rows.first { $0.id == id }
+    }
+
+    private var selectedRow: TranscriptRow? {
+        selectedRowID.flatMap { id in rows.first { $0.id == id } }
+    }
+
+    /// The line the panel is about: the one playing, else the one selected.
+    private var panelRow: TranscriptRow? { currentRow ?? selectedRow }
+
+    /// Select a line and, while nothing plays, show its first frame.
+    private func select(_ row: TranscriptRow) {
+        selectedRowID = row.id
+        // Typing in a line keeps its field; otherwise the list takes the keys.
+        if !editMode { listFocused = true }
+        guard playing == nil, !playerHidden, !playbackUnavailable else { return }
+        Task { await showFrame(at: row.startTime) }
+    }
+
+    private func moveSelection(by step: Int, proxy: ScrollViewProxy) -> KeyPress.Result {
+        let visible = visibleRows
+        guard !visible.isEmpty else { return .ignored }
+        let index = selectedRowID.flatMap { id in visible.firstIndex { $0.id == id } }
+        let next = index.map { min(max($0 + step, 0), visible.count - 1) } ?? (step > 0 ? 0 : visible.count - 1)
+        select(visible[next])
+        proxy.scrollTo(visible[next].id)
+        return .handled
+    }
+
+    /// Seek the paused player to a time, so the panel shows that frame.
+    private func showFrame(at time: Double) async {
+        playToken &+= 1
+        let token = playToken
+        guard let player = await preparedPlayer(), token == playToken, playing == nil else { return }
+        await player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     /// The key the line is attributed to right now (draft, override, or the
@@ -1907,7 +2081,7 @@ struct TranscriptSheet: View {
     /// the guess was heard on.
     @ViewBuilder
     private var talkerOverlay: some View {
-        if let row = currentRow {
+        if let row = panelRow {
             GeometryReader { proxy in
                 let frame = Self.videoRect(in: proxy.size, videoWidth: video.width, videoHeight: video.height)
                 let chosen = attributedKey(row).flatMap { feedRect(personKey: $0, row: row) }
@@ -1979,15 +2153,15 @@ struct TranscriptSheet: View {
                     guard let scene else { return }
                     Task {
                         await play(start: scene.startTime, end: scene.endTime,
-                                   label: "Scene tagged \(tag == "reel-highlight" ? "Reel" : tag)", rowID: nil)
+                                   label: "Scene tagged \(TagChip.label(tag))", rowID: nil)
                     }
                 } label: {
-                    TagChip(tag: tag).lineLimit(1).truncationMode(.tail)
+                    TagChip(tag: tag, plays: scene != nil).lineLimit(1).truncationMode(.tail)
                         .frame(maxWidth: 146, alignment: .leading)
                 }
                 .buttonStyle(.plain)
                 .disabled(scene == nil)
-                .help(scene.map { "Watch the scene tagged \(tag) (\($0.startTime.timecode)–\($0.endTime.timecode)) in the panel" } ?? tag)
+                .help(scene.map { "Watch the scene tagged \(TagChip.label(tag)) (\($0.startTime.timecode)–\($0.endTime.timecode)) in the panel" } ?? tag)
             }
         }
     }
@@ -2149,6 +2323,7 @@ struct TranscriptSheet: View {
 
     /// Play the line or speaker block in the panel, or stop it when it is the one playing.
     private func togglePlayback(_ row: TranscriptRow, end: Double? = nil) async {
+        selectedRowID = row.id
         if playing?.rowID == row.id {
             stopPlayback(releasePlayer: false)
             return
@@ -2250,7 +2425,9 @@ struct TranscriptSheet: View {
     /// a person of this video, anyone else in the library, or Unknown; the
     /// same choices for every line that reads as this speaker; and back to
     /// automatic once overridden. Attribution saves at once, like Revert.
-    private func speakerMenu(_ row: TranscriptRow, compact: Bool = false) -> some View {
+    /// `quiet`: the line continues the speaker of the line above (lines not
+    /// grouped), so the name reads as plain text and only turns stand out.
+    private func speakerMenu(_ row: TranscriptRow, compact: Bool = false, quiet: Bool = false) -> some View {
         let label = speakerLabel(row)
         let attribution = speakerDrafts[row.id] ?? row.speaker
         let overridden = attribution != .automatic
@@ -2272,17 +2449,23 @@ struct TranscriptSheet: View {
             // Every line names its speaker in the speaker's colour.
             VStack(alignment: .leading, spacing: 2) {
                 let color = pending ? Color.orange : label.map { SpeakerColors.color(for: $0) } ?? Color.gray
+                let plain = quiet && !pending && !overridden
                 HStack(spacing: 4) {
                     if overridden {
                         Image(systemName: "checkmark").font(.caption2.weight(.bold)).accessibilityHidden(true)
                     }
                     Text(label ?? "Speaker?")
-                        .font(.caption.weight(.semibold))
+                        .font(plain ? .caption : .caption.weight(.semibold))
                         .lineLimit(1).truncationMode(.tail)
+                    // A pop-up menu says so: the pill is a choice, not a tag.
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 7, weight: .bold))
+                        .opacity(plain ? 0 : 0.7)
+                        .accessibilityHidden(true)
                 }
-                .foregroundStyle(color)
-                .padding(.horizontal, 9).padding(.vertical, 2)
-                .background(color.opacity(0.18), in: Capsule())
+                .foregroundStyle(plain ? AnyShapeStyle(.secondary) : AnyShapeStyle(color))
+                .padding(.horizontal, plain ? 0 : 9).padding(.vertical, 2)
+                .background(color.opacity(plain ? 0 : 0.18), in: Capsule())
                 if let before = changedByMap[row.id], before != label {
                     // What the previous map said, for judging the change.
                     Text(before)
@@ -2534,6 +2717,17 @@ private struct ExchangeBracket: View {
             }
             .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
         }
+    }
+}
+
+/// Tracks the pointer over its content in its own state, so a hover
+/// change redraws this content only.
+private struct HoverTracking<Content: View>: View {
+    @ViewBuilder let content: (Bool) -> Content
+    @State private var hovered = false
+
+    var body: some View {
+        content(hovered).onHover { hovered = $0 }
     }
 }
 

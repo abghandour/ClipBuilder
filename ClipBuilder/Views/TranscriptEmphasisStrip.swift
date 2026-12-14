@@ -56,7 +56,7 @@ struct TranscriptEmphasisStrip: View {
     }
 
     private var legend: some View {
-        Text("1: Emphasis · 2: Emphasis 2 · Off: no emphasis").foregroundStyle(.secondary).fixedSize()
+        Text("¹ Emphasis · ² Emphasis 2 · ⊘ Off: no emphasis").foregroundStyle(.secondary).fixedSize()
     }
 
     private func suffix(_ mark: String?) -> String {

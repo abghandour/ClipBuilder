@@ -57,6 +57,17 @@ nonisolated enum TranscriptTranslationRows {
         return hidden
     }
 
+    /// A language's short name for a crowded bar: its code ("PT", "EN"),
+    /// with the region only when another language on show shares the code
+    /// ("PT" spoken beside a "PT-BR" translation).
+    static func shortLabel(_ language: Language, among all: [Language]) -> String {
+        let base = ProjectLanguageResolver.languageCode(language.code).uppercased()
+        let parts = language.code.split(whereSeparator: { $0 == "-" || $0 == "_" })
+        let shared = all.contains { $0 != language && ProjectLanguageResolver.languageCode($0.code).uppercased() == base }
+        guard shared, parts.count > 1 else { return base }
+        return base + "-" + parts[1].uppercased()
+    }
+
     private static func key(_ row: TranscriptRow) -> String { "\(row.startTime)|\(row.endTime)" }
 
     private static func overlap(_ a: TranscriptRow, _ b: TranscriptRow) -> Double {
