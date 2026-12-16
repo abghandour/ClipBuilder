@@ -1276,14 +1276,14 @@ extension DatabaseTests {
         let videoID = try await temp.seedVideo()
         let otherID = try await temp.seedVideo()
         let rows = [TranscriptSegment(start: 0, end: 2, text: "Hello", words: nil)]
-        try await temp.database.replaceTranscripts(videoID: videoID, transcriptionKey: "test-transcription", language: "en", isTranslation: false,
+        try await temp.database.replaceTranscripts(videoID: videoID, transcriptionKey: "test-transcription", language: "pt", isTranslation: false,
             segments: rows, provider: "test", model: nil)
         #expect(try await !temp.database.hasTranscriptTranslation(videoID: videoID, language: "en"))
         try await temp.database.replaceTranscripts(videoID: videoID, transcriptionKey: "test-transcription", language: "en", isTranslation: true,
             segments: rows, provider: "test", model: nil)
         #expect(try await temp.database.hasTranscriptTranslation(videoID: videoID, language: "en"))
         #expect(try await !temp.database.hasTranscriptTranslation(videoID: otherID, language: "en"))
-        #expect(try await !temp.database.hasTranscriptTranslation(videoID: videoID, language: "pt"))
+        #expect(try await !temp.database.hasTranscriptTranslation(videoID: videoID, language: "es"))
         #expect(try await temp.database.hasTranscriptTranslation(videoID: videoID, language: "en", start: 1, end: 3))
         #expect(try await !temp.database.hasTranscriptTranslation(videoID: videoID, language: "en", start: 2, end: 3))
         try await temp.database.replaceTranscripts(videoID: videoID, transcriptionKey: "test-transcription", language: "en", isTranslation: true,

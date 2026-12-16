@@ -207,7 +207,7 @@ struct BuilderPrerequisitesTests {
         let other = try await h.video()
         try await Self.transcript(h.database, video: video, text: "old")
         try await Self.transcript(h.database, video: video, language: "pt", text: "Portuguese")
-        try await Self.transcript(h.database, video: video, translation: true, text: "translation")
+        try await Self.transcript(h.database, video: video, language: "es", translation: true, text: "translation")
         try await Self.transcript(h.database, video: other, text: "other video")
         let proposal = EditProposal(id: 0, videoID: video, kind: .silence, startTime: 2, endTime: 3,
                                     reason: "old", decision: .rejected)

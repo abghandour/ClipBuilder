@@ -139,18 +139,22 @@ struct JSONStoresTests {
         let scope = try DataFolderOverride()
         _ = scope
         OverlayTemplateStore.invalidateCache()
+        // Built-in designs are always listed; this checks the saved ones.
+        func saved() -> [OverlayTemplate] {
+            OverlayTemplateStore.list().filter { $0.name != OverlayTemplateStore.talkingHeadTitleName }
+        }
         var composition = OverlayComposition()
         composition.texts = [TextOverlayItem(text: "Hello", startTime: 0, endTime: 2)]
         try OverlayTemplateStore.save(OverlayTemplate(name: "Fixture Title", composition: composition))
-        #expect(OverlayTemplateStore.list().map(\.name) == ["Fixture Title"])
-        #expect(OverlayTemplateStore.list().first?.composition.texts.first?.text == "Hello")
+        #expect(saved().map(\.name) == ["Fixture Title"])
+        #expect(saved().first?.composition.texts.first?.text == "Hello")
 
         let renamed = try OverlayTemplateStore.rename("Fixture Title", to: "fixture title")
         #expect(renamed == "fixture title")
-        #expect(OverlayTemplateStore.list().map(\.name) == ["fixture title"])
+        #expect(saved().map(\.name) == ["fixture title"])
 
         try OverlayTemplateStore.delete(name: "fixture title")
-        #expect(OverlayTemplateStore.list().isEmpty)
+        #expect(saved().isEmpty)
     }
 
     @Test("wizard defaults migrate legacy keys without clobbering explicit choices")

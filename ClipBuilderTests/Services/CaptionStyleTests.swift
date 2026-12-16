@@ -108,9 +108,11 @@ struct CaptionStyleTests {
     @Test func presetsAreIndependentCopies() {
         let first = CaptionPresets.styles
         let second = CaptionPresets.styles
-        #expect(first.count == 32)
+        #expect(first.count == 33)
         #expect(first.map(\.style) == second.map(\.style))
-        #expect(Set(first.map(\.id)).isDisjoint(with: second.map(\.id)))
+        // The Talking Head look keeps one id: its starter recipe names it.
+        let fixed: Set<UUID> = [CaptionPresets.talkingHeadID]
+        #expect(Set(first.map(\.id)).subtracting(fixed).isDisjoint(with: Set(second.map(\.id)).subtracting(fixed)))
     }
 }
 
