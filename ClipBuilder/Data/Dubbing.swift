@@ -9,6 +9,12 @@ nonisolated struct DubSettings: Codable, Sendable, Equatable {
     var enabled = true
     /// nil = Mac voices (AVSpeechSynthesizer); `.siri` speaks through Shortcuts.
     var engine: DubVoiceEngine? = nil
+    /// Clips whose video is already spoken in `language`: nothing was
+    /// translated for them, and their own speech plays even when the dub
+    /// replaces the original (review14 #4). Clip origin keys
+    /// (`TimelineClip.originKey`), which survive save, reload and splits;
+    /// a clip's `uid` does not. nil for none.
+    var ownSpeechClips: [String]? = nil
 }
 
 /// A speaker's or a voice's gender, so a man is never dubbed by a woman's voice or the reverse.

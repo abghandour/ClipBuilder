@@ -29,6 +29,55 @@ struct PreviewDubPlanTests {
         #expect(!DubSourceEnvelope.replacesFootageBeforeAssembly(document))
     }
 
+    /// Review14 #4: a clip already spoken in the dub language keeps its own
+    /// speech under "replace original", in export and live alike.
+    @MainActor @Test func clipKeepingItsOwnSpeechIsNeverReplaced() throws {
+        let dubbed = Fixtures.timelineClip(sceneID: nil, duration: 4)
+        let spoken = Fixtures.timelineClip(sceneID: nil, duration: 4, startTime: 4)
+        var bumper = Fixtures.timelineClip(sceneID: nil, duration: 1, startTime: 8)
+        bumper.bumper = true
+        var document = Fixtures.timelineDocument(clips: [dubbed, spoken, bumper])
+        document.dub = DubSettings(language: "pt-BR", originalLevel: 0.2, replaceOriginal: true)
+        document.dubLines = [DubLine(clipUID: dubbed.uid, speakerKey: "a", voice: "v", text: "Fala",
+            sourceStart: 0, sourceEnd: 3, start: 0, duration: 3, audio: "a.caf")]
+        #expect(DubSourceEnvelope.replacesFootageBeforeAssembly(document))
+        #expect(DubSourceEnvelope.bumpers(in: document) == [8..<9])
+        document.dub?.ownSpeechClips = [spoken.originKey]
+        // Saved and reopened: clip uids are new, origin keys are kept (review15 #1).
+        document = try JSONDecoder().decode(TimelineDocument.self, from: JSONEncoder().encode(document))
+        #expect(DubSourceEnvelope.replacesFootageBeforeAssembly(document), "bumper joins stay isolated (review15 #2)")
+        #expect(DubSourceEnvelope.bumpers(in: document) == [4..<9])
+        let plan = PreviewDubPlan.make(document: document)
+        let own = PreviewDubPlan.ramps(plan: plan, within: 4..<8, volume: 1, bumper: true)
+        #expect(own.allSatisfy { abs($0.from - 1) < 1e-9 && abs($0.to - 1) < 1e-9 })
+        let replaced = PreviewDubPlan.ramps(plan: plan, within: 0..<4, volume: 1, bumper: false)
+        #expect(replaced.allSatisfy { abs($0.from) < 1e-9 && abs($0.to) < 1e-9 })
+        let model = BuilderTimelineModel()
+        model.loadDocument(document)
+        let segments = model.previewPlan(musicLookup: [:]).segments
+        #expect(segments.filter(\.keepsOwnSpeech).map(\.timelineStart) == [4])
+    }
+
+    /// Review16 #6, #7: without a bumper, a clip keeping its own speech
+    /// still has the footage replaced before assembly (no crossfade bleed),
+    /// and a cutaway or hold carrying a listed origin is never spared.
+    @Test func ownSpeechWithoutBumperAndCutawaysNotSpared() throws {
+        let dubbed = Fixtures.timelineClip(sceneID: nil, duration: 4)
+        let spoken = Fixtures.timelineClip(sceneID: nil, duration: 4, startTime: 4)
+        var cutaway = Fixtures.timelineClip(sceneID: nil, duration: 2, startTime: 8)
+        cutaway.role = .cutaway
+        cutaway.originKey = spoken.originKey
+        var document = Fixtures.timelineDocument(clips: [dubbed, spoken, cutaway])
+        document.dub = DubSettings(language: "pt-BR", originalLevel: 0.2, replaceOriginal: true)
+        document.dubLines = [DubLine(clipUID: dubbed.uid, speakerKey: "a", voice: "v", text: "Fala",
+            sourceStart: 0, sourceEnd: 3, start: 0, duration: 3, audio: "a.caf")]
+        #expect(!DubSourceEnvelope.replacesFootageBeforeAssembly(document))
+        document.dub?.ownSpeechClips = [spoken.originKey]
+        #expect(DubSourceEnvelope.replacesFootageBeforeAssembly(document))
+        #expect(DubSourceEnvelope.bumpers(in: document) == [4..<8])
+        #expect(!DubSourceEnvelope.keepsOwnSpeech(cutaway, [spoken.originKey]))
+    }
+
     private func document() -> TimelineDocument {
         let clip = Fixtures.timelineClip(sceneID: nil, duration: 10)
         var hold = Fixtures.timelineClip(sceneID: nil, duration: 1, startTime: 2)

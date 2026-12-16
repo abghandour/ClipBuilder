@@ -34,6 +34,14 @@ extension Database {
         }
     }
 
+    /// The active set's key and the picks made on it, read together (as
+    /// `expressTranscript`), so a later write can require that set.
+    func transcriptPicksWithSet(projectID: Int64, videoID: Int64) throws -> (setKey: String?, picks: [TranscriptPick]) {
+        try connection.transaction {
+            (try activeTranscription(videoID: videoID).key, try fetchTranscriptPicks(projectID: projectID, videoID: videoID))
+        }
+    }
+
     /// A pick belongs to the list unless it was made on another transcript
     /// set that still exists. Picks with no recorded set, or whose set was
     /// deleted, stay visible: unknown provenance is not wrong provenance.
@@ -328,9 +336,35 @@ extension Database {
 
     /// Nano's Open In Express: this project's list for the active set
     /// becomes `ranges`, one kept pick each, in this order. All or nothing.
-    func replaceTranscriptPicks(projectID: Int64, videoID: Int64, ranges: [ClosedRange<Double>]) throws -> [TranscriptPick] {
+    func replaceTranscriptPicks(projectID: Int64, videoID: Int64, ranges: [ClosedRange<Double>],
+                                set: TranscriptPickSet = .active) throws -> [TranscriptPick] {
         try connection.transaction {
-            let setKey = try requireShownSet(.active, videoID: videoID)
+            try replacingTranscriptPicks(projectID: projectID, videoID: videoID, ranges: ranges, set: set)
+        }
+    }
+
+    /// Nano's Open In: replaces the video's picks with `ranges` only if they
+    /// are still `expected` (what the user was asked about) on `setKey`;
+    /// throws `NanoOpenPicksChanged` otherwise, so Express asks again. Picks
+    /// that already match are left alone (ids, units, B-roll cuts). Returns
+    /// whether it wrote.
+    func replaceTranscriptPicksForNano(projectID: Int64, videoID: Int64, ranges: [ClosedRange<Double>],
+                                       setKey: String?, expected: [TranscriptPick]) throws -> Bool {
+        try connection.transaction {
+            _ = try requireShownSet(.shown(setKey), videoID: videoID)
+            let live = try fetchTranscriptPicks(projectID: projectID, videoID: videoID)
+            guard live == expected else { throw NanoOpenPicksChanged() }
+            if NanoOpenIn.picksMatch(live, passages: ranges) { return false }
+            _ = try replacingTranscriptPicks(projectID: projectID, videoID: videoID, ranges: ranges, set: .shown(setKey))
+            return true
+        }
+    }
+
+    /// The body of `replaceTranscriptPicks`, inside the caller's transaction.
+    private func replacingTranscriptPicks(projectID: Int64, videoID: Int64, ranges: [ClosedRange<Double>],
+                                          set: TranscriptPickSet) throws -> [TranscriptPick] {
+        do {
+            let setKey = try requireShownSet(set, videoID: videoID)
             try connection.execute("DELETE FROM transcript_picks WHERE video_id = ? AND (project_id = ? OR project_id IS NULL) AND \(Self.activeSetPickPredicate)",
                                    [.integer(videoID), .integer(projectID)])
             let first = (try connection.query(
@@ -451,6 +485,11 @@ nonisolated enum TranscriptPickSet: Sendable, Equatable {
     case active
     /// The set the caller's list was read from; the write fails if another is active by then.
     case shown(String?)
+}
+
+/// Express's picks changed while Nano's Open In was asking about them.
+nonisolated struct NanoOpenPicksChanged: LocalizedError {
+    var errorDescription: String? { "Express's selections for this video changed; asking again." }
 }
 
 nonisolated enum TranscriptPickSetError: LocalizedError {

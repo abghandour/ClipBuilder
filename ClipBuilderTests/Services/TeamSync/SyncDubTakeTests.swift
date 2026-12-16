@@ -151,9 +151,9 @@ struct SyncDubTakeTests {
     /// Review 13 #1, two Macs through SyncEngine. Mac A's same-language
     /// pass removes its own copies only; Mac B, whose saved timeline plays
     /// one of them, keeps every row and file. A delete that does reach B
-    /// (an older build's) removes the rows, but an audio file goes only
-    /// when no row left names it and no saved timeline there plays it.
-    @Test func sameLanguageTakeCleanupStaysOnItsMacAndATombstoneSparesUsedAudio() async throws {
+    /// (an older build's) removes the rows, and an audio file goes once no
+    /// row left names it.
+    @Test func sameLanguageTakeCleanupStaysOnItsMacAndATombstoneRemovesUnnamedAudio() async throws {
         let a = try await TempDatabase(), b = try await TempDatabase(), c = try await TempDatabase()
         let server = StubSyncServer(), scope = SyncScope(teamID: UUID(), profileID: UUID())
         func sync(_ mac: TempDatabase) async throws {
@@ -204,9 +204,20 @@ struct SyncDubTakeTests {
         try rawC.execute("DELETE FROM dub_takes WHERE id IN (?, ?, ?)", [.text(used.id), .text(shared.id), .text(alone.id)])
         try await sync(c)
         try await sync(b)
+        // No exception for a take B's saved timeline plays (user decision 2026-12-16).
         #expect(try takeIDs(b) == [english.id])
-        #expect(await audioExists(b, used.audioFile), "a saved timeline on B plays it")
+        #expect(await !audioExists(b, used.audioFile))
         #expect(await audioExists(b, shared.audioFile), "another take on B still names it")
         #expect(await !audioExists(b, alone.audioFile))
+
+        // Review14 #1: a teammate re-records a line in place (same id and
+        // file name, new wording). B's old bytes go, so the new audio is
+        // fetched instead of playing the old one under the new timing.
+        try rawC.execute("UPDATE dub_takes SET text = 'New wording', alignment_json = NULL WHERE id = ?", [.text(english.id)])
+        try await sync(c)
+        try await sync(b)
+        #expect(try SQLiteConnection(path: b.path.path).query("SELECT text FROM dub_takes WHERE id = ?",
+                                                               [.text(english.id)]).first?["text"]?.stringValue == "New wording")
+        #expect(await !audioExists(b, english.audioFile))
     }
 }

@@ -120,6 +120,31 @@ struct DubTranslationGateTests {
         #expect(translated.allSatisfy { $0.language == "en-US" && $0.isTranslation })
     }
 
+    /// Review14 #7: a bilingual set is spoken in its first line's language,
+    /// as the store and readers judge it. Dubbing into that language asks
+    /// nothing, even for a range that holds only the other language's lines.
+    @Test func aBilingualSetIsJudgedByItsFirstLine() async throws {
+        let temp = try await TempDatabase()
+        let id = try await temp.seedVideo()
+        try await temp.database.replaceTranscripts(videoID: id, transcriptionKey: "mixed", language: "pt", isTranslation: false,
+            segments: [.init(start: 0, end: 2, text: "Um", words: nil), .init(start: 2, end: 4, text: "Two", words: nil)],
+            provider: "fixture", model: nil)
+        try SQLiteConnection(path: temp.path.path).execute(
+            "UPDATE transcripts SET language = 'en' WHERE video_id = ? AND start_time >= 2", [.integer(id)])
+        let stub = CaptionTranslationStub()
+        let rows = try await DubTranslationGate.ensure(videoID: id, file: "mixed.mp4", ranges: [2..<4],
+            language: "pt-BR", ai: stub.service { _, _ in Issue.record("translated into the spoken language"); return "" },
+            database: temp.database,
+            onDevice: { _, _ in Issue.record("asked Apple Translation for the spoken language"); return [:] })
+        #expect(rows.isEmpty)
+        let originals = try await temp.database.fetchTranscripts(videoID: id).filter { !$0.isTranslation && $0.startTime >= 2 }
+        let outcome = try await TranscriptTranslator.translateBatched(videoID: id, originals: originals, target: "pt-BR",
+            ai: stub.service(), database: temp.database,
+            onDevice: { _, _ in Issue.record("asked Apple Translation for the spoken language"); return [:] })
+        #expect(outcome.segments == 0)
+        #expect(stub.calls().isEmpty)
+    }
+
     @Test func theBatchedTranslatorNeverTranslatesIntoTheSpokenLanguage() async throws {
         let temp = try await TempDatabase()
         let id = try await seed(temp)

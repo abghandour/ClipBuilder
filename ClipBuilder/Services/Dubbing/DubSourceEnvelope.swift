@@ -4,9 +4,13 @@ import Foundation
 nonisolated enum DubSourceEnvelope {
     /// Replacement must happen before a bumper crossfade mixes its audio with
     /// footage. The existing segment mute flag also separates the cache key.
+    /// A clip keeping its own speech needs it too: a crossfade from a dubbed
+    /// clip would otherwise carry that clip's original into it (review16 #6).
     static func replacesFootageBeforeAssembly(_ document: TimelineDocument) -> Bool {
-        document.dub?.enabled == true && document.dub?.replaceOriginal == true
-            && document.dubLines?.isEmpty == false && document.videoTrack.contains(where: \.bumper)
+        let ownSpeech = Set(document.dub?.ownSpeechClips ?? [])
+        return document.dub?.enabled == true && document.dub?.replaceOriginal == true
+            && document.dubLines?.isEmpty == false
+            && document.videoTrack.contains { $0.bumper || keepsOwnSpeech($0, ownSpeech) }
     }
 
     struct SourceRanges: Sendable, Equatable {
@@ -69,8 +73,17 @@ nonisolated enum DubSourceEnvelope {
         }
     }
 
+    /// A clip whose own speech plays under the dub: listed, and neither a
+    /// freeze hold nor a cutaway (their sound is not the speech).
+    static func keepsOwnSpeech(_ clip: TimelineClip, _ ownSpeech: Set<String>) -> Bool {
+        clip.hold != true && !clip.isCutaway && ownSpeech.contains(clip.originKey)
+    }
+
+    /// The spans the dub never replaces: bumpers, and clips already spoken
+    /// in the dub language (`DubSettings.ownSpeechClips`).
     static func bumpers(in document: TimelineDocument, clock: RenderClock = .identity) -> [Range<Double>] {
-        DubFreezes.merged(document.videoTrack.filter(\.bumper).compactMap {
+        let ownSpeech = Set(document.dub?.ownSpeechClips ?? [])
+        return DubFreezes.merged(document.videoTrack.filter { $0.bumper || keepsOwnSpeech($0, ownSpeech) }.compactMap {
             let start = clock.map($0.startTime), end = clock.map($0.startTime + $0.duration, end: true)
             return end > start ? start..<end : nil
         })

@@ -123,6 +123,14 @@ struct WizardView: View {
     /// Nano's Open In waiting for a yes: loading it replaces hand-set settings.
     @State var nanoOpenAsk: NanoOpenIn.Request?
     @State var nanoOpenAskMessage = ""
+    /// Nano's reel is being saved as a selection, then its settings applied.
+    @State var nanoOpenLoading = false
+    /// This instance of the tab, for `AppStore.nanoOpenHosts`.
+    @State var nanoHostID = UUID()
+    /// Nano's reel waits for this tab or is being loaded: recipe and
+    /// template hand-offs wait, or they would replace what the question is
+    /// about (review16 #4).
+    var nanoOpenBusy: Bool { store.pendingNanoOpen?.target == .full || nanoOpenAsk != nil || nanoOpenLoading }
     /// The recording Nano's reel was loaded for: a recipe's format change
     /// picks it instead of the first recording.
     @State var nanoHeldSourcePath: String?
@@ -467,6 +475,7 @@ struct WizardView: View {
         configurationForm
         .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
+            store.nanoOpenHosts[.full] = nanoHostID
             if UserDefaults.standard.object(forKey: "wizard.dubLanguage") == nil {
                 let profileList = store.editingDefaults.footage.profileDubLanguages
                 dubLanguage = profileList.first ?? ""
@@ -474,8 +483,9 @@ struct WizardView: View {
             }
             adoptAnswers(for: store.activeProfile)
             loadCaptionChoices()
-            enteredWithHandoff = store.pendingWizardPrompt?.proposesFootage == false || store.pendingWizardTemplate != nil
-            if store.pendingWizardTemplate != nil {
+            enteredWithHandoff = !nanoOpenBusy
+                && (store.pendingWizardPrompt?.proposesFootage == false || store.pendingWizardTemplate != nil)
+            if store.pendingWizardTemplate != nil, !nanoOpenBusy {
                 formatPreset = WizardFormPlan.recipeForSceneHandoff(current: recipe, lastSceneRecipeID: lastSceneRecipeID).id
             }
             if capabilities.sources == .scenes { lastSceneRecipeID = recipe.id }
@@ -516,7 +526,7 @@ struct WizardView: View {
             if let handoff = store.pendingWizardPrompt { applyPromptHandoff(handoff) }
         }
         .onChange(of: store.pendingWizardTemplate) { _, handoff in
-            if handoff != nil {
+            if handoff != nil, !nanoOpenBusy {
                 enteredWithHandoff = true
                 open(.source)
                 formatPreset = WizardFormPlan.recipeForSceneHandoff(current: recipe, lastSceneRecipeID: lastSceneRecipeID).id
@@ -654,12 +664,13 @@ struct WizardView: View {
             refreshMusicCount()
         }
         .task {
-            if let handoff = store.pendingWizardPrompt {
+            // Nano's reel, waiting for this tab, replaces any hand-off.
+            if let handoff = store.pendingWizardPrompt, !nanoOpenBusy {
                 applyPromptHandoff(handoff)
             }
         }
         .onChange(of: store.pendingWizardPrompt) { _, handoff in
-            if let handoff {
+            if let handoff, !nanoOpenBusy {
                 applyPromptHandoff(handoff)
                 if handoff.statusMessage != nil || handoff.parseFailed { open(.source) }
             }
@@ -681,14 +692,20 @@ struct WizardView: View {
         .onChange(of: store.pendingNanoOpen, initial: true) { _, _ in considerNanoOpen() }
         .onChange(of: store.isWizardRunning) { _, running in if !running { considerNanoOpen() } }
         .confirmationDialog("Replace the current AI Wizard setup?",
-                            isPresented: Binding(get: { nanoOpenAsk != nil }, set: { if !$0 { nanoOpenAsk = nil } })) {
-            Button("Replace with Nano's Reel", role: .destructive) {
-                if let request = nanoOpenAsk { loadNanoOpen(request) }
-            }
-            Button("Cancel", role: .cancel) { store.nanoOpenCancelled() }
-        } message: { Text(nanoOpenAskMessage) }
+                            isPresented: Binding(get: { nanoOpenAsk != nil }, set: { if !$0 { nanoOpenAsk = nil } }),
+                            presenting: nanoOpenAsk) { request in
+            Button("Replace with Nano's Reel", role: .destructive) { loadNanoOpen(request) }
+            Button("Cancel", role: .cancel) { if store.pendingNanoOpen == request { store.nanoOpenCancelled() } }
+        } message: { _ in Text(nanoOpenAskMessage) }
         .onChange(of: pageVisible) { _, visible in if !visible { rememberAnswers() } else { considerNanoOpen() } }
-        .onDisappear(perform: rememberAnswers)
+        .onDisappear {
+            if store.nanoOpenHosts[.full] == nanoHostID { store.nanoOpenHosts[.full] = nil }
+            rememberAnswers()
+        }
+        // A request that came while one was loaded (review16 #5); a recipe
+        // held while Nano's reel was pending applies once it is done.
+        .onChange(of: nanoOpenLoading) { _, loading in if !loading { considerNanoOpen() } }
+        .onChange(of: nanoOpenBusy) { _, busy in if !busy { applyPendingRecipe() } }
     }
 
     /// The page stays mounted while another section shows; save on hide as on removal.
@@ -800,14 +817,24 @@ struct WizardView: View {
 
     // MARK: - Nano's Open In
 
+    /// The request can be acted on here, now.
+    private func nanoOpenReady(_ request: NanoOpenIn.Request) -> Bool {
+        store.pendingNanoOpen == request && store.wizardMode == .full && pageVisible
+            && store.nanoOpenHosts[.full] == nanoHostID
+            && store.nanoOpenIsCurrent(request) && !store.isWizardRunning
+            && answersProfile == store.activeProfile.profileName
+    }
+
     /// Loads Nano's reel when it is for the Full wizard and the form is
     /// ready; asks first when that replaces settings made by hand, as Load
     /// Recipe asks.
     func considerNanoOpen() {
         guard let request = store.pendingNanoOpen, request.target == .full, store.wizardMode == .full, pageVisible,
-              nanoOpenAsk == nil, answersProfile == store.activeProfile.profileName else { return }
+              nanoOpenAsk == nil, !nanoOpenLoading, answersProfile == store.activeProfile.profileName else { return }
         guard store.nanoOpenIsCurrent(request) else { store.pendingNanoOpen = nil; return }
         guard !store.isWizardRunning else { return }
+        // Only a mounted instance gets here (onChange may run before onAppear).
+        store.nanoOpenHosts[.full] = nanoHostID
         let hand = recipeModel.handChangeCount
         if hand == 0 { loadNanoOpen(request); return }
         nanoOpenAskMessage = hand.map { "\($0) setting\($0 == 1 ? "" : "s") changed by hand \($0 == 1 ? "is" : "are") replaced by Nano's recipe." }
@@ -815,43 +842,82 @@ struct WizardView: View {
         nanoOpenAsk = request
     }
 
-    /// Nano's recipe and title, its video as the source and its passages as
-    /// a kept selection; then Settings opens, ready to Generate.
+    /// Nano's passages first, as a kept selection; once saved, its recipe
+    /// and title, its video as the source; then Settings opens, ready to
+    /// Generate. A failed save changes nothing here.
     func loadNanoOpen(_ request: NanoOpenIn.Request) {
         nanoOpenAsk = nil
-        guard store.pendingNanoOpen == request else { return }
-        store.pendingNanoOpen = nil
-        guard store.nanoOpenIsCurrent(request), !store.isWizardRunning else { return }
+        guard nanoOpenReady(request), !nanoOpenLoading else { return }
+        nanoOpenLoading = true
+        store.nanoOpenNotice = nil
+        Task {
+            defer { nanoOpenLoading = false }
+            guard await store.nanoSaveFullSelection(request) != nil else {
+                if store.pendingNanoOpen == request { store.nanoOpenCancelled() }
+                return
+            }
+            // The selection is saved. The rest is this tab's state: applied
+            // only if this instance is still the one on screen; otherwise
+            // the request waits and applies on return, without saving the
+            // selection again (review16 #1).
+            guard store.pendingNanoOpen == request, store.nanoOpenHosts[.full] == nanoHostID,
+                  store.wizardMode == .full else { return }
+            store.pendingNanoOpen = nil
+            guard store.nanoOpenIsCurrent(request), answersProfile == store.activeProfile.profileName else { return }
+            var notes = applyNanoOpen(request)
+            // Read right away (review16 #2): applyNanoOpen sets the source
+            // the recipe's format needs itself, so nothing waits on onChange.
+            if !sourceVideoIDs.contains(request.videoID) {
+                // Footage lists only the sources' selections: this one would hide.
+                showAllSelections = true
+                notes.append("“\(request.videoName)” is not among this recipe's sources (it needs analyzed scenes, or a recording for Podcast Highlights); Nano's passages are in the selection “\(NanoOpenIn.fullSelectionName(request))”, listed under Show All.")
+            }
+            store.nanoOpenNotice = notes.isEmpty ? nil : NanoOpenNotice(target: .full, text: notes.joined(separator: " "))
+            open(.settings)
+        }
+    }
+
+    /// Nano's recipe and source over whatever this tab was set up for.
+    /// Returns notes for what could not be carried.
+    private func applyNanoOpen(_ request: NanoOpenIn.Request) -> [String] {
+        // Nothing of an earlier idea, paste or hand-off filters the source
+        // or overrides the recipe.
+        AISettingsPreferences.clearWizardPaste(defaults: .standard)
+        entryMode = "footage"
+        reviewingIdea = false
+        proposedSceneIDs = nil
+        enteredWithHandoff = false
+        sourcePeopleRaw = ""
+        showAllSelections = false
+        store.pendingWizardTemplate = nil
+        store.pendingWizardPrompt = nil
+        if store.pendingRecipe?.express == false { store.pendingRecipe = nil }
         let recipe = store.videoRecipe(id: request.recipeID)
         writeRecipeSettings(NanoOpenIn.fullFields(recipe: recipe, nano: request.settings, defaults: recipeDefaultFields()))
         store.setActiveRecipe(recipe, express: false)
         // The source: the recording (podcast recipes) and the video's Analyze batch.
         nanoHeldSourcePath = request.videoPath
-        let recording = podcastHighlightVideos.contains { $0.id == request.videoID }
-        if recording { highlightVideoPath = request.videoPath }
+        // The same choice .onChange(of: formatPreset) makes, made now.
+        highlightVideoPath = podcastHighlightVideos.contains(where: { $0.id == request.videoID })
+            ? request.videoPath : podcastHighlightVideos.first?.path ?? ""
         let runs = activeRunIDs(forVideoIDs: [request.videoID])
         if !runs.isEmpty {
             setSelectedRunIDs(runs)
             limitToSelection = true
             favoritesOnly = false
         }
-        let usableSource = recording || !runs.isEmpty
-        store.nanoOpenNotice = nil
-        Task {
-            guard await store.nanoSaveFullSelection(request) != nil else { return }
-            if !usableSource {
-                // Footage lists only the sources' selections: this one would hide.
-                showAllSelections = true
-                store.nanoOpenNotice = NanoOpenNotice(target: .full,
-                    text: "“\(request.videoName)” has no analyzed scenes, so it cannot be the Full wizard's source; Nano's passages are in the selection “\(NanoOpenIn.fullSelectionName(request))”, listed under Show All.")
-            }
-            open(.settings)
+        // Remembered now as well as on hide.
+        WizardMemory.remember(profile: store.activeProfile, renderSettings: runRenderSettings, pacing: runPacing)
+        // Full's headline card comes only with Standard branding.
+        if NanoOpenIn.fullPlanHeadline(request) != nil, !brandingOverride.resolved().includeHeadline {
+            return ["The title is the plan's headline, but the headline card shows only with Standard branding; choose it in Settings to show the title."]
         }
+        return []
     }
 
     /// "Use in AI Wizard" from Resources › Recipes.
     func applyPendingRecipe() {
-        guard let pending = store.pendingRecipe, !pending.express, !store.isWizardRunning,
+        guard let pending = store.pendingRecipe, !pending.express, !store.isWizardRunning, !nanoOpenBusy,
               answersProfile == store.activeProfile.profileName,
               let recipe = store.videoRecipe(id: pending.id) else { return }
         store.pendingRecipe = nil

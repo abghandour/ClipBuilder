@@ -105,6 +105,7 @@ nonisolated enum DubPreparation {
         var turns: [UUID: [SpeakerTurn]] = [:]
         var choices: [String] = []
         var alreadySpoken: [String] = []
+        var ownSpeechClips: [String] = []
         for videoID in clipsByVideo.keys.sorted() {
             try Task.checkCancellation()
             let clips = clipsByVideo[videoID] ?? []
@@ -121,6 +122,7 @@ nonisolated enum DubPreparation {
             if translated.isEmpty {
                 log("\(file) is already spoken in \(settings.language): not dubbed")
                 alreadySpoken.append(file)
+                for clip in clips where !ownSpeechClips.contains(clip.originKey) { ownSpeechClips.append(clip.originKey) }
                 continue
             }
             let roster = try await database.fetchVideoPeople(videoID: videoID)
@@ -138,6 +140,7 @@ nonisolated enum DubPreparation {
                                              settings: settings, speech: speech, genders: genders, database: database, log: log)
         prepared.speakerNames = Dictionary(uniqueKeysWithValues: people.map { ($0.key, $0.displayName) })
         prepared.speakerChoices = choices
+        prepared.settings.ownSpeechClips = ownSpeechClips.isEmpty ? nil : ownSpeechClips
         prepared.speakerGenders = genders
         return prepared
     }

@@ -53,7 +53,7 @@ struct SameLanguageDubTakeCleanupTests {
 
         let removed = try await temp.database.removeSameLanguageDubTakes()
         #expect(removed == [.init(videoID: id, filename: "fixture.mp4", language: "pt-BR", spoken: "pt",
-                                  takes: 1, keptReferenced: 0, speakerOverrides: 1, filesRemoved: 1)])
+                                  takes: 1, speakerOverrides: 1, filesRemoved: 1)])
         #expect(try await temp.database.fetchDubTakes(videoID: id).map(\.id) == [english.id])
         #expect(await !audioExists(temp, same))
         #expect(await audioExists(temp, english))
@@ -65,35 +65,35 @@ struct SameLanguageDubTakeCleanupTests {
         #expect(try await temp.database.removeSameLanguageDubTakes().isEmpty)
     }
 
-    @Test func aTakeASavedTimelineStillPlaysIsKept() async throws {
+    /// User decision 2026-12-16: every same-language take goes, even one a
+    /// saved timeline or a generated video's timeline plays.
+    @Test func aTakeATimelinePlaysIsRemovedToo() async throws {
         let temp = try await TempDatabase()
         let id = try await temp.seedVideo()
         try await original(temp, videoID: id, language: "en")
         let used = try await take(temp, videoID: id, language: "en-US", start: 0)
-        let open = try await take(temp, videoID: id, language: "en-US", start: 2)
-        let unused = try await take(temp, videoID: id, language: "EN_gb", start: 4)
+        let generated = try await take(temp, videoID: id, language: "EN_gb", start: 2)
         let raw = try SQLiteConnection(path: temp.path.path)
         try override(raw, videoID: id, language: "en-US")
+        func json(_ take: DubTake) throws -> String {
+            let clip = Fixtures.timelineClip(sceneID: nil, duration: 2)
+            var document = Fixtures.timelineDocument(clips: [clip])
+            document.dubLines = [DubLine(clipUID: clip.uid, speakerKey: "host", voice: take.voice, text: take.text,
+                                         sourceStart: 0, sourceEnd: 2, start: 0, duration: 2, takeSource: take.source,
+                                         takeID: take.id)]
+            return String(decoding: try JSONEncoder().encode(document), as: UTF8.self)
+        }
         let project = try await temp.database.createProject(profileName: "Test", name: "Dubbed")
-        let clip = Fixtures.timelineClip(sceneID: nil, duration: 4)
-        var document = Fixtures.timelineDocument(clips: [clip])
-        document.dubLines = [DubLine(clipUID: clip.uid, speakerKey: "host", voice: used.voice, text: used.text,
-                                     sourceStart: 0, sourceEnd: 2, start: 0, duration: 2, takeSource: used.source,
-                                     takeID: used.id)]
-        let json = String(decoding: try JSONEncoder().encode(document), as: UTF8.self)
-        _ = try await temp.database.createTimeline(projectID: project, name: "Timeline", documentJSON: json)
+        _ = try await temp.database.createTimeline(projectID: project, name: "Timeline", documentJSON: try json(used))
+        try raw.execute("INSERT INTO generated_videos (path, timeline_json) VALUES ('/private/tmp/out.mp4', ?)",
+                        [.text(try json(generated))])
 
-        let removed = try await temp.database.removeSameLanguageDubTakes(keepingTakeIDs: [open.id])
-        let enUS = try #require(removed.first { $0.language == "en-US" })
-        #expect(enUS.takes == 0 && enUS.keptReferenced == 2 && enUS.speakerOverrides == 0)
-        let enGB = try #require(removed.first { $0.language == "EN_gb" })
-        #expect(enGB.takes == 1 && enGB.filesRemoved == 1)
-        #expect(Set(try await temp.database.fetchDubTakes(videoID: id).map(\.id)) == [used.id, open.id])
-        #expect(await audioExists(temp, used))
-        #expect(await audioExists(temp, open))
-        #expect(await !audioExists(temp, unused))
-        // The kept takes keep the speaker their review chose.
-        #expect(try raw.query("SELECT 1 FROM dub_speaker_overrides").count == 1)
+        let removed = try await temp.database.removeSameLanguageDubTakes()
+        #expect(removed.map(\.takes).reduce(0, +) == 2)
+        #expect(try await temp.database.fetchDubTakes(videoID: id).isEmpty)
+        #expect(await !audioExists(temp, used))
+        #expect(await !audioExists(temp, generated))
+        #expect(try raw.query("SELECT 1 FROM dub_speaker_overrides").isEmpty)
     }
 
     @Test func anAudioFileAnotherTakeStillNamesStays() async throws {
@@ -153,25 +153,5 @@ struct SameLanguageDubTakeCleanupTests {
         #expect(removed.map(\.spoken) == ["pt"])
         #expect(removed.first?.takes == 1)
         #expect(await !audioExists(temp, same))
-    }
-
-    /// Review 13 #1: a generated video's timeline can be reopened in the
-    /// Builder, so the takes it plays stay.
-    @Test func aTakeAGeneratedVideosTimelinePlaysIsKept() async throws {
-        let temp = try await TempDatabase()
-        let id = try await temp.seedVideo()
-        try await original(temp, videoID: id, language: "en")
-        let used = try await take(temp, videoID: id, language: "en-US", start: 0)
-        let raw = try SQLiteConnection(path: temp.path.path)
-        let clip = Fixtures.timelineClip(sceneID: nil, duration: 2)
-        var document = Fixtures.timelineDocument(clips: [clip])
-        document.dubLines = [DubLine(clipUID: clip.uid, speakerKey: "host", voice: used.voice, text: used.text,
-                                     sourceStart: 0, sourceEnd: 2, start: 0, duration: 2, takeSource: used.source,
-                                     takeID: used.id)]
-        let json = String(decoding: try JSONEncoder().encode(document), as: UTF8.self)
-        try raw.execute("INSERT INTO generated_videos (path, timeline_json) VALUES ('/private/tmp/out.mp4', ?)", [.text(json)])
-        let removed = try await temp.database.removeSameLanguageDubTakes()
-        #expect(removed.first?.takes == 0 && removed.first?.keptReferenced == 1)
-        #expect(await audioExists(temp, used))
     }
 }

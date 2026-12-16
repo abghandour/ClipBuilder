@@ -624,6 +624,12 @@ final class AppStore {
     /// One line the tab shows after loading Nano's reel, about what it
     /// could not take; dismissed by the user.
     var nanoOpenNotice: NanoOpenNotice?
+    /// The wizard tab instance on screen, per target: Nano's Open In applies
+    /// view state only in the instance that started it, still mounted
+    /// (review16 #1); otherwise the request waits for the tab's return.
+    @ObservationIgnored var nanoOpenHosts: [NanoOpenIn.Target: UUID] = [:]
+    /// Full selections already saved for an Open In request, by request id.
+    @ObservationIgnored var nanoOpenSavedSelections: [UUID: Int64] = [:]
     var miniRun: MiniWizardRun? {
         get { miniRuns[miniFootageKind] }
         set { miniRuns[miniFootageKind] = newValue }

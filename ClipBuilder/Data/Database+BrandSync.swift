@@ -558,8 +558,9 @@ extension Database {
         guard !rows.isEmpty else { return false }
         guard try syncScope() == scope else { throw SyncError.scopeMismatch }
         var dubFilesToRemove: [String] = []
-        /// The takes a teammate's tombstone removed here, by audio file.
-        var removedTakes: [String: Set<String>] = [:]
+        /// Audio of takes a teammate edited in place, with the edited row's
+        /// sync id: stale bytes, removed unless another take names the file.
+        var replacedDubFiles: [(file: String, syncID: String)] = []
         let changed = try connection.transaction {
             var changed = false
             var fightVideos = Set<Int64>()
@@ -754,20 +755,18 @@ extension Database {
                        try connection.query("SELECT is_home FROM projects WHERE sync_id = ?", [.text(id)]).first?["is_home"]?.intValue == 1 {
                         continue
                     }
-                    if try !connection.query("SELECT 1 FROM \(table.name) WHERE sync_id = ?", [.text(id)]).isEmpty { changed = true }
                     if table.name == "dub_takes", let take = try connection.query(
                         "SELECT id, audio_file FROM dub_takes WHERE sync_id = ?", [.text(id)]).first,
                        let file = take["audio_file"]?.stringValue {
                         dubFilesToRemove.append(file)
-                        if let takeID = take["id"]?.stringValue { removedTakes[file, default: []].insert(takeID) }
                     } else if table.name == "videos", let videoID = try connection.query(
                         "SELECT id FROM videos WHERE sync_id = ?", [.text(id)]).first?["id"]?.intValue {
                         for take in try connection.query("SELECT id, audio_file FROM dub_takes WHERE video_id = ?", [.integer(videoID)]) {
                             guard let file = take["audio_file"]?.stringValue else { continue }
                             dubFilesToRemove.append(file)
-                            if let takeID = take["id"]?.stringValue { removedTakes[file, default: []].insert(takeID) }
                         }
                     }
+                    if try !connection.query("SELECT 1 FROM \(table.name) WHERE sync_id = ?", [.text(id)]).isEmpty { changed = true }
                     try connection.execute("DELETE FROM \(table.name) WHERE sync_id = ?", [.text(id)])
                 } else {
                     let existing = try connection.query("SELECT * FROM \(table.name) WHERE sync_id = ?", [.text(id)]).first
@@ -778,10 +777,20 @@ extension Database {
                         }
                         // A content-key row can be edited in place. Its old bytes
                         // must not be mistaken for the teammate's new wording.
-                        if let existing, ["text", "audio_file", "alignment_json", "drive_file_id"].contains(where: {
+                        // Only a real change counts (review15 #3): alignment
+                        // compared as JSON (key order differs between Macs),
+                        // and a Drive id only when one was already set; a
+                        // first upload filled in later is the same audio.
+                        func alignment(_ row: [String: SQLValue]?) -> SyncJSON? {
+                            row?["alignment_json"]?.stringValue.flatMap { try? JSONDecoder().decode(SyncJSON.self, from: Data($0.utf8)) }
+                        }
+                        let oldDrive = existing?["drive_file_id"]?.stringValue ?? ""
+                        if let existing, ["text", "audio_file"].contains(where: {
                             existing[$0]?.stringValue != local[$0]?.stringValue
-                        }), let oldFile = existing["audio_file"]?.stringValue {
-                            dubFilesToRemove.append(oldFile)
+                        }) || alignment(existing) != alignment(local)
+                            || (!oldDrive.isEmpty && oldDrive != (local["drive_file_id"]?.stringValue ?? "")),
+                           let oldFile = existing["audio_file"]?.stringValue {
+                            replacedDubFiles.append((oldFile, id))
                         }
                     }
                     if table.name == "analysis_runs", existing == nil, let video = local["video_id"]?.intValue,
@@ -883,10 +892,16 @@ extension Database {
             for videoID in fightVideos { try rebindFightCorrections(videoID: videoID, before: fightRowsBefore) }
             return changed
         }
-        // A teammate's delete removes the row, but the audio goes only when
-        // no row here still names it and no document saved on this Mac
-        // still plays the take.
-        try deleteDubTakeAudioFiles(try unusedDubTakeFiles(dubFilesToRemove, removedTakes: removedTakes))
+        // A teammate's delete removes the row and, once no row here names
+        // it, the audio (user decision 2026-12-16: no exception for takes a
+        // saved timeline plays).
+        try deleteDubTakeAudioFiles(try unusedDubTakeFiles(dubFilesToRemove))
+        // An edit in place keeps the file name, so the row still names it:
+        // its old bytes go unless a different take shares the file.
+        try deleteDubTakeAudioFiles(try replacedDubFiles.filter { file, syncID in
+            try connection.query("SELECT 1 FROM dub_takes WHERE audio_file = ? AND sync_id IS NOT ? LIMIT 1",
+                                 [.text(file), .text(syncID)]).isEmpty
+        }.map(\.file))
         return changed
     }
 

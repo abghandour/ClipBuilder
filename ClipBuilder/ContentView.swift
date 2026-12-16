@@ -51,6 +51,9 @@ struct ClipBuilderApp: App {
         // The beta's first launch takes over the stable app's settings,
         // libraries and defaults before the store reads any of them.
         let imported = AppStore.importFromStableIfFirstLaunch()
+        // Before any Sources table reads the stored column layout (review13
+        // #8); once per launch, not in AnalyzeView.init (review14 #9).
+        SourcesTableColumns.dropAbsurdStoredLayout()
         let store = AppStore()
         BugReporting.configureIfPossible(store: store)
         if let imported { store.presentChannelImport(imported) }

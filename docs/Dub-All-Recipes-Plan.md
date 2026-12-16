@@ -561,3 +561,27 @@ Against the tree after "Review 12 fixes".
   - `DubTranslationGateTests`.
   - `VideoRecipeTests`.
   - `SourcesTableColumnsTests`.
+
+### Review 14 and 15 fixes, and same-language takes without exceptions (December 16, 2026)
+
+- **Same-language dub takes are deleted with no exceptions** (the user's
+  decision, December 16). `removeSameLanguageDubTakes` deletes every take
+  and speaker override in a video's own spoken language, including takes a
+  saved timeline, the open Builder document or a generated video's
+  timeline plays; re-rendering such a timeline synthesizes again. It stays
+  local to each Mac (no tombstones). A teammate's dub take tombstone
+  removes the row, and its audio once no row names it. This replaces the
+  keep-if-referenced rules of review13 #1 and review14 #2, #6, #8.
+- A teammate's in-place edit of a take (new wording, alignment compared as
+  JSON, or a Drive id replaced rather than first filled in) removes the
+  old audio so the new one is fetched (review14 #1, review15 #3).
+- The cleanup runs only after a cycle that completed (`lastCycleCompleted`),
+  and `automaticCycle` is observed (review14 #3, #5).
+- Builder dubbing: clips already spoken in the dub language keep their own
+  speech under "replace original", by origin key
+  (`DubSettings.ownSpeechClips`), in preview and export; a language change
+  in the inspector clears the list (review14 #4, review15 #1, #2).
+- The translation gate and `translateBatched` judge a set by its first
+  original line's language, as the store does (review14 #7).
+- Sources table: the stored-layout check runs once at launch; a live table
+  is reset and rebuilt at most three times per view (review14 #9, review15 #5).

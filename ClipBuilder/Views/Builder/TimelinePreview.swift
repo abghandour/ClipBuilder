@@ -15,6 +15,9 @@ nonisolated struct PreviewSegment: Sendable {
     var duration: Double
     var volume: Double          // 0-1 gain for the clip's own audio
     var bumper: Bool = false
+    /// Its speech is already in the dub language (DubSettings.ownSpeechClips):
+    /// the dub never replaces it, like a bumper.
+    var keepsOwnSpeech: Bool = false
     var speed: Double = 1
     var hold: Bool = false
     /// Dialogue that is not the picture's own: the main clip playing under
@@ -322,7 +325,8 @@ nonisolated enum TimelinePreviewComposer {
             for segment in segments where !segment.hold {
                 let span = segment.timelineStart..<(segment.timelineStart + segment.duration)
                 func apply(_ params: AVMutableAudioMixInputParameters, volume: Double) {
-                    for ramp in PreviewDubPlan.ramps(plan: dubPlan, within: span, volume: volume, bumper: segment.bumper) {
+                    for ramp in PreviewDubPlan.ramps(plan: dubPlan, within: span, volume: volume,
+                                                     bumper: segment.bumper || segment.keepsOwnSpeech) {
                         params.setVolumeRamp(fromStartVolume: Float(ramp.from), toEndVolume: Float(ramp.to),
                             timeRange: CMTimeRange(start: time(ramp.start), end: time(ramp.end)))
                     }
@@ -379,6 +383,7 @@ extension BuilderTimelineModel {
     /// - Parameter musicLookup: track name → file; nil reads the Music library.
     func previewPlan(musicLookup: [String: URL]? = nil) -> (segments: [PreviewSegment], music: [PreviewMusicBlock]) {
         let clips = document.videoTrack
+        let ownSpeechClips = Set(document.dub?.ownSpeechClips ?? [])
         typealias Candidate = (clip: TimelineClip, index: Int, end: Double)
 
         // Max-heap by the same draw priority the old per-interval scan used.
@@ -514,6 +519,7 @@ extension BuilderTimelineModel {
             // offset, its speed — never derived from the picture's range).
             // A mixed-in cutaway's own sound plays beside it, on track B.
             var gain = ownGain
+            var keepsOwnSpeech = DubSourceEnvelope.keepsOwnSpeech(top, ownSpeechClips)
             var audio: PreviewSegment.AudioSource?
             var cutawayAudio: PreviewSegment.AudioSource?
             if top.isCutaway && top.hold != true {
@@ -531,6 +537,7 @@ extension BuilderTimelineModel {
                     if best == nil || outranks(candidate, best!) { best = candidate }
                 }
                 if let best, let audioURL = sourceURL(for: best.clip) {
+                    keepsOwnSpeech = DubSourceEnvelope.keepsOwnSpeech(best.clip, ownSpeechClips)
                     audio = PreviewSegment.AudioSource(
                         url: audioURL,
                         sourceStart: (best.clip.sourceStart ?? 0)
@@ -546,6 +553,7 @@ extension BuilderTimelineModel {
                abs(segments[lastIndex].sourceStart + segments[lastIndex].duration * top.effectiveSpeed - sourceStart) < 0.001,
                segments[lastIndex].volume == gain,
                segments[lastIndex].speed == top.effectiveSpeed, segments[lastIndex].bumper == top.bumper,
+               segments[lastIndex].keepsOwnSpeech == keepsOwnSpeech,
                audioContinues(segments[lastIndex].audio, with: audio,
                               over: segments[lastIndex].duration),
                audioContinues(segments[lastIndex].cutawayAudio, with: cutawayAudio,
@@ -556,7 +564,8 @@ extension BuilderTimelineModel {
                                                sourceStart: sourceStart,
                                                timelineStart: start,
                                                duration: end - start,
-                                               volume: gain, bumper: top.bumper, speed: top.effectiveSpeed,
+                                               volume: gain, bumper: top.bumper, keepsOwnSpeech: keepsOwnSpeech,
+                                               speed: top.effectiveSpeed,
                                                hold: top.hold == true,
                                                audio: audio, cutawayAudio: cutawayAudio))
             }

@@ -57,9 +57,10 @@ nonisolated enum NanoOpenIn {
         var overlayDesign: [String]
     }
 
-    /// Fields a Nano reel sets on top of its recipe: the overlay's words and
-    /// the headline switch a typed title turns on (`NanoSettings.setHeadline`).
-    static let perReelKeys = [OverlayTextFill.textsKey, "includeHeadline"]
+    /// Fields a Nano reel sets on top of its recipe: the overlay's words,
+    /// the headline switch a typed title turns on (`NanoSettings.setHeadline`)
+    /// and the framing Watch Rough Cut applied.
+    static let perReelKeys = [OverlayTextFill.textsKey, "includeHeadline", "framing"]
 
     /// Nano's clips as passages: playable ones, in reel order, same ranges.
     static func passages(_ clips: [NanoClip]) -> [ClosedRange<Double>] {
@@ -83,11 +84,13 @@ nonisolated enum NanoOpenIn {
         request.headline == nil || !request.overlayDesign.isEmpty
     }
 
-    /// Express's picks for the video already match the passages (kept, in
-    /// order, same ranges): loading changes nothing there.
+    /// Express's picks for the video already match the passages (kept,
+    /// single passages, in order, same ranges): loading changes nothing
+    /// there. Linked units never match: loading would unlink them.
     static func picksMatch(_ picks: [TranscriptPick], passages: [ClosedRange<Double>]) -> Bool {
         let kept = picks.filter(\.kept)
-        guard kept.count == passages.count, picks.count == kept.count else { return false }
+        guard kept.count == passages.count, picks.count == kept.count,
+              picks.allSatisfy({ $0.groupKey == nil }) else { return false }
         return zip(kept, passages).allSatisfy { abs($0.start - $1.lowerBound) < 0.001 && abs($0.end - $1.upperBound) < 0.001 }
     }
 
@@ -126,7 +129,14 @@ nonisolated enum NanoOpenIn {
     static func fullRecipe(_ recipe: VideoRecipe?, nano: NanoSettings) -> VideoRecipe {
         var laid = recipe ?? VideoRecipe(id: nano.recipeID ?? "nano", name: "Nano", settings: nano.fields)
         for key in perReelKeys {
-            if let value = nano.fields[key] { laid.settings[key] = value }
+            guard let value = nano.fields[key] else { continue }
+            // Nano's plain look says no headline when none was typed; that
+            // must not switch off the recipe's own (and with it its outro).
+            if key == "includeHeadline", value.bool != true { continue }
+            // Nano's plain look holds Automatic framing ("{}"); only a framing
+            // Watch Rough Cut set replaces the recipe's (review16 #8).
+            if key == "framing", value == .string("{}") { continue }
+            laid.settings[key] = value
         }
         return laid
     }
@@ -137,8 +147,10 @@ nonisolated enum NanoOpenIn {
         return headline.isEmpty ? request.title : headline
     }
 
-    /// The plan's headline: the typed title, unless the overlay carries it.
+    /// The plan's headline: the typed title, unless the overlay carries it
+    /// (it would be drawn twice).
     static func fullPlanHeadline(_ request: Request) -> String? {
+        guard request.overlayDesign.isEmpty else { return nil }
         let headline = (request.headline ?? request.settings.headline)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return headline.isEmpty ? nil : headline
     }

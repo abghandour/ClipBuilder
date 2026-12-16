@@ -92,8 +92,6 @@ extension Database {
         var spoken: String
         /// Takes deleted (rows; their audio goes unless another row names it).
         var takes: Int
-        /// Takes left because a saved timeline still plays them.
-        var keptReferenced: Int
         var speakerOverrides: Int
         var filesRemoved: Int
     }
@@ -101,23 +99,15 @@ extension Database {
     /// Deletes dub takes, and the dub review's speaker overrides, whose
     /// language is the spoken language of the transcript set they were cut
     /// from (else the video's own language): a pt-BR take of a pt video.
+    /// Every one goes, including takes a saved timeline still plays (user
+    /// decision 2026-12-16; re-rendering such a timeline synthesizes again).
     ///
     /// Local to this Mac (review13 #1). The sync triggers are suspended for
     /// these deletes and their waiting uploads are dropped, so no tombstone
-    /// goes out: a teammate's timelines are local and only their Mac can
-    /// tell whether a take is still played there. Each Mac runs this pass
-    /// against its own references.
-    ///
-    /// A take still named by a document saved here (`timelines`, the
-    /// Builder's before-run copy, a generated video's timeline) or in
-    /// `keepingTakeIDs` (the Builder's open and autosaved document, and
-    /// timeline saves still queued) is left and counted: re-rendering that
-    /// timeline would otherwise have to synthesize it again, which costs
-    /// money. `keepingTakeIDs` is only ever a reason to keep. An audio file
-    /// is removed only when no dub take row is left naming it, judged from
-    /// the database here, never from app memory.
+    /// goes out; each Mac runs this pass itself. An audio file is removed
+    /// only when no dub take row is left naming it.
     @discardableResult
-    func removeSameLanguageDubTakes(keepingTakeIDs: Set<String> = []) throws -> [RemovedSameLanguageDubTakes] {
+    func removeSameLanguageDubTakes() throws -> [RemovedSameLanguageDubTakes] {
         struct Pair: Hashable { var videoID: Int64; var key: String; var language: String }
         // dub_takes stores a NULL transcript set as '' (review13 #9).
         let spokenSQL = """
@@ -138,10 +128,7 @@ extension Database {
             spokenByPair[Pair(videoID: videoID, key: key, language: language)] = spoken
         }
         guard !spokenByPair.isEmpty else { return [] }
-        func referenced(_ id: String) throws -> Bool {
-            try keepingTakeIDs.contains(id) || dubTakeIsInSavedDocument(id)
-        }
-        struct Tally { var spoken = ""; var language = ""; var takes = 0; var kept = 0; var overrides = 0; var files: [String] = [] }
+        struct Tally { var spoken = ""; var language = ""; var takes = 0; var overrides = 0; var files: [String] = [] }
         var tallies: [Int64: [String: Tally]] = [:]
         var candidateFiles: Set<String> = []
         try connection.transaction {
@@ -158,23 +145,16 @@ extension Database {
             for (pair, spoken) in spokenByPair {
                 var tally = tallies[pair.videoID]?[pair.language] ?? Tally(spoken: spoken, language: pair.language)
                 let binds: [SQLValue] = [.integer(pair.videoID), .text(pair.key), .text(pair.language)]
-                let keptBefore = tally.kept
                 for take in try connection.query("""
                     SELECT id, audio_file, sync_id FROM dub_takes WHERE video_id = ? AND transcription_key = ? AND language = ?
                     """, binds) {
                     guard let id = take["id"]?.stringValue else { continue }
-                    if try referenced(id) { tally.kept += 1; continue }
                     try deleteLocally("dub_takes", syncID: take["sync_id"]?.stringValue, where: "id = ?", [.text(id)])
                     tally.takes += 1
                     if let file = take["audio_file"]?.stringValue, !file.isEmpty {
                         candidateFiles.insert(file)
                         tally.files.append(file)
                     }
-                }
-                // A kept take keeps the speaker its review chose.
-                guard tally.kept == keptBefore else {
-                    tallies[pair.videoID, default: [:]][pair.language] = tally
-                    continue
                 }
                 for override in try connection.query("""
                     SELECT rowid AS local_rowid, sync_id FROM dub_speaker_overrides
@@ -195,10 +175,9 @@ extension Database {
         for (videoID, languages) in tallies.sorted(by: { $0.key < $1.key }) {
             let filename = try connection.query("SELECT filename FROM videos WHERE id = ?", [.integer(videoID)])
                 .first?["filename"]?.stringValue ?? "video \(videoID)"
-            for (_, tally) in languages.sorted(by: { $0.key < $1.key })
-                where tally.takes + tally.kept + tally.overrides > 0 {
+            for (_, tally) in languages.sorted(by: { $0.key < $1.key }) where tally.takes + tally.overrides > 0 {
                 result.append(.init(videoID: videoID, filename: filename, language: tally.language, spoken: tally.spoken,
-                                    takes: tally.takes, keptReferenced: tally.kept, speakerOverrides: tally.overrides,
+                                    takes: tally.takes, speakerOverrides: tally.overrides,
                                     filesRemoved: Set(tally.files).intersection(removable).count))
             }
         }

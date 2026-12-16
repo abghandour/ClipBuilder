@@ -1260,6 +1260,10 @@ actor MultitrackRenderer {
         // the concurrency at three to hold the peak memory down.
         let segmentJobs = spanningFused ? min(FFmpeg.jobLimit, 3) : FFmpeg.jobLimit
         let replaceFootage = dubState?.replaceBeforeAssembly ?? DubSourceEnvelope.replacesFootageBeforeAssembly(document)
+        // Clips already spoken in the dub language keep their sound
+        // (review14 #4): their segments are not muted before assembly, and
+        // the mix then replaces by span around them (`DubSourceEnvelope.bumpers`).
+        let ownSpeech = hasDub ? Set(document.dub?.ownSpeechClips ?? []) : []
         try Task.checkCancellation()
         let artifacts = try await BoundedConcurrency.map(fullSegments,
                                                         limit: segmentJobs) { index, segment in
@@ -1283,7 +1287,9 @@ actor MultitrackRenderer {
                                          burnIns: RenderBurnIns.intersecting(deferExtract ? [] : burnIns, start: segment.start,
                                              duration: segment.duration, totalDuration: totalDuration),
                                          burnInDuration: totalDuration,
-                                         muteSource: muteSource || (replaceFootage && !segment.clips.contains(where: \.bumper)),
+                                         muteSource: muteSource || (replaceFootage && !segment.clips.contains {
+                                             $0.bumper || (!$0.hold && $0.role != .cutaway && ownSpeech.contains($0.originKey))
+                                         }),
                                          compositeEffect: deferExtract ? nil : compositeEffect, emit: emit)
         }
         clipPaths = artifacts.map(\.url)
@@ -1422,7 +1428,8 @@ actor MultitrackRenderer {
             // Dub the assembled source before music, so the speech duck never
             // lowers the music bed. Fail the render if reviewed speech is missing.
             if hasDub, let settings = document.dub,
-               !(document.dubLines ?? []).isEmpty || (dubState?.replacementActive == true && !replaceFootage) {
+               !(document.dubLines ?? []).isEmpty
+                || (dubState?.replacementActive == true && !(replaceFootage && ownSpeech.isEmpty)) {
                 let timelineLines = document.dubLines ?? []
                 let lines = clock.map(timelineLines)
                 let freezes = DubFreezes.intervals(in: document, clock: clock)
@@ -1434,7 +1441,7 @@ actor MultitrackRenderer {
                 try await DubMixer.overlay(video: assembled, track: track, lines: lines,
                                            settings: settings, output: withDub, freezes: freezes,
                                            bumpers: DubSourceEnvelope.bumpers(in: document, clock: clock),
-                                           sourceAlreadyReplaced: replaceFootage)
+                                           sourceAlreadyReplaced: replaceFootage && ownSpeech.isEmpty)
                 assembled = withDub
             }
 

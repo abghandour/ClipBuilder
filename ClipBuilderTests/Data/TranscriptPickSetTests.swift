@@ -165,4 +165,33 @@ struct TranscriptPickSetTests {
         #expect(queued == [stamped.id])
         #expect(SyncTable.history.first { $0.name == "transcript_picks" }?.columns.contains("transcription_key") == true)
     }
+
+    /// Nano's Open In (review16 #3): the write happens only on the picks
+    /// the user was asked about; matching picks are left as they are.
+    @Test func nanoReplaceChecksThePicksItWasAskedAbout() async throws {
+        let temp = try await TempDatabase()
+        let database = temp.database
+        let videoID = try await video(in: temp)
+        let projectID = try await database.createProject(profileName: "Test", name: "Nano", videoIDs: [videoID])
+        try await transcribe(database, videoID: videoID, key: "a")
+        let (key, before) = try await database.transcriptPicksWithSet(projectID: projectID, videoID: videoID)
+        #expect(key == "a" && before.isEmpty)
+        // A pick added after the question: nothing is written.
+        _ = try await database.addTranscriptPick(projectID: projectID, videoID: videoID, start: 0, end: 1)
+        await #expect(throws: NanoOpenPicksChanged.self) {
+            try await database.replaceTranscriptPicksForNano(projectID: projectID, videoID: videoID, ranges: [2...3],
+                                                             setKey: key, expected: before)
+        }
+        let asked = try await database.fetchTranscriptPicks(projectID: projectID, videoID: videoID)
+        #expect(asked.map(\.start) == [0])
+        // Asked again with what is there: written.
+        #expect(try await database.replaceTranscriptPicksForNano(projectID: projectID, videoID: videoID, ranges: [2...3],
+                                                                 setKey: key, expected: asked))
+        let written = try await database.fetchTranscriptPicks(projectID: projectID, videoID: videoID)
+        #expect(written.map(\.start) == [2])
+        // Already matching: left alone, same ids.
+        #expect(try await !database.replaceTranscriptPicksForNano(projectID: projectID, videoID: videoID, ranges: [2...3],
+                                                                  setKey: key, expected: written))
+        #expect(try await database.fetchTranscriptPicks(projectID: projectID, videoID: videoID).map(\.id) == written.map(\.id))
+    }
 }

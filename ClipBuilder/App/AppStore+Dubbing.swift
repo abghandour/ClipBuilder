@@ -78,6 +78,8 @@ extension AppStore {
                                                               installed: installed,
                                                               genders: review.prepared.speakerGenders)
             updated.prepared.settings = settings
+            // Which clips keep their own speech is decided by preparation, not the sheet.
+            updated.prepared.settings.ownSpeechClips = review.prepared.settings.ownSpeechClips
             let previous = Dictionary(uniqueKeysWithValues: review.prepared.lines.map { ($0.id, $0) })
             let slots = updated.prepared.slots, overlaps = updated.prepared.overlaps
             updated.prepared.lines = try await ElevenLabsDubUsage.withLogging(

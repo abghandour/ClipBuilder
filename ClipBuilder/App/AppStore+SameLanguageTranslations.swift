@@ -11,7 +11,8 @@ extension AppStore {
     /// sync this session (`TeamSyncState.pulledProfileID`), as
     /// `ensureRecipeDubs` does, so the translation tombstones it queues go
     /// out against the team's copy. It never runs while a sync is under way
-    /// or requested, and every step re-checks that the profile, its library
+    /// or requested, nor after one that failed or stopped (the library may
+    /// be half pulled), and every step re-checks that the profile, its library
     /// and the task are still current (review13 #2).
     func removeSameLanguageTranslations() async {
         guard let database else { return }
@@ -23,16 +24,9 @@ extension AppStore {
                   self.database === database else { return false }
             guard activeProfile.teamID != nil || teamSync.attaching else { return true }
             let profileID = activeProfile.profileID
-            return profileID != nil && teamSync.pulledProfileID == profileID && !teamSync.cycleInFlight
+            return profileID != nil && teamSync.pulledProfileID == profileID && teamSync.lastCycleCompleted
+                && !teamSync.cycleInFlight
         }
-        guard current() else { return }
-        // Takes the Builder may still play though no saved timeline names
-        // them yet: its autosave, read off the main actor, and below the
-        // open document and queued saves. Only ever a reason to keep a
-        // take, never to delete one.
-        let autosaved = await Task.detached(priority: .utility) {
-            BuilderStateStore.load(profileName: profileName).map(AppStore.dubTakeIDs) ?? []
-        }.value
         guard current() else { return }
         let removed: [Database.RemovedSameLanguageTranslation]
         do {
@@ -56,35 +50,24 @@ extension AppStore {
             }
         }
         guard current() else { return }
-        // Read right before the delete: a timeline opened or edited during
-        // the awaits above is protected.
-        var keep = Self.dubTakeIDs(builder.document).union(autosaved)
-        let library = ObjectIdentifier(database)
-        for (key, save) in pendingTimelineSaves where key.database == library {
-            keep.formUnion(Self.dubTakeIDs(save.document))
-        }
+        // Every one goes, even takes a timeline plays (user decision
+        // 2026-12-16): a re-render synthesizes them again.
         let takes: [Database.RemovedSameLanguageDubTakes]
         do {
-            takes = try await database.removeSameLanguageDubTakes(keepingTakeIDs: keep)
+            takes = try await database.removeSameLanguageDubTakes()
         } catch {
             logEvent("dub", "Same-language dub takes could not be checked: \(error.localizedDescription)")
             return
         }
         guard generation == profileGeneration else { return }
-        // Kept takes alone are no news: they would be logged on every launch.
-        if takes.contains(where: { $0.takes > 0 || $0.speakerOverrides > 0 || $0.filesRemoved > 0 }) {
+        if !takes.isEmpty {
             let count = takes.reduce(0) { $0 + $1.takes }
             let detail = takes.map { entry in
                 var parts = ["\(entry.takes) takes", "\(entry.filesRemoved) audio files"]
                 if entry.speakerOverrides > 0 { parts.append("\(entry.speakerOverrides) speaker choices") }
-                if entry.keptReferenced > 0 { parts.append("\(entry.keptReferenced) kept: a saved timeline still uses them") }
                 return "\(entry.filename) (\(entry.language) of \(entry.spoken): " + parts.joined(separator: ", ") + ")"
             }
             logEvent("dub", "Removed \(count) dub takes in the spoken language on this Mac: " + detail.joined(separator: "; "))
         }
-    }
-
-    nonisolated static func dubTakeIDs(_ document: TimelineDocument) -> Set<String> {
-        Set((document.dubLines ?? []).compactMap(\.takeID))
     }
 }

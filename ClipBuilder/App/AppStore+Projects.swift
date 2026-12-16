@@ -56,6 +56,9 @@ extension AppStore {
         unreviewedTranscriptPrompt = nil
         reviewedGenerateOffer = nil
         dubVoicesPrompt = nil
+        // Nano's Open In and its notice belong to the project left.
+        pendingNanoOpen = nil
+        nanoOpenNotice = nil
         cancelGenerateCheck()
         skipUnreviewedTranscriptWarning = nil
         timelineViewStates = [:]

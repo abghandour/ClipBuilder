@@ -42,6 +42,10 @@ final class TeamSyncState {
     /// for it (`AppStore.ensureRecipeDubs`), so they start from the team's
     /// current copy, never this Mac's stale one.
     private(set) var pulledProfileID: UUID?
+    /// The last cycle this session ran to the end. A failed or stopped one
+    /// may have left the library half pulled, so passes that delete local
+    /// rows wait for the next cycle that completes (review14 #3).
+    private(set) var lastCycleCompleted = false
     var attaching = false
     /// A sync is running, starting, attaching or held for a profile
     /// replacement: one-time passes over the library wait
@@ -57,7 +61,9 @@ final class TeamSyncState {
     @ObservationIgnored weak var store: AppStore?
     @ObservationIgnored private var auth: TeamSyncSession?
     @ObservationIgnored private var monitor: NWPathMonitor?
-    @ObservationIgnored private var automaticCycle: Task<Void, Never>?
+    /// Observed: `cycleInFlight` reads it, and `.task(id:)` keyed on that
+    /// must see a cycle start and end (review14 #5).
+    private var automaticCycle: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var cycleToken = UUID()
     @ObservationIgnored private var online = true
@@ -100,7 +106,7 @@ final class TeamSyncState {
         members = []
         message = nil
         syncing = false
-        if pulledProfileID != store.activeProfile.profileID { pulledProfileID = nil }
+        if pulledProfileID != store.activeProfile.profileID { pulledProfileID = nil; lastCycleCompleted = false }
         status = paused ? "Sync paused" : attached ? "Ready to sync" : "Team sync"
         guard attached else { return }
         // Manual only: the monitor labels the offline state and never starts a cycle.
@@ -360,6 +366,7 @@ final class TeamSyncState {
         let auth = try session()
         let scope = SyncScope(teamID: team, profileID: profile)
         syncing = true
+        lastCycleCompleted = false
         status = "Syncing…"
         // Undo and Redo wait from here until the pulled rows are on screen
         // (AppStore.stepMiniUndo); one already under way finishes first.
@@ -384,7 +391,7 @@ final class TeamSyncState {
             }
             guard admitted else { throw SyncError.alreadySyncing }
             try Task.checkCancellation()
-            if captured == generation { pulledProfileID = profile }
+            if captured == generation { pulledProfileID = profile; lastCycleCompleted = true }
             let count = try await db.syncPendingCount()
             guard captured == generation else { throw CancellationError() }
             status = count == 0 ? "Synced" : "\(count) changes waiting"

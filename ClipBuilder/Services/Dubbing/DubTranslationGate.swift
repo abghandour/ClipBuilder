@@ -16,12 +16,18 @@ nonisolated enum DubTranslationGate {
         }
         let heard = rows.filter { !$0.isTranslation && inRange($0) }
         let key = heard.first?.transcriptionKey ?? rows.first?.transcriptionKey
-        // Lines already spoken in the dub language are not dubbed or
-        // translated: their own speech plays (review13 #5). Only those
-        // lines are left out, so a video with lines in two languages still
-        // dubs the others.
-        let originals = heard.filter { !SameLanguageTranslations.isSame(language, spoken: $0.language) }
-        if originals.isEmpty, !heard.isEmpty { return [] }
+        // A video already spoken in the dub language is not dubbed or
+        // translated: its own speech plays (review13 #5). Spoken means the
+        // set's language, its first original line's, the rule the store
+        // and every reader use (review14 #7): a per-line test translated
+        // lines the store then refused.
+        let originals = heard
+        // Also a clip with no words in range (a pause, a reaction): its
+        // video is still spoken in the dub language (review17 #8).
+        if !rows.isEmpty, SameLanguageTranslations.isSame(language,
+            spoken: try await database.spokenLanguage(videoID: videoID, transcriptionKey: key) ?? heard.first?.language) {
+            return []
+        }
         func translations(_ rows: [TranscriptRow]) -> [TranscriptRow] {
             rows.filter {
                 $0.isTranslation && $0.language == language && $0.provider != "original"

@@ -108,6 +108,8 @@ struct DubInspector: View {
         let language = settings.language
         change(&settings)
         let keepLines = settings.language == language
+        // Which clips are already spoken in the language is the old language's answer.
+        if !keepLines { settings.ownSpeechClips = nil }
         store.builder.setDub(settings: settings, lines: keepLines ? store.builder.document.dubLines : nil)
     }
 

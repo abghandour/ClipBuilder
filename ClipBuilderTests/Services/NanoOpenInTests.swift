@@ -70,6 +70,10 @@ struct NanoOpenInTests {
         #expect(NanoOpenIn.picksMatch([pick(1, 10, 12), pick(2, 1, 3)], passages: passages))
         #expect(!NanoOpenIn.picksMatch([pick(1, 1, 3), pick(2, 10, 12)], passages: passages))
         #expect(!NanoOpenIn.picksMatch([pick(1, 10, 12), pick(2, 1, 3), pick(3, 5, 6, kept: false)], passages: passages))
+        // A linked unit would be unlinked by the load: never a match (review-open-in #6).
+        var linked = [pick(1, 10, 12), pick(2, 1, 3)]
+        linked[0].groupKey = "u"; linked[1].groupKey = "u"
+        #expect(!NanoOpenIn.picksMatch(linked, passages: passages))
         #expect(NanoOpenIn.expressConflict(handChanges: 0, picks: [pick(1, 10, 12), pick(2, 1, 3)], otherReelItems: 0,
                                            passages: passages, videoName: "v") == nil)
         #expect(NanoOpenIn.expressConflict(handChanges: 0, picks: [], otherReelItems: 0, passages: passages, videoName: "v") == nil)
@@ -111,6 +115,27 @@ struct NanoOpenInTests {
         let untitled = request(NanoSettings.plain(profile: profile), clips: [NanoClip(start: 1, end: 2)], headline: nil)
         #expect(NanoOpenIn.fullSelectionName(untitled) == "First words")
         #expect(NanoOpenIn.fullPlanHeadline(untitled) == nil)
+    }
+
+    /// review-open-in #2 and #8: an overlay that carries the title keeps it
+    /// off the headline card; Nano's "no headline" never switches off the
+    /// recipe's; Watch Rough Cut's framing comes along.
+    @Test func fullKeepsRecipeHeadlineAndFraming() {
+        var recipe = dubbingRecipe
+        recipe.settings["includeHeadline"] = .bool(true)
+        var nano = NanoSettings.plain(profile: profile).applying(recipe, profile: profile)
+        nano.fields["includeHeadline"] = .bool(false)
+        nano.fields["framing"] = .string("tight")
+        let laid = NanoOpenIn.fullRecipe(recipe, nano: nano)
+        #expect(laid.settings["includeHeadline"] == .bool(true))
+        #expect(laid.settings["framing"] == .string("tight"))
+        // Nano's plain Automatic framing never replaces the recipe's (review16 #8).
+        var plain = nano
+        plain.fields["framing"] = .string("{}")
+        recipe.settings["framing"] = .string("{\"podcast\":\"speaker\"}")
+        #expect(NanoOpenIn.fullRecipe(recipe, nano: plain).settings["framing"] == .string("{\"podcast\":\"speaker\"}"))
+        let overlaid = request(nano, clips: [NanoClip(start: 1, end: 2)], headline: "Why we train", design: ["Why we train"])
+        #expect(NanoOpenIn.fullPlanHeadline(overlaid) == nil)
     }
 
     @Test func fullPlanKeepsPassagesInOrder() {

@@ -30,11 +30,6 @@ struct AnalyzeView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.workspacePageVisible) private var pageVisible
 
-    init() {
-        // Before the Table first reads the stored layout (review13 #8).
-        SourcesTableColumns.dropAbsurdStoredLayout()
-    }
-
     @State private var selection: Set<Int64> = []
     @State private var typeFocusVideoID: Int64?
     @State private var typeFocusRequest: UUID?
@@ -1180,9 +1175,13 @@ struct AnalyzeView: View {
 
     private func dropAbsurdColumnLayout() {
         let sanitized = SourcesTableColumns.sanitized(columnCustomization)
-        guard sanitized != columnCustomization else { return }
+        // The live NSTableView keeps the widths it laid out, and resetting
+        // the binding under it only makes it write them back: reset and
+        // rebuild together, a few times at most per view, so a layout that
+        // keeps producing absurd widths cannot loop (review14 #9, review15
+        // #5). Launch drops a stored absurd layout anyway.
+        guard sanitized != columnCustomization, columnLayoutToken < 3 else { return }
         columnCustomization = sanitized
-        // The live NSTableView keeps the widths it laid out; build it again.
         columnLayoutToken += 1
     }
 

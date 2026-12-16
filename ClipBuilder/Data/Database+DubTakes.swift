@@ -152,30 +152,12 @@ extension Database {
         }
     }
 
-    /// True when a document saved on this Mac still names the take: a
-    /// Builder timeline, the Builder's before-run copy, or a generated
-    /// video's timeline (Library reopens it in the Builder). Local tables
-    /// only; a teammate's documents are theirs to check.
-    func dubTakeIsInSavedDocument(_ id: String) throws -> Bool {
-        let needle = SQLValue.text("\"\(id)\"")
-        return try !connection.query("""
-            SELECT 1 FROM timelines WHERE instr(document_json, ?) > 0
-            UNION ALL SELECT 1 FROM timeline_wizard_before WHERE instr(document_json, ?) > 0
-            UNION ALL SELECT 1 FROM generated_videos WHERE instr(timeline_json, ?) > 0
-            LIMIT 1
-            """, [needle, needle, needle]).isEmpty
-    }
-
     /// Of `files`, the ones safe to delete: no dub take row names them any
-    /// more, and no saved document still plays a take in `removedTakes`
-    /// (file to the removed takes that named it). Judged from this
-    /// database, never from app memory.
-    func unusedDubTakeFiles(_ files: [String], removedTakes: [String: Set<String>] = [:]) throws -> [String] {
+    /// more. Judged from this database, never from app memory.
+    func unusedDubTakeFiles(_ files: [String]) throws -> [String] {
         guard !files.isEmpty else { return [] }
         let named = Set(try connection.query("SELECT DISTINCT audio_file FROM dub_takes").compactMap { $0["audio_file"]?.stringValue })
-        return try Set(files).subtracting(named).sorted().filter { file in
-            try !(removedTakes[file] ?? []).contains { try dubTakeIsInSavedDocument($0) }
-        }
+        return Set(files).subtracting(named).sorted()
     }
 
     func deleteDubTakeAudioFiles(_ names: [String]) throws {
