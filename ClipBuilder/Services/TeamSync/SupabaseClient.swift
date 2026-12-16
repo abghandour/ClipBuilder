@@ -84,6 +84,29 @@ nonisolated struct SupabaseClient: Sendable {
         return .init(version: row.version, minClientVersion: row.min_client_version)
     }
 
+    /// Whether the server has `table`: a read of no rows. PostgREST
+    /// answers 404 for a table it does not know (400 for a missing
+    /// column); anything else is thrown.
+    func hasTable(_ table: String) async throws -> Bool {
+        do {
+            _ = try await request(path: "rest/v1/\(table)", query: [
+                .init(name: "select", value: "sync_id"), .init(name: "limit", value: "0")
+            ])
+            return true
+        } catch SyncError.http(let status) where status == 404 || status == 400 {
+            return false
+        }
+    }
+
+    /// The schema gate before binding or syncing: `SyncSchemaGate.admit`
+    /// with this server's schema and its tables.
+    func admitSync(client: Int, requiredServer: Int?) async throws {
+        let server = try await serverSchema()
+        try await SyncSchemaGate.admit(server, client: client, requiredServer: requiredServer) { table in
+            try await self.hasTable(table)
+        }
+    }
+
     func push(_ wire: SyncMapping.WireRow, table: SyncTable = .lessons) async throws {
         try await push([wire], table: table)
     }

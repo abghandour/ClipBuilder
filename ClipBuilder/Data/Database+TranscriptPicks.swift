@@ -326,6 +326,28 @@ extension Database {
         }
     }
 
+    /// Nano's Open In Express: this project's list for the active set
+    /// becomes `ranges`, one kept pick each, in this order. All or nothing.
+    func replaceTranscriptPicks(projectID: Int64, videoID: Int64, ranges: [ClosedRange<Double>]) throws -> [TranscriptPick] {
+        try connection.transaction {
+            let setKey = try requireShownSet(.active, videoID: videoID)
+            try connection.execute("DELETE FROM transcript_picks WHERE video_id = ? AND (project_id = ? OR project_id IS NULL) AND \(Self.activeSetPickPredicate)",
+                                   [.integer(videoID), .integer(projectID)])
+            let first = (try connection.query(
+                "SELECT MAX(position) AS n FROM transcript_picks WHERE video_id = ? AND project_id = ?",
+                [.integer(videoID), .integer(projectID)]).first?["n"]?.intValue ?? -1) + 1
+            for (offset, range) in ranges.enumerated() where range.upperBound > range.lowerBound {
+                try connection.execute("""
+                    INSERT INTO transcript_picks (video_id, project_id, position, start_time, end_time, original_start, original_end, kept, transcription_key)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                    """, [.integer(videoID), .integer(projectID), .integer(first + Int64(offset)),
+                          .real(range.lowerBound), .real(range.upperBound), .real(range.lowerBound), .real(range.upperBound),
+                          setKey.map(SQLValue.text) ?? .null])
+            }
+            return try fetchTranscriptPicks(projectID: projectID, videoID: videoID)
+        }
+    }
+
     func deleteTranscriptPick(projectID: Int64, id: Int64) throws {
         try connection.transaction {
             try adoptLegacyTranscriptPicks(projectID: projectID, pickID: id)

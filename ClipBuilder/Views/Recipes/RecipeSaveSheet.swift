@@ -88,10 +88,8 @@ struct RecipeSaveSheet: View {
     /// Saving writes a new version only when what the recipe sets or asks changes.
     private var bumpsVersion: Bool {
         guard let target = existing ?? replacing else { return false }
-        let recipe = draft
         // Dropping a retired key alone is not a new version.
-        return target.settings.filter { !RecipeFields.retiredKeys.contains($0.key) } != recipe.settings
-            || target.asks != recipe.asks
+        return VideoRecipes.bumpsVersion(from: target, to: draft)
     }
 
     private var nextVersion: Int { (replacing?.version ?? 0) + (bumpsVersion ? 1 : 0) }
@@ -453,7 +451,8 @@ struct RecipeSaveSheet: View {
         var recipe = draft
         let now = Date()
         if let existing = existing ?? replacing {
-            if existing.settings != recipe.settings || existing.asks != recipe.asks {
+            // The same rule the confirmation shows (`bumpsVersion`).
+            if VideoRecipes.bumpsVersion(from: existing, to: recipe) {
                 recipe.version = existing.version + 1
             }
             recipe.updatedAt = now

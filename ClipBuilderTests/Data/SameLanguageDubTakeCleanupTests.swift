@@ -11,8 +11,9 @@ struct SameLanguageDubTakeCleanupTests {
     }
 
     /// A take with its audio file in the profile's dub-takes folder.
-    private func take(_ temp: TempDatabase, videoID: Int64, language: String, start: Double) async throws -> DubTake {
-        let source = DubTakeSource(videoID: videoID, transcriptionKey: "k", rowStart: start, rowEnd: start + 2,
+    private func take(_ temp: TempDatabase, videoID: Int64, language: String, start: Double,
+                      key: String = "k") async throws -> DubTake {
+        let source = DubTakeSource(videoID: videoID, transcriptionKey: key, rowStart: start, rowEnd: start + 2,
                                    language: language, text: "Line \(start)")
         let settings = ElevenLabsSettings()
         let id = DubTake.key(videoHash: "hash-\(videoID)", source: source, voice: "elevenlabs:v", settings: settings)
@@ -57,11 +58,10 @@ struct SameLanguageDubTakeCleanupTests {
         #expect(await !audioExists(temp, same))
         #expect(await audioExists(temp, english))
         #expect(try raw.query("SELECT language FROM dub_speaker_overrides").compactMap { $0["language"]?.stringValue } == ["en-US"])
-        // Teammates get tombstones for the take and the speaker choice.
-        let outbox = try raw.query("SELECT \"table\", op FROM sync_outbox")
-        #expect(outbox.count { $0["table"]?.stringValue == "dub_takes" && $0["op"]?.stringValue == "delete" } == 1)
-        #expect(outbox.count { $0["table"]?.stringValue == "dub_speaker_overrides" && $0["op"]?.stringValue == "delete" } == 1)
-        #expect(outbox.count == 2)
+        // Local to this Mac (review13 #1): no tombstone for the take or the
+        // speaker choice, so a teammate's timelines keep theirs.
+        #expect(try raw.query("SELECT 1 FROM sync_outbox").isEmpty)
+        #expect(try raw.query("SELECT suspended FROM sync_control").first?["suspended"]?.intValue == 0)
         #expect(try await temp.database.removeSameLanguageDubTakes().isEmpty)
     }
 
@@ -107,5 +107,71 @@ struct SameLanguageDubTakeCleanupTests {
         let removed = try await temp.database.removeSameLanguageDubTakes()
         #expect(removed.first?.takes == 1 && removed.first?.filesRemoved == 0)
         #expect(await audioExists(temp, same))
+    }
+    /// Review 13 #1: a take queued for upload when the pass deletes it
+    /// sends nothing, neither the upload nor a tombstone.
+    @Test func aWaitingUploadOfARemovedTakeIsDroppedNotSentAsATombstone() async throws {
+        let temp = try await TempDatabase()
+        let id = try await temp.seedVideo()
+        try await temp.database.bindSync(to: SyncScope(teamID: UUID(), profileID: UUID()))
+        try await original(temp, videoID: id, language: "pt")
+        let raw = try SQLiteConnection(path: temp.path.path)
+        try raw.execute("DELETE FROM sync_outbox")
+        let same = try await take(temp, videoID: id, language: "pt-BR", start: 0)
+        let english = try await take(temp, videoID: id, language: "en", start: 0)
+        try override(raw, videoID: id, language: "pt-BR")
+        let queued = { (table: String) in
+            try raw.query("SELECT 1 FROM sync_outbox WHERE \"table\" = ?", [.text(table)]).count
+        }
+        #expect(try queued("dub_takes") == 2 && queued("dub_speaker_overrides") == 1)
+
+        let removed = try await temp.database.removeSameLanguageDubTakes()
+        #expect(removed.first?.takes == 1 && removed.first?.speakerOverrides == 1)
+        let left = try raw.query("SELECT sync_id FROM sync_outbox WHERE \"table\" = 'dub_takes'").compactMap { $0["sync_id"]?.stringValue }
+        let englishSyncID = try raw.query("SELECT sync_id FROM dub_takes WHERE id = ?", [.text(english.id)]).first?["sync_id"]?.stringValue
+        #expect(left == [englishSyncID].compactMap { $0 })
+        #expect(try queued("dub_speaker_overrides") == 0)
+        let scope = try #require(try await temp.database.syncScope())
+        let pending = try await temp.database.pendingSyncChanges(scope: scope, limit: 10, table: SyncTable.named("dub_takes"))
+        #expect(pending.allSatisfy { !SyncMapping.isDeleted($0.wire) })
+        #expect(await !audioExists(temp, same))
+    }
+
+    /// Review 13 #9: a take of a legacy set with no key ('' in dub_takes)
+    /// reads that set's spoken language, not the video's.
+    @Test func aTakeOfASetWithNoKeyReadsThatSetsLanguage() async throws {
+        let temp = try await TempDatabase()
+        let id = try await temp.seedVideo()
+        let raw = try SQLiteConnection(path: temp.path.path)
+        try raw.execute("""
+            INSERT INTO transcripts (video_id, language, is_translation, start_time, end_time, text, transcription_key)
+            VALUES (?, 'pt', 0, 0, 2, 'Um', NULL)
+            """, [.integer(id)])
+        try raw.execute("UPDATE videos SET language = 'en' WHERE id = ?", [.integer(id)])
+        let same = try await take(temp, videoID: id, language: "pt-BR", start: 0, key: "")
+        let removed = try await temp.database.removeSameLanguageDubTakes()
+        #expect(removed.map(\.spoken) == ["pt"])
+        #expect(removed.first?.takes == 1)
+        #expect(await !audioExists(temp, same))
+    }
+
+    /// Review 13 #1: a generated video's timeline can be reopened in the
+    /// Builder, so the takes it plays stay.
+    @Test func aTakeAGeneratedVideosTimelinePlaysIsKept() async throws {
+        let temp = try await TempDatabase()
+        let id = try await temp.seedVideo()
+        try await original(temp, videoID: id, language: "en")
+        let used = try await take(temp, videoID: id, language: "en-US", start: 0)
+        let raw = try SQLiteConnection(path: temp.path.path)
+        let clip = Fixtures.timelineClip(sceneID: nil, duration: 2)
+        var document = Fixtures.timelineDocument(clips: [clip])
+        document.dubLines = [DubLine(clipUID: clip.uid, speakerKey: "host", voice: used.voice, text: used.text,
+                                     sourceStart: 0, sourceEnd: 2, start: 0, duration: 2, takeSource: used.source,
+                                     takeID: used.id)]
+        let json = String(decoding: try JSONEncoder().encode(document), as: UTF8.self)
+        try raw.execute("INSERT INTO generated_videos (path, timeline_json) VALUES ('/private/tmp/out.mp4', ?)", [.text(json)])
+        let removed = try await temp.database.removeSameLanguageDubTakes()
+        #expect(removed.first?.takes == 0 && removed.first?.keptReferenced == 1)
+        #expect(await audioExists(temp, used))
     }
 }

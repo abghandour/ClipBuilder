@@ -104,6 +104,7 @@ nonisolated enum DubPreparation {
         var rows: [UUID: [TranscriptRow]] = [:]
         var turns: [UUID: [SpeakerTurn]] = [:]
         var choices: [String] = []
+        var alreadySpoken: [String] = []
         for videoID in clipsByVideo.keys.sorted() {
             try Task.checkCancellation()
             let clips = clipsByVideo[videoID] ?? []
@@ -115,10 +116,21 @@ nonisolated enum DubPreparation {
                     guard let start = clip.sourceStart, let end = clip.sourceEnd, end > start else { return nil }
                     return start..<end
                 }, language: settings.language, ai: ai, database: database, onDevice: onDevice, log: { log($0) })
+            // Every line of this video is already spoken in the dub
+            // language: its own speech plays, nothing is translated.
+            if translated.isEmpty {
+                log("\(file) is already spoken in \(settings.language): not dubbed")
+                alreadySpoken.append(file)
+                continue
+            }
             let roster = try await database.fetchVideoPeople(videoID: videoID)
             for person in roster where !person.key.isEmpty && !choices.contains(person.key) { choices.append(person.key) }
             let speakers = DubPlanning.namingTurns(try await database.fetchSpeakerTurns(videoID: videoID), roster: roster)
             for clip in clips { rows[clip.uid] = translated; turns[clip.uid] = speakers }
+        }
+        if rows.isEmpty, !alreadySpoken.isEmpty {
+            throw ScriptError.invalid("Nothing to dub: \(alreadySpoken.joined(separator: ", ")) "
+                + (alreadySpoken.count == 1 ? "is" : "are") + " already spoken in \(settings.language).")
         }
         let people = try await database.fetchPeople()
         let genders = Dictionary(uniqueKeysWithValues: people.map { ($0.key, DubVoiceGender.inferred(from: $0.descriptor)) })

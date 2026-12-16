@@ -229,10 +229,28 @@ nonisolated enum VideoRecipes {
         return "\(cleaned) \(index)"
     }
 
+    /// A copy never carries a retired key (`RecipeFields.retiredKeys`), so
+    /// an older teammate never applies one from it.
     static func duplicate(_ recipe: VideoRecipe, in recipes: [VideoRecipe], now: Date = Date()) -> VideoRecipe {
-        VideoRecipe(name: uniqueName(recipe.name + " copy", in: recipes), kind: recipe.kind, kinds: recipe.kinds, version: 1,
-                    description: recipe.description, settings: recipe.settings, asks: recipe.asks,
+        let asks = recipe.asks?.filter { !RecipeFields.retiredKeys.contains($0) }
+        return VideoRecipe(name: uniqueName(recipe.name + " copy", in: recipes), kind: recipe.kind, kinds: recipe.kinds, version: 1,
+                    description: recipe.description, settings: recipe.settings.filter { !RecipeFields.retiredKeys.contains($0.key) },
+                    asks: asks?.isEmpty == true ? nil : asks,
                     moments: recipe.moments, sourceReel: recipe.sourceReel, createdAt: now)
+    }
+
+    /// Saving `edited` over `saved` is a new version only when what the
+    /// recipe sets or asks changes. Dropping a retired key alone is not:
+    /// the sheet never writes one, so every older recipe would otherwise
+    /// go up a version on its first save.
+    static func bumpsVersion(from saved: VideoRecipe, to edited: VideoRecipe) -> Bool {
+        func live(_ settings: [String: JSONSetting]) -> [String: JSONSetting] {
+            settings.filter { !RecipeFields.retiredKeys.contains($0.key) }
+        }
+        func live(_ asks: [String]?) -> [String] {
+            (asks ?? []).filter { !RecipeFields.retiredKeys.contains($0) }
+        }
+        return live(saved.settings) != live(edited.settings) || live(saved.asks) != live(edited.asks)
     }
 
     /// Fields a recipe never carries: the preset exclusions except the AI

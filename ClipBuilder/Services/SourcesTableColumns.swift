@@ -21,6 +21,27 @@ nonisolated enum SourcesTableColumns {
         return hasAbsurdWidth(json: data) ? TableColumnCustomization<Row>() : customization
     }
 
+    /// The defaults key `AnalyzeView` keeps the layout under.
+    static let defaultsKey = "sources.table.columns"
+
+    /// Drops a stored layout with an absurd width from `defaults` before any
+    /// Table reads it (review13 #8): reset after the Table is built, AppKit
+    /// keeps the columns it already laid out and writes them back. Reads one
+    /// small value; returns true when it removed one.
+    @discardableResult
+    static func dropAbsurdStoredLayout(in defaults: UserDefaults = .standard, key: String = defaultsKey) -> Bool {
+        let data: Data
+        switch defaults.object(forKey: key) {
+        case let stored as Data: data = stored
+        case let stored as String: data = Data(stored.utf8)
+        case nil: return false
+        default: data = Data()
+        }
+        guard hasAbsurdWidth(json: data) else { return false }
+        defaults.removeObject(forKey: key)
+        return true
+    }
+
     /// True when the encoded customization holds a `currentWidth` that no
     /// real layout produces. Unreadable JSON counts as absurd.
     static func hasAbsurdWidth(json data: Data) -> Bool {

@@ -306,43 +306,52 @@ extension Database {
     /// has and a copy they learned themselves would come back. Caller holds a
     /// transaction.
     func deleteVoiceProfiles(where predicate: String, _ values: [SQLValue]) throws {
-        if let scope = try syncScope() {
-            /// Rows of `name` matching `filter` that still wait for a shared identity.
-            func unsettled(_ name: String, _ filter: String) throws -> [SQLRow] {
-                try connection.query("""
-                    SELECT * FROM \(name) WHERE (\(filter)) AND substr(sync_id, 15, 1) != '5'
-                        AND sync_id IN (SELECT sync_id FROM sync_outbox WHERE "table" = '\(name)')
-                        AND sync_id NOT IN (SELECT sync_id FROM sync_wire_rows WHERE "table" = '\(name)')
-                    """, values)
-            }
-            if try !unsettled("voice_profiles", predicate).isEmpty {
-                try connection.execute("UPDATE sync_control SET suspended = 1 WHERE id = 1")
-                // The voice's identity is built on its video's, so a video that
-                // has not been pushed either takes its shared identity first.
-                let videos = try SyncTable.named("videos"), voices = try SyncTable.named("voice_profiles")
-                /// As in canonicalizeSyncIdentities: a row that cannot take
-                /// its shared identity is skipped, never a reason to fail
-                /// the caller's delete, merge or speaker map.
-                func settle(_ row: SQLRow, _ table: SyncTable) throws {
-                    try connection.execute("SAVEPOINT voice_identity_row")
-                    do {
-                        try canonicalizeSyncIdentity(of: row, table: table, scope: scope)
-                        try connection.execute("RELEASE voice_identity_row")
-                    } catch {
-                        try connection.execute("ROLLBACK TO voice_identity_row")
-                        try connection.execute("RELEASE voice_identity_row")
-                        if error is CancellationError { throw error }
-                        NSLog("Team Sync: skipping identity in %@: %@", table.name, error.localizedDescription)
-                    }
-                }
-                for row in try unsettled("videos", "id IN (SELECT video_id FROM voice_profiles WHERE \(predicate))") {
-                    try settle(row, videos)
-                }
-                for row in try unsettled("voice_profiles", predicate) { try settle(row, voices) }
-                try connection.execute("UPDATE sync_control SET suspended = 0 WHERE id = 1")
+        try settleSyncIdentities("voice_profiles", where: predicate, values)
+        try connection.execute("DELETE FROM voice_profiles WHERE \(predicate)", values)
+    }
+
+    /// Before a synced delete: rows of `name` matching `predicate` that still
+    /// wait for their shared identity (queued here, never pushed, random id)
+    /// take it now, their videos first, since a child's identity is built on
+    /// its video's. The delete then queues the tombstone under the id a
+    /// teammate's copy carries; under the random id it would name a row no
+    /// teammate has. A row that cannot take its identity is skipped, as in
+    /// `canonicalizeSyncIdentities`, never a reason to fail the caller's
+    /// delete. Nothing to do on an unbound library. Caller holds a
+    /// transaction.
+    func settleSyncIdentities(_ name: String, where predicate: String, _ values: [SQLValue]) throws {
+        guard let scope = try syncScope() else { return }
+        /// Rows of `table` matching `filter` that still wait for a shared identity.
+        func unsettled(_ table: String, _ filter: String) throws -> [SQLRow] {
+            try connection.query("""
+                SELECT * FROM \(table) WHERE (\(filter)) AND substr(sync_id, 15, 1) != '5'
+                    AND sync_id IN (SELECT sync_id FROM sync_outbox WHERE "table" = '\(table)')
+                    AND sync_id NOT IN (SELECT sync_id FROM sync_wire_rows WHERE "table" = '\(table)')
+                """, values)
+        }
+        guard try !unsettled(name, predicate).isEmpty else { return }
+        try connection.execute("UPDATE sync_control SET suspended = 1 WHERE id = 1")
+        let table = try SyncTable.named(name)
+        func settle(_ row: SQLRow, _ table: SyncTable) throws {
+            try connection.execute("SAVEPOINT settle_identity_row")
+            do {
+                try canonicalizeSyncIdentity(of: row, table: table, scope: scope)
+                try connection.execute("RELEASE settle_identity_row")
+            } catch {
+                try connection.execute("ROLLBACK TO settle_identity_row")
+                try connection.execute("RELEASE settle_identity_row")
+                if error is CancellationError { throw error }
+                NSLog("Team Sync: skipping identity in %@: %@", table.name, error.localizedDescription)
             }
         }
-        try connection.execute("DELETE FROM voice_profiles WHERE \(predicate)", values)
+        if table.references["video_id"] == "videos" {
+            let videos = try SyncTable.named("videos")
+            for row in try unsettled("videos", "id IN (SELECT video_id FROM \(name) WHERE \(predicate))") {
+                try settle(row, videos)
+            }
+        }
+        for row in try unsettled(name, predicate) { try settle(row, table) }
+        try connection.execute("UPDATE sync_control SET suspended = 0 WHERE id = 1")
     }
 
     /// Home is one shared project per profile: every Mac's Home carries the
@@ -549,6 +558,8 @@ extension Database {
         guard !rows.isEmpty else { return false }
         guard try syncScope() == scope else { throw SyncError.scopeMismatch }
         var dubFilesToRemove: [String] = []
+        /// The takes a teammate's tombstone removed here, by audio file.
+        var removedTakes: [String: Set<String>] = [:]
         let changed = try connection.transaction {
             var changed = false
             var fightVideos = Set<Int64>()
@@ -744,12 +755,18 @@ extension Database {
                         continue
                     }
                     if try !connection.query("SELECT 1 FROM \(table.name) WHERE sync_id = ?", [.text(id)]).isEmpty { changed = true }
-                    if table.name == "dub_takes", let file = try connection.query(
-                        "SELECT audio_file FROM dub_takes WHERE sync_id = ?", [.text(id)]).first?["audio_file"]?.stringValue {
+                    if table.name == "dub_takes", let take = try connection.query(
+                        "SELECT id, audio_file FROM dub_takes WHERE sync_id = ?", [.text(id)]).first,
+                       let file = take["audio_file"]?.stringValue {
                         dubFilesToRemove.append(file)
+                        if let takeID = take["id"]?.stringValue { removedTakes[file, default: []].insert(takeID) }
                     } else if table.name == "videos", let videoID = try connection.query(
                         "SELECT id FROM videos WHERE sync_id = ?", [.text(id)]).first?["id"]?.intValue {
-                        dubFilesToRemove += try dubTakeAudioFiles(videoIDs: [videoID])
+                        for take in try connection.query("SELECT id, audio_file FROM dub_takes WHERE video_id = ?", [.integer(videoID)]) {
+                            guard let file = take["audio_file"]?.stringValue else { continue }
+                            dubFilesToRemove.append(file)
+                            if let takeID = take["id"]?.stringValue { removedTakes[file, default: []].insert(takeID) }
+                        }
                     }
                     try connection.execute("DELETE FROM \(table.name) WHERE sync_id = ?", [.text(id)])
                 } else {
@@ -866,7 +883,10 @@ extension Database {
             for videoID in fightVideos { try rebindFightCorrections(videoID: videoID, before: fightRowsBefore) }
             return changed
         }
-        try deleteDubTakeAudioFiles(dubFilesToRemove)
+        // A teammate's delete removes the row, but the audio goes only when
+        // no row here still names it and no document saved on this Mac
+        // still plays the take.
+        try deleteDubTakeAudioFiles(try unusedDubTakeFiles(dubFilesToRemove, removedTakes: removedTakes))
         return changed
     }
 

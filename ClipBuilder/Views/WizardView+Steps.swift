@@ -105,6 +105,7 @@ extension WizardView {
             GeometryReader { page in
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.spaceL) {
+                    NanoOpenNoticeBar(target: .full)
                     stepTabs(flow: flow, pageHeight: page.size.height)
                         .id("steps")
                     // As in Express: once takes are kept, the summary and Generate
@@ -225,19 +226,32 @@ extension WizardView {
         }
     }
 
+    /// Live settings as the wizard would hold them after a recipe writes them.
+    var recipeProjected: ([String: JSONSetting]) -> [String: JSONSetting] {
+        { [recipeCurrent, pastedSnapshot] fields in
+            AISettingsPreferences.wizardHeld(fields, current: recipeCurrent, pasted: !pastedSnapshot.isEmpty,
+                                             lipSyncKey: { LipSyncService.rememberedKeyState })
+        }
+    }
+
+    /// The wizard's own defaults: nothing saved, the profile's format and pacing.
+    func recipeDefaultFields() -> [String: JSONSetting] {
+        VideoRecipes.recipeFields(AISettingsPreferences.wizard(defaults: Self.emptyDefaults, profile: store.activeProfile))
+    }
+
+    /// The shelf's view of the settings: what Load Recipe would ask about.
+    var recipeModel: RecipeShelfModel {
+        RecipeShelfModel(store: store, express: false, current: recipeCurrent, comparedKeys: nil,
+                         projected: recipeProjected, defaults: recipeDefaultFields)
+    }
+
     /// The recipe header above the settings, or its footer under them.
     func recipeShelf(_ part: RecipeShelf.Part) -> some View {
         RecipeShelf(part: part, express: false, current: recipeCurrent,
                     runVideoIDs: recipeRunVideoIDs, write: writeRecipeSettings, buttonsInHeader: false,
                     live: { recipeCurrent },
-                    projected: { [recipeCurrent, pastedSnapshot] fields in
-                        AISettingsPreferences.wizardHeld(fields, current: recipeCurrent, pasted: !pastedSnapshot.isEmpty,
-                                                         lipSyncKey: { LipSyncService.rememberedKeyState })
-                    },
-                    defaults: { [profile = store.activeProfile] in
-                        // The wizard's own defaults: nothing saved, the profile's format and pacing.
-                        VideoRecipes.recipeFields(AISettingsPreferences.wizard(defaults: Self.emptyDefaults, profile: profile))
-                    },
+                    projected: recipeProjected,
+                    defaults: recipeDefaultFields,
                     preview: {
                         // Live, not the value the shelf was drawn with.
                         guard openInEditorEnabled else { return }

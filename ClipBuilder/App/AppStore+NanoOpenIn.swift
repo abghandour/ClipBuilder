@@ -1,0 +1,123 @@
+import Foundation
+
+/// One line a wizard tab shows after loading Nano's reel, about what it
+/// could not take.
+nonisolated struct NanoOpenNotice: Equatable, Sendable {
+    var target: NanoOpenIn.Target
+    var text: String
+}
+
+/// Nano step 4's Open In (docs/Nano-Open-In-Plan.md). Nano hands the reel
+/// over as `pendingNanoOpen`; the Express or Full tab, which owns its
+/// settings, asks before replacing work of its own and then loads it with
+/// the writes below.
+extension AppStore {
+    /// The split button: the main part and Builder open the Builder as
+    /// before; Express and Full switch tabs and hand the reel over.
+    func nanoOpenIn(_ target: NanoOpenIn.Target) {
+        guard target != .builder else { nanoMake(.openInEditor); return }
+        guard let projectID = activeProjectID, let video = nano.video, !nano.draft.clips.isEmpty else { return }
+        guard !isWizardRunning else {
+            presentNotice("Open In", "Wait for the reel being made to finish, then open it in the AI Wizard.")
+            return
+        }
+        nano.playback.pause()
+        cancelGenerateCheck(panels: [.nano])
+        let headline = nanoHeadline
+        let clips = nano.draft.clips
+        nanoOpenNotice = nil
+        pendingNanoOpen = NanoOpenIn.Request(target: target, profileName: activeProfile.profileName, projectID: projectID,
+            videoID: video.id, videoPath: video.path ?? "", videoName: video.filename,
+            recipeID: nano.settings.recipeID, settings: nano.settings, passages: NanoOpenIn.passages(clips),
+            title: NanoPlan.title(clips: clips, words: nano.words, headline: headline), headline: headline,
+            overlayDesign: nanoOverlayKey(videoID: video.id)?.design ?? [])
+        wizardMode = target == .express ? .express : .full
+    }
+
+    /// Cancel in the target tab's question: back to Nano, nothing loaded.
+    func nanoOpenCancelled() {
+        pendingNanoOpen = nil
+        wizardMode = .nano
+    }
+
+    /// The request is still for the profile and project on screen.
+    func nanoOpenIsCurrent(_ request: NanoOpenIn.Request) -> Bool {
+        request.profileName == activeProfile.profileName && request.projectID == activeProjectID
+    }
+
+    // MARK: Express
+
+    /// What Express already holds for the video: its transcript picks and
+    /// how many other items its reel has. Nil when it could not be read.
+    func nanoExpressFootage(_ request: NanoOpenIn.Request) async -> (picks: [TranscriptPick], otherReelItems: Int)? {
+        guard let database else { return nil }
+        let generation = profileGeneration
+        await flushMiniReel()
+        do {
+            let picks = try await database.fetchTranscriptPicks(projectID: request.projectID, videoID: request.videoID)
+            let reel = try await database.fetchExpressReelItems(projectID: request.projectID, videoID: request.videoID)
+            return (picks, reel.count { $0.kind != .transcript })
+        } catch {
+            if generation == profileGeneration { presentError("Could not read Express's selections", error) }
+            return nil
+        }
+    }
+
+    /// Nano's passages become the video's Express transcript picks, in
+    /// order. What Express held of the old picks (the loaded run, its Undo
+    /// steps) goes, and the Transcript section reloads; the reel follows it.
+    func nanoWriteExpressPicks(_ request: NanoOpenIn.Request) async -> Bool {
+        guard let database, nanoOpenIsCurrent(request), !isWizardRunning, !miniEditsBlocked else { return false }
+        let generation = profileGeneration
+        await flushMiniReel()
+        guard generation == profileGeneration, nanoOpenIsCurrent(request) else { return false }
+        do {
+            _ = try await database.replaceTranscriptPicks(projectID: request.projectID, videoID: request.videoID,
+                                                          ranges: request.passages)
+        } catch {
+            if generation == profileGeneration { presentError("Could not load Nano's passages into Express", error) }
+            return false
+        }
+        guard generation == profileGeneration else { return false }
+        // Undo steps name the picks that were replaced.
+        forgetAllMiniUndo()
+        cancelMiniFootageLoad()
+        MiniWizardRunCache.invalidateTranscripts(&miniRuns, videoIDs: [request.videoID])
+        miniFootageRevision &+= 1
+        refreshMiniReelSections(videoID: request.videoID)
+        appendLog(\.wizardLog, ["Express: loaded \(request.passages.count) passages from Nano."])
+        return true
+    }
+
+    // MARK: Full
+
+    /// Nano's reel as a kept selection of the Full wizard (Take 1 is the
+    /// reel's plan), made the active one. Returns its id.
+    func nanoSaveFullSelection(_ request: NanoOpenIn.Request) async -> Int64? {
+        guard let database, nanoOpenIsCurrent(request), !isWizardRunning,
+              let video = videos.first(where: { $0.id == request.videoID }) else { return nil }
+        let generation = profileGeneration
+        let reel = NanoReelRequest(projectID: request.projectID, video: video,
+                                   clips: request.passages.map { NanoClip(start: $0.lowerBound, end: $0.upperBound) },
+                                   settings: request.settings, title: request.title,
+                                   headline: NanoOpenIn.fullPlanHeadline(request))
+        var options = nanoOptions(request.settings, video: video)
+        options.projectID = request.projectID
+        do {
+            _ = try? await wizardSelectionSaveTask?.value
+            let id = try await database.nanoFullSelection(reel, name: NanoOpenIn.fullSelectionName(request),
+                                                          options: options.step1)
+            guard generation == profileGeneration, nanoOpenIsCurrent(request) else { return nil }
+            // The passages' scenes may be new library rows.
+            await refreshAllNow()
+            await refreshWizardSelections()
+            guard generation == profileGeneration else { return nil }
+            activeWizardSelectionID = id
+            appendLog(\.wizardLog, ["AI Wizard: loaded Nano's reel as the selection “\(NanoOpenIn.fullSelectionName(request))”."])
+            return id
+        } catch {
+            if generation == profileGeneration { presentError("Could not load Nano's reel into the AI Wizard", error) }
+            return nil
+        }
+    }
+}

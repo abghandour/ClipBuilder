@@ -96,4 +96,39 @@ struct DubTranslationGateTests {
         }
         #expect(stub.calls().isEmpty)
     }
+    /// Review 13 #5: lines already spoken in the dub language are not
+    /// translated (nothing is asked, no failure); another video in the same
+    /// timeline, spoken in another language, still is.
+    @Test func linesAlreadySpokenInTheDubLanguageAreSkippedWithoutTranslating() async throws {
+        let temp = try await TempDatabase()
+        let english = try await seed(temp)
+        let stub = CaptionTranslationStub()
+        let rows = try await DubTranslationGate.ensure(videoID: english, file: "interview.mp4", ranges: [0..<5],
+            language: "en-US", ai: stub.service { _, _ in Issue.record("translated into the spoken language"); return "" },
+            database: temp.database,
+            onDevice: { _, _ in Issue.record("asked Apple Translation for the spoken language"); return [:] })
+        #expect(rows.isEmpty)
+        #expect(stub.calls().isEmpty)
+
+        let portuguese = try await temp.seedVideo()
+        try await temp.database.replaceTranscripts(videoID: portuguese, transcriptionKey: "pt-set", language: "pt",
+            isTranslation: false, segments: [.init(start: 0, end: 2, text: "Um", words: nil)], provider: "fixture", model: nil)
+        let translated = try await DubTranslationGate.ensure(videoID: portuguese, file: "other.mp4", ranges: [0..<2],
+            language: "en-US", ai: stub.service(), database: temp.database,
+            onDevice: { rows, _ in Dictionary(uniqueKeysWithValues: rows.map { ($0.id, "One") }) })
+        #expect(translated.map(\.text) == ["One"])
+        #expect(translated.allSatisfy { $0.language == "en-US" && $0.isTranslation })
+    }
+
+    @Test func theBatchedTranslatorNeverTranslatesIntoTheSpokenLanguage() async throws {
+        let temp = try await TempDatabase()
+        let id = try await seed(temp)
+        let stub = CaptionTranslationStub()
+        let originals = try await temp.database.fetchTranscripts(videoID: id).filter { !$0.isTranslation }
+        let outcome = try await TranscriptTranslator.translateBatched(videoID: id, originals: originals, target: "en-GB",
+            ai: stub.service(), database: temp.database,
+            onDevice: { _, _ in Issue.record("asked Apple Translation for the spoken language"); return [:] })
+        #expect(outcome.segments == 0)
+        #expect(stub.calls().isEmpty)
+    }
 }

@@ -8,7 +8,10 @@ actor SyncEngine {
     /// because released 1.177 only syncs with exactly 18 (user decision,
     /// December 15, 2026). Schema 19's only addition, `transcript_reviews`
     /// (migration 20261215120000), is already applied there, so 18 has
-    /// everything this client syncs. Raise to 19 with the server's bump.
+    /// everything this client syncs. The gate confirms that before binding
+    /// (`SyncSchemaGate.admit` probes `transcript_reviews`), so a schema-18
+    /// server without it is `serverNotReady`, not a failure mid-cycle.
+    /// Raise to 19 with the server's bump.
     static let requiredServerSchemaVersion = 18
 
     enum Status: Sendable, Equatable {
@@ -59,8 +62,8 @@ actor SyncEngine {
         changedTables = []
         do {
             // Gate before binding, queue seeding, acknowledgements or applies.
-            try SyncSchemaGate.check(try await client.serverSchema(), client: Self.understoodSchemaVersion,
-                                      requiredServer: Self.requiredServerSchemaVersion)
+            try await client.admitSync(client: Self.understoodSchemaVersion,
+                                       requiredServer: Self.requiredServerSchemaVersion)
             try Task.checkCancellation()
             try await database.bindSync(to: scope)
             try await database.canonicalizeSyncIdentities(scope: scope)

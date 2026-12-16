@@ -43,6 +43,10 @@ final class TeamSyncState {
     /// current copy, never this Mac's stale one.
     private(set) var pulledProfileID: UUID?
     var attaching = false
+    /// A sync is running, starting, attaching or held for a profile
+    /// replacement: one-time passes over the library wait
+    /// (`AppStore.removeSameLanguageTranslations`).
+    var cycleInFlight: Bool { syncing || attaching || automaticCycle != nil || replacingProfile }
     private var profileReplacements = 0
     var replacingProfile: Bool { profileReplacements > 0 }
     var titlebarMode: TeamSyncTitlebarMode {
@@ -235,8 +239,8 @@ final class TeamSyncState {
             guard let self else { throw CancellationError() }
             log("Preparing brand knowledge…")
             let client = try await self.session().client()
-            try SyncSchemaGate.check(try await client.serverSchema(), client: SyncEngine.understoodSchemaVersion,
-                                      requiredServer: SyncEngine.requiredServerSchemaVersion)
+            try await client.admitSync(client: SyncEngine.understoodSchemaVersion,
+                                       requiredServer: SyncEngine.requiredServerSchemaVersion)
             try Task.checkCancellation()
             guard store.profileGeneration == capturedGeneration else { throw CancellationError() }
             try await db.bindSync(to: scope)

@@ -14,8 +14,14 @@ nonisolated enum DubTranslationGate {
         func inRange(_ row: TranscriptRow) -> Bool {
             ranges.contains { row.startTime < $0.upperBound && row.endTime > $0.lowerBound }
         }
-        let originals = rows.filter { !$0.isTranslation && inRange($0) }
-        let key = originals.first?.transcriptionKey ?? rows.first?.transcriptionKey
+        let heard = rows.filter { !$0.isTranslation && inRange($0) }
+        let key = heard.first?.transcriptionKey ?? rows.first?.transcriptionKey
+        // Lines already spoken in the dub language are not dubbed or
+        // translated: their own speech plays (review13 #5). Only those
+        // lines are left out, so a video with lines in two languages still
+        // dubs the others.
+        let originals = heard.filter { !SameLanguageTranslations.isSame(language, spoken: $0.language) }
+        if originals.isEmpty, !heard.isEmpty { return [] }
         func translations(_ rows: [TranscriptRow]) -> [TranscriptRow] {
             rows.filter {
                 $0.isTranslation && $0.language == language && $0.provider != "original"

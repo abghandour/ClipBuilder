@@ -185,4 +185,33 @@ extension PodcastHighlightTimelineTests {
             #expect(!tag.text.contains(person.descriptor))
         }
     }
+    /// Review 13 #4: a VIP focus highlight with B-roll on and no
+    /// instructions stays on the VIP: cuts handed in or planned are not
+    /// laid over it.
+    @Test func vipFocusWithoutInstructionsAddsNoCutaways() throws {
+        var video = Fixtures.video()
+        video.podcastLayout = "grid"
+        let tiles = [PodcastTile(index: 0, x: 0, y: 0, w: 0.5, h: 1, personKey: "ann"),
+                     PodcastTile(index: 1, x: 0.5, y: 0, w: 0.5, h: 1, personKey: "bob")]
+        video.podcastTilesJSON = String(decoding: try JSONEncoder().encode(tiles), as: UTF8.self)
+        let turns = [SpeakerTurn(videoID: 1, start: 0, end: 4, cluster: 0, confidence: 1, personKey: "ann", tile: 0),
+                     SpeakerTurn(videoID: 1, start: 4, end: 10, cluster: 1, confidence: 1, personKey: "bob", tile: 1)]
+        let roster = [VideoPersonRecord(videoID: video.id, personID: 2, key: "bob", name: "Bob",
+            descriptor: "", portraitAt: 0, portraitBox: nil, vip: true)]
+        let segments = [TranscriptSegment(start: 0, end: 10, text: "A full exchange.", words: nil)]
+        let candidate = HighlightCandidate(sourceStart: 0, sourceEnd: 10, title: "Test", reason: "Test", score: 8,
+                                           kind: .whole, speakerKeys: ["ann", "bob"])
+        var options = WizardOptions()
+        options.framing = Framing(subject: .vipFocus)
+        options.useBRoll = true
+        #expect(PodcastHighlightBRollPlacement.resolvedFraming(candidate: candidate, video: video, roster: roster,
+                                                               turns: turns, options: options) == .vip)
+        let cut = PodcastHighlightBRollPlanner.Cut(source: .reaction(tile: 1), sourceStart: 1, start: 1, duration: 3, reason: "VIP reaction")
+        for planned in [[cut], nil] as [[PodcastHighlightBRollPlanner.Cut]?] {
+            let document = PodcastHighlightTimeline.build(candidate: candidate, video: video, scenes: [], turns: turns,
+                roster: roster, segments: segments, layouts: ScreenCropStore.builtIn, settings: RenderSettings(),
+                options: options, plannedCuts: planned, tagText: [:], log: { _ in })
+            #expect(!document.videoTrack.contains { $0.isCutaway })
+        }
+    }
 }

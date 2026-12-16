@@ -391,10 +391,23 @@ private struct NanoMakeBar: View {
                     Text("Watch Rough Cut").lineLimit(1).frame(maxWidth: .infinity)
                 }
                 .help("A quick plain render to check the framing in motion")
-                Button { store.nanoMake(.openInEditor) } label: {
-                    Label("Open in Builder", systemImage: "hammer").lineLimit(1).frame(maxWidth: .infinity)
+                // Open In (docs/Nano-Open-In-Plan.md): the main part opens the
+                // Builder, the menu also sets the reel up in Express or Full.
+                SplitActionButton(title: "Open in Builder", icon: "hammer", fullWidth: true,
+                                  help: NanoOpenIn.Target.builder.help,
+                                  menuHelp: "Open this reel in the Builder, AI Wizard Express or the Full AI Wizard",
+                                  menuAccessibilityLabel: "Open In") {
+                    Section("Open In") {
+                        ForEach(NanoOpenIn.Target.allCases) { target in
+                            Button { store.nanoOpenIn(target) } label: {
+                                Label(target.title, systemImage: target.systemImage).lineLimit(1).fixedSize()
+                            }
+                            .help(target.help)
+                        }
+                    }
+                } action: {
+                    store.nanoOpenIn(.builder)
                 }
-                .help("Open this reel as a timeline in the Builder, to change anything else")
             }
             .disabled(empty || busy || store.isWizardRunning)
         }

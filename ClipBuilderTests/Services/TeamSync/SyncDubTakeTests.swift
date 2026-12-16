@@ -116,4 +116,97 @@ struct SyncDubTakeTests {
             #expect(changes.count == 1)
         }
     }
+    /// A take with its audio in `temp`'s dub-takes folder; `audioFile`
+    /// shares another take's file.
+    private func localTake(_ temp: TempDatabase, videoID: Int64, language: String, start: Double,
+                           audioFile: String? = nil) async throws -> DubTake {
+        let source = DubTakeSource(videoID: videoID, transcriptionKey: "k", rowStart: start, rowEnd: start + 2,
+                                   language: language, text: "Line \(start)")
+        let settings = ElevenLabsSettings()
+        let id = DubTake.key(videoHash: "shared-video", source: source, voice: "elevenlabs:v", settings: settings)
+        let take = DubTake(id: id, source: source, speakerKey: "host", text: source.text, voice: "elevenlabs:v",
+                           model: settings.model, settingsHash: DubTake.settingsHash(settings),
+                           audioFile: audioFile ?? id + ".caf", alignment: nil, edited: false)
+        try await temp.database.upsertDubTake(take)
+        try await writeAudio(temp, take.audioFile)
+        return take
+    }
+
+    private func writeAudio(_ temp: TempDatabase, _ file: String) async throws {
+        let folder = await temp.database.dubTakesDirectory
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(file)
+        if !FileManager.default.fileExists(atPath: url.path) { try Data("paid audio".utf8).write(to: url) }
+    }
+
+    private func audioExists(_ temp: TempDatabase, _ file: String) async -> Bool {
+        let folder = await temp.database.dubTakesDirectory
+        return FileManager.default.fileExists(atPath: folder.appendingPathComponent(file).path)
+    }
+
+    private func takeIDs(_ temp: TempDatabase) throws -> Set<String> {
+        Set(try SQLiteConnection(path: temp.path.path).query("SELECT id FROM dub_takes").compactMap { $0["id"]?.stringValue })
+    }
+
+    /// Review 13 #1, two Macs through SyncEngine. Mac A's same-language
+    /// pass removes its own copies only; Mac B, whose saved timeline plays
+    /// one of them, keeps every row and file. A delete that does reach B
+    /// (an older build's) removes the rows, but an audio file goes only
+    /// when no row left names it and no saved timeline there plays it.
+    @Test func sameLanguageTakeCleanupStaysOnItsMacAndATombstoneSparesUsedAudio() async throws {
+        let a = try await TempDatabase(), b = try await TempDatabase(), c = try await TempDatabase()
+        let server = StubSyncServer(), scope = SyncScope(teamID: UUID(), profileID: UUID())
+        func sync(_ mac: TempDatabase) async throws {
+            try await SyncEngine(database: mac.database, client: server.client(), scope: scope).sync()
+        }
+        let videoA = try await a.seedVideo()
+        try await a.database.replaceTranscripts(videoID: videoA, transcriptionKey: "k", language: "pt", isTranslation: false,
+            segments: [.init(start: 0, end: 2, text: "Um", words: nil), .init(start: 2, end: 4, text: "Dois", words: nil),
+                       .init(start: 4, end: 6, text: "Três", words: nil)], provider: "apple", model: "m")
+        try await sync(a)
+        try await sync(b)
+        let rawB = try SQLiteConnection(path: b.path.path)
+        let videoB = try #require(try rawB.query("SELECT id FROM videos").first?["id"]?.intValue)
+
+        // B dubbed into pt-BR before 2026-12-15 and saved a timeline with T.
+        let used = try await localTake(b, videoID: videoB, language: "pt-BR", start: 0)
+        let shared = try await localTake(b, videoID: videoB, language: "pt-BR", start: 2)
+        let alone = try await localTake(b, videoID: videoB, language: "pt-BR", start: 4)
+        let english = try await localTake(b, videoID: videoB, language: "en", start: 2, audioFile: shared.audioFile)
+        let project = try await b.database.createProject(profileName: "Test", name: "Dubbed")
+        let clip = Fixtures.timelineClip(sceneID: nil, duration: 2)
+        var document = Fixtures.timelineDocument(clips: [clip])
+        document.dubLines = [DubLine(clipUID: clip.uid, speakerKey: "host", voice: used.voice, text: used.text,
+                                     sourceStart: 0, sourceEnd: 2, start: 0, duration: 2, takeSource: used.source, takeID: used.id)]
+        _ = try await b.database.createTimeline(projectID: project, name: "Dubbed",
+                                                documentJSON: String(decoding: try JSONEncoder().encode(document), as: UTF8.self))
+        try await sync(b)
+        try await sync(a)
+        let all: Set<String> = [used.id, shared.id, alone.id, english.id]
+        #expect(try takeIDs(a) == all)
+        for take in [used, shared, alone] { try await writeAudio(a, take.audioFile) }
+
+        // A has no timeline with them: its pass removes its copies only.
+        let removed = try await a.database.removeSameLanguageDubTakes()
+        #expect(removed.map(\.takes) == [3])
+        #expect(try takeIDs(a) == [english.id])
+        let rawA = try SQLiteConnection(path: a.path.path)
+        #expect(try rawA.query("SELECT 1 FROM sync_outbox WHERE \"table\" LIKE 'dub_%'").isEmpty)
+        try await sync(a)
+        try await sync(b)
+        #expect(await server.allRows(table: "dub_takes").allSatisfy { !SyncMapping.isDeleted($0) })
+        #expect(try takeIDs(b) == all)
+        for take in [used, shared, alone] { #expect(await audioExists(b, take.audioFile)) }
+
+        // A Mac that sends the deletes (a build without this fix).
+        try await sync(c)
+        let rawC = try SQLiteConnection(path: c.path.path)
+        try rawC.execute("DELETE FROM dub_takes WHERE id IN (?, ?, ?)", [.text(used.id), .text(shared.id), .text(alone.id)])
+        try await sync(c)
+        try await sync(b)
+        #expect(try takeIDs(b) == [english.id])
+        #expect(await audioExists(b, used.audioFile), "a saved timeline on B plays it")
+        #expect(await audioExists(b, shared.audioFile), "another take on B still names it")
+        #expect(await !audioExists(b, alone.audioFile))
+    }
 }

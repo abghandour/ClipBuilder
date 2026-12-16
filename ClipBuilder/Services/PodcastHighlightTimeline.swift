@@ -15,7 +15,11 @@ enum PodcastHighlightTimeline {
         let tiles = CropRecipePlanner.tiles(video: video, roster: roster)
         let sources = PodcastHighlightBRollPlanner.sources(videoID: video.id, range: candidate.sourceRange,
             speakerKeys: candidate.speakerKeys, turns: turns, roster: roster, scenes: scenes, segments: segments, people: people)
-        let cuts = options.useBRoll ? plannedCuts ?? PodcastHighlightBRollPlanner.plan(candidate: candidate, sources: sources, turns: turns,
+        // VIP focus without B-roll really set keeps the VIP on screen: no
+        // cutaways, planned here or handed in (review13 #4).
+        let keepsVIP = !options.requestsBRollBreaks && PodcastHighlightBRollPlacement.resolvedFraming(
+            candidate: candidate, video: video, roster: roster, turns: turns, options: options) == .vip
+        let cuts = options.useBRoll && !keepsVIP ? plannedCuts ?? PodcastHighlightBRollPlanner.plan(candidate: candidate, sources: sources, turns: turns,
             segments: segments, tiles: tiles, scenes: scenes, threshold: threshold, instructions: options.brollInstructions) : []
         builder.document = PodcastRecipeTimeline.build(subject: Framing.Subject.legacy(candidate.framing), video: video,
             range: candidate.sourceStart...candidate.sourceEnd, sourceScene: sourceScene,
@@ -26,6 +30,7 @@ enum PodcastHighlightTimeline {
             captionStyle: profile.renderCaptionStyle(id: options.captionStyleID), profile: profile, imageAspects: imageAspects)
         if builder.document.videoTrack.contains(where: { $0.framingPlan?.isComposed == true }) { return builder.document }
         guard options.useBRoll else { log("B-roll off"); return builder.document }
+        guard !keepsVIP else { log("B-roll: VIP focus keeps the VIP on screen."); return builder.document }
         add(cuts: cuts, to: builder, video: video, tiles: tiles, scenes: scenes, roster: roster, log: log)
         if cuts.isEmpty { log("B-roll: no suitable sources.") }
         return builder.document

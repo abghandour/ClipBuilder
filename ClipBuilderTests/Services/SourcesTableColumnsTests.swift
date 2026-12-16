@@ -48,4 +48,24 @@ struct SourcesTableColumnsTests {
         #expect(!SourcesTableColumns.hasAbsurdWidth(json: json("4000")))
         #expect(SourcesTableColumns.hasAbsurdWidth(json: Data("not json".utf8)))
     }
+    /// Review 13 #8: the stored layout is checked before any Table reads it.
+    @Test("an absurd stored layout is removed from the defaults; a sane one stays")
+    func storedLayoutDroppedBeforeTheTable() throws {
+        let name = "SourcesTableColumnsTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let key = SourcesTableColumns.defaultsKey
+        #expect(!SourcesTableColumns.dropAbsurdStoredLayout(in: defaults))
+        defaults.set(Data(sane.utf8), forKey: key)
+        #expect(!SourcesTableColumns.dropAbsurdStoredLayout(in: defaults))
+        #expect(defaults.data(forKey: key) == Data(sane.utf8))
+        defaults.set(Data(absurd.utf8), forKey: key)
+        #expect(SourcesTableColumns.dropAbsurdStoredLayout(in: defaults))
+        #expect(defaults.object(forKey: key) == nil)
+        defaults.set(absurd, forKey: key)
+        #expect(SourcesTableColumns.dropAbsurdStoredLayout(in: defaults))
+        #expect(defaults.object(forKey: key) == nil)
+        defaults.set(12, forKey: key)
+        #expect(SourcesTableColumns.dropAbsurdStoredLayout(in: defaults))
+    }
 }

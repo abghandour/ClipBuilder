@@ -20,12 +20,20 @@ struct AnalyzeView: View {
     /// The sort and the column order/visibility the user chose, kept on
     /// this Mac only (user defaults, not the profile).
     @AppStorage("sources.table.sort") private var storedSort = ""
-    @AppStorage("sources.table.columns") private var columnCustomization = TableColumnCustomization<SourceRow>()
+    @AppStorage(SourcesTableColumns.defaultsKey) private var columnCustomization = TableColumnCustomization<SourceRow>()
+    /// Bumped when a layout written while the table is up is dropped, so
+    /// the table is built again from its declared widths.
+    @State private var columnLayoutToken = 0
     /// Projects each source belongs to, for the inspector's Projects row.
     @State private var projectNames: [Int64: [String]] = [:]
     @State private var projectNamesVersion = 0
     @Environment(AppStore.self) private var store
     @Environment(\.workspacePageVisible) private var pageVisible
+
+    init() {
+        // Before the Table first reads the stored layout (review13 #8).
+        SourcesTableColumns.dropAbsurdStoredLayout()
+    }
 
     @State private var selection: Set<Int64> = []
     @State private var typeFocusVideoID: Int64?
@@ -1172,7 +1180,10 @@ struct AnalyzeView: View {
 
     private func dropAbsurdColumnLayout() {
         let sanitized = SourcesTableColumns.sanitized(columnCustomization)
-        if sanitized != columnCustomization { columnCustomization = sanitized }
+        guard sanitized != columnCustomization else { return }
+        columnCustomization = sanitized
+        // The live NSTableView keeps the widths it laid out; build it again.
+        columnLayoutToken += 1
     }
 
     private var table: some View {
@@ -1273,6 +1284,7 @@ struct AnalyzeView: View {
             .width(min: 420, ideal: 480)
             .customizationID("status")
         }
+        .id(columnLayoutToken)
         // Headers sort (click, click again to flip) and the sort is kept
         // across launches; columns reorder by dragging their headers and
         // show or hide from the header's context menu.

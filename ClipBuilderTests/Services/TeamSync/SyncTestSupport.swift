@@ -27,9 +27,13 @@ actor StubSyncServer {
     var afterPush: (@Sendable () async throws -> Void)?
     var beforePull: (@Sendable () async throws -> Void)?
     var beforePullTable = "wizard_lessons"
+    /// Tables this server answers 404 for, like a server whose migration
+    /// for them has not run.
+    var missingTables: Set<String> = []
 
     func setVersion(_ value: Int, minClient: Int? = nil) { version = value; minClientVersion = minClient }
     func setOffline(_ value: Bool) { offline = value }
+    func setMissing(_ tables: Set<String>) { missingTables = tables }
     func onNextPush(_ body: @escaping @Sendable () async throws -> Void) { afterPush = body }
     func onNextPull(table: String = "wizard_lessons", _ body: @escaping @Sendable () async throws -> Void) {
         beforePullTable = table
@@ -64,8 +68,13 @@ actor StubSyncServer {
         }
         let table = url.lastPathComponent
         guard SyncTable.all.contains(where: { $0.name == table }) else { throw SyncError.invalidRow("stub route") }
+        if missingTables.contains(table) {
+            return (Data(#"{"code":"PGRST205"}"#.utf8), HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+        }
         let query = Dictionary(uniqueKeysWithValues: (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [])
             .map { ($0.name, $0.value ?? "") })
+        // The schema gate's table probe: a read of no rows.
+        if request.httpMethod == "GET", query["limit"] == "0", query["order"] == nil { return (Data("[]".utf8), response) }
         if request.httpMethod == "POST" {
             guard query["on_conflict"] == "sync_id",
                   request.value(forHTTPHeaderField: "Prefer")?.contains("resolution=merge-duplicates") == true else {

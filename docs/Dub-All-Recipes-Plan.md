@@ -479,3 +479,85 @@ Against the tree after "Review 11 fixes".
   the VIP camera for manual cuts. `WizardPreviewCompositeTests` checks the
   Express preview with no cutaways. `VideoRecipeTests` checks that the
   retired key is not saved, and `WizardAssistantTests` checks the examples.
+
+### Review 13 fixes (December 15, 2026, nano-th review13)
+
+Against the tree after "Review 12 fixes".
+
+- **#1 Same-language dub takes are cleaned up on each Mac, not for the
+  team.** `removeSameLanguageDubTakes` deletes with the sync triggers
+  suspended and drops any waiting upload of the deleted rows, so no
+  tombstone goes out. Timelines are local, so only the Mac that holds
+  them can tell whether a take is still played. Each Mac decides from its
+  own references: saved timelines, the Builder's before-run copy, the
+  timelines of generated videos (Library reopens them), the open Builder
+  document, its autosave, and timeline saves still queued. The in-memory
+  ones can only keep a take. A teammate's tombstone that does arrive (from
+  a build without this fix) still removes the row in `applySyncRows`. Its
+  audio file is unlinked only when no `dub_takes` row left names it and no
+  saved document here plays the take (`unusedDubTakeFiles`); before, it
+  was unlinked unconditionally. A second Clip Builder instance on the same
+  data folder is not coordinated with. It shares the database and the
+  autosave file, so its saved and autosaved timelines protect their takes.
+  Only an unsaved edit that has not autosaved yet is unprotected.
+- **#2** `AppStore.removeSameLanguageTranslations` re-checks the task, the
+  profile generation, the profile name, the library and the sync state
+  before every write. It never runs while a cycle is running, attaching,
+  queued (`TeamSyncState.cycleInFlight`) or held for a profile
+  replacement. It re-reads the open document and queued saves right before
+  the dub-take pass. It has its own `.task`, keyed on `cycleInFlight`, so
+  it runs once the cycle's job has finished, not while it is still
+  attaching. A run after a failed sync is harmless: the pass is
+  idempotent.
+- **#3 Translation deletes stay synced** (the user's decision for this
+  data). The rows of `transcripts` and `transcript_reviews` still waiting
+  for their shared identity take it before the DELETE
+  (`settleSyncIdentities`, the same settling `deleteVoiceProfiles` does,
+  now shared). The tombstone then names the row teammates hold. Dub takes
+  send no tombstones (#1), so they need none.
+- **#4 Podcast highlights keep the VIP on screen.** With VIP focus and no
+  B-roll really set (`requestsBRollBreaks`), `PodcastHighlightBRollPlacement.plan`
+  returns no cuts, and `PodcastHighlightTimeline.build` neither plans nor
+  lays over cuts, including ones handed in. Both use
+  `PodcastHighlightBRollPlacement.resolvedFraming`. This finishes review12 #6.
+- **#5 Builder dubbing skips lines already spoken in the dub language.**
+  `DubTranslationGate.ensure` leaves those lines out and translates only
+  the rest. A video whose lines are all in the dub language returns no
+  rows without calling Apple Translation or the AI. `DubPreparation.prepare`
+  logs it and leaves its own speech playing, so a mixed timeline dubs only
+  its other videos. If nothing is left, it says the clips are already
+  spoken in that language. `TranscriptTranslator.translateBatched` returns
+  early when every line is already in the target language.
+- **#6 The schema gate confirms the table.** `SyncSchemaGate.admit` probes
+  every table added above the server's version (`tablesAdded`: 19 adds
+  `transcript_reviews`) with a read of no rows
+  (`SupabaseClient.hasTable`). It runs before binding in `SyncEngine.sync`
+  and `TeamSyncState.attach`. A schema-18 server without the table is
+  `serverNotReady`. The live server at 18 with the table passes.
+- **#7** `VideoRecipes.bumpsVersion(from:to:)` decides the new version for
+  both the save sheet's confirmation and its save, ignoring retired keys
+  in settings and asks. `VideoRecipes.duplicate` leaves retired keys out.
+  This finishes review12 #7.
+- **#8** `AnalyzeView.init` removes an absurd stored Sources layout from the
+  defaults before the Table reads it. A layout written while the table is
+  up is dropped and the table is rebuilt (`.id(columnLayoutToken)`).
+- **#9** The dub-take pass matches a legacy set's '' key with
+  `NULLIF(g.transcription_key, '')`.
+- **#10** The dub-take log line is written only when something was removed.
+  It no longer repeats on every launch for kept takes. After translation
+  rows are removed, `transcriptCounts` is re-read. Partly fixed: a set's
+  `hasTranslations` still counts a same-language leftover until the pass
+  runs. The pass waits for the first sync on a team profile.
+- Tests:
+  - `SyncDubTakeTests`: two Macs and a third, older-build Mac through
+    `SyncEngine` (local cleanup, a tombstone sparing used and shared audio).
+  - `SameLanguageTranslationCleanupTests`: two Macs through `SyncEngine`, an
+    unpushed review deleted under its shared identity.
+  - `SameLanguageDubTakeCleanupTests`: no tombstones, a waiting upload
+    dropped, a legacy set's key, a generated video's timeline.
+  - `SyncSchemaGateTests`: tables to confirm, the probe, and an engine that
+    stops before binding.
+  - `PodcastHighlightBRollPlannerTests`, `PodcastHighlightTimelineTests`.
+  - `DubTranslationGateTests`.
+  - `VideoRecipeTests`.
+  - `SourcesTableColumnsTests`.

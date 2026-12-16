@@ -25,4 +25,30 @@ nonisolated enum SyncSchemaGate {
             throw SyncError.needsUpdate(server.version)
         }
     }
+
+    /// The synced tables each schema version added. Keep an entry for every
+    /// version a client may sync below (`requiredServer`), so the gate can
+    /// confirm the tables are really there.
+    static let tablesAdded: [Int: [String]] = [19: ["transcript_reviews"]]
+
+    /// Tables this client syncs that a server at `server.version` would not
+    /// have by its number alone: the ones added by the versions above it.
+    static func tablesToConfirm(_ server: Server, client: Int) -> [String] {
+        guard server.version < client else { return [] }
+        return ((server.version + 1)...client).flatMap { tablesAdded[$0] ?? [] }
+    }
+
+    /// `check`, then, for a server below the client's version, a probe of
+    /// every table the versions above it added (review13 #6). A server
+    /// that numbers itself old enough but lacks one is not ready: the
+    /// client fails here, before binding or pulling anything, instead of
+    /// partway through a cycle. `hasTable` answers false for a missing
+    /// table and throws for anything else (offline, auth).
+    static func admit(_ server: Server, client: Int, requiredServer: Int? = nil,
+                      hasTable: @Sendable (String) async throws -> Bool) async throws {
+        try check(server, client: client, requiredServer: requiredServer)
+        for table in tablesToConfirm(server, client: client) {
+            guard try await hasTable(table) else { throw SyncError.serverNotReady }
+        }
+    }
 }

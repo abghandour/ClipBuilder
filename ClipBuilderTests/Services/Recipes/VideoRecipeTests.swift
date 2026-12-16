@@ -657,6 +657,30 @@ struct VideoRecipeTests {
         #expect(AISettingsPreferences.wizardKeys["captionLanguage"] == nil)
     }
 
+    /// Review 13 #7: dropping the retired key is not a new version, in the
+    /// sheet's confirmation and in its save alike; a copy never carries it.
+    @Test func droppingARetiredKeyIsNotANewVersionAndCopiesLeaveItOut() {
+        let older = VideoRecipe(id: "old", name: "Older", version: 4,
+                                settings: ["captionLanguage": .string("en"), "addCaptions": .bool(true)],
+                                asks: ["captionLanguage", "addCaptions"])
+        var edited = older
+        edited.settings = ["addCaptions": .bool(true)]
+        edited.asks = ["addCaptions"]
+        #expect(!VideoRecipes.bumpsVersion(from: older, to: edited))
+        edited.settings["addCaptions"] = .bool(false)
+        #expect(VideoRecipes.bumpsVersion(from: older, to: edited))
+        edited.settings["addCaptions"] = .bool(true)
+        edited.asks = nil
+        #expect(VideoRecipes.bumpsVersion(from: older, to: edited))
+
+        let copy = VideoRecipes.duplicate(older, in: [older])
+        #expect(copy.settings == ["addCaptions": .bool(true)])
+        #expect(copy.asks == ["addCaptions"])
+        #expect(copy.version == 1)
+        let onlyRetired = VideoRecipe(id: "r", name: "Retired", settings: ["captionLanguage": .null], asks: ["captionLanguage"])
+        #expect(VideoRecipes.duplicate(onlyRetired, in: [onlyRetired]).asks == nil)
+    }
+
     @Test("Round 12: a recipe saved with 0 lengths compares as unset")
     func legacyZeroLengthsCompare() {
         let flat = RecipeFields.flattened(["fixedOverlayDuration": .number(0), "targetDurationSeconds": .number(0)])

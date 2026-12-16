@@ -38,6 +38,13 @@ struct MiniWizardView: View {
     @State private var transcriptVideoID: Int64?
     @State private var confirmRemoveBRoll = false
     @State private var collapsedCard: MiniWizardFlow.Card?
+    /// Nano's Open In waiting for a yes: loading it replaces work of Express's own.
+    @State private var nanoOpenAsk: NanoOpenIn.Request?
+    @State private var nanoOpenAskMessage = ""
+    @State private var nanoOpenChecking = false
+    /// The source Nano's reel was loaded for: its recipe is not swapped for
+    /// the profile's Talking Head recipe.
+    @State private var nanoLoadedVideoPath: String?
     /// The open step, held by the store so it survives this view being
     /// rebuilt. A run's `requestedCard` moves it only when the run on
     /// screen asks (see the `RunStep` change handler).
@@ -314,6 +321,17 @@ struct MiniWizardView: View {
         }
         .screenTitle("AI Wizard", subtitle: "Express")
         .unreviewedTranscriptAlert([.express])
+        .confirmationDialog("Replace the current Express setup?",
+                            isPresented: Binding(get: { nanoOpenAsk != nil }, set: { if !$0 { nanoOpenAsk = nil } })) {
+            Button("Replace with Nano's Reel", role: .destructive) {
+                if let request = nanoOpenAsk { loadNanoOpen(request) }
+            }
+            Button("Cancel", role: .cancel) { store.nanoOpenCancelled() }
+        } message: { Text(nanoOpenAskMessage) }
+        // Nano's Open In › AI Wizard · Express (docs/Nano-Open-In-Plan.md).
+        .onChange(of: store.pendingNanoOpen, initial: true) { _, _ in considerNanoOpen() }
+        .onChange(of: settingsProfile) { _, _ in considerNanoOpen() }
+        .onChange(of: pageVisible) { _, _ in considerNanoOpen() }
         .confirmationDialog("Remove all B-rolls from this reel?", isPresented: $confirmRemoveBRoll) {
             Button("Remove All B-Rolls", role: .destructive) {
                 guard let run = currentRun else { return }
@@ -420,9 +438,9 @@ struct MiniWizardView: View {
         // still loading, happens once that finishes.
         // A recipe queued while the run was busy applies once it finishes.
         .onChange(of: store.isWizardRunning) { _, running in
-            if !running { autoLoad(autoLoadKey); applyPendingRecipe() }
+            if !running { autoLoad(autoLoadKey); applyPendingRecipe(); considerNanoOpen() }
         }
-        .onChange(of: isLoading) { _, loading in if !loading { autoLoad(autoLoadKey) } }
+        .onChange(of: isLoading) { _, loading in if !loading { autoLoad(autoLoadKey); considerNanoOpen() } }
         .onChange(of: instructionsFocused) { _, focused in
             if !focused { saveInstructions() }
         }
@@ -507,7 +525,10 @@ struct MiniWizardView: View {
     private var settingsColumn: some View {
         GeometryReader { page in
             ScrollView {
-                stepTabs(pageHeight: page.size.height)
+                VStack(alignment: .leading, spacing: Theme.spaceS) {
+                    NanoOpenNoticeBar(target: .express)
+                    stepTabs(pageHeight: page.size.height)
+                }
                 // Half the trailing space: the Reel column has its own.
                 .padding([.top, .leading, .bottom], Theme.spaceL)
                 .padding(.trailing, Theme.spaceS)
@@ -630,6 +651,23 @@ struct MiniWizardView: View {
         }
     }
 
+    /// Live settings as Express would hold them after a recipe writes `fields`.
+    private func projectedRecipeFields(_ fields: [String: JSONSetting]) -> [String: JSONSetting] {
+        var next = WizardPresetBridge.miniSettings(from: fields, base: miniSettings)
+        if next.lipSync, LipSyncService.rememberedKeyState == false { next.lipSync = false }
+        return WizardPresetBridge.wizardFields(from: next)
+    }
+
+    private func recipeDefaultFields() -> [String: JSONSetting] {
+        WizardPresetBridge.wizardFields(from: MiniWizardSettings.defaults(profile: store.activeProfile))
+    }
+
+    /// The shelf's view of the settings: what Load Recipe would ask about.
+    private var recipeModel: RecipeShelfModel {
+        RecipeShelfModel(store: store, express: true, current: WizardPresetBridge.wizardFields(from: miniSettings),
+                         comparedKeys: Self.recipeKeys, projected: projectedRecipeFields, defaults: recipeDefaultFields)
+    }
+
     /// The recipe header above the settings tabs, or its footer under them.
     private func recipeShelf(_ part: RecipeShelf.Part, flow: MiniWizardFlow) -> some View {
         RecipeShelf(part: part, express: true, current: WizardPresetBridge.wizardFields(from: miniSettings),
@@ -638,14 +676,8 @@ struct MiniWizardView: View {
                     write: writeRecipeSettings,
                     buttonsInHeader: false,
                     live: { WizardPresetBridge.wizardFields(from: miniSettings) },
-                    projected: { fields in
-                        var next = WizardPresetBridge.miniSettings(from: fields, base: miniSettings)
-                        if next.lipSync, LipSyncService.rememberedKeyState == false { next.lipSync = false }
-                        return WizardPresetBridge.wizardFields(from: next)
-                    },
-                    defaults: {
-                        WizardPresetBridge.wizardFields(from: MiniWizardSettings.defaults(profile: store.activeProfile))
-                    },
+                    projected: projectedRecipeFields,
+                    defaults: recipeDefaultFields,
                     reset: {
                         miniSettings = MiniWizardSettings.defaults(profile: store.activeProfile)
                         MiniWizardPresetStore.rememberLoaded(nil, profileName: profileName)
@@ -1035,11 +1067,74 @@ struct MiniWizardView: View {
 
     private func applyDefaultTalkingHeadRecipe() {
         // No recipe in use, or one not made for Talking Head videos: never kept silently.
-        guard selectedVideo?.type == .talkingHead,
+        guard selectedVideo?.type == .talkingHead, selectedVideo?.path != nanoLoadedVideoPath,
               store.activeRecipe(express: true).map({ !VideoRecipes.pickable($0, type: .talkingHead) }) ?? true,
               store.pendingRecipe == nil,
               let recipe = store.profileTalkingHeadRecipe else { return }
         store.pendingRecipe = AppStore.PendingRecipe(id: recipe.id, express: true)
+    }
+
+    // MARK: - Nano's Open In
+
+    /// Loads Nano's reel when it is for Express and the form is ready; asks
+    /// first when that replaces hand-set settings or other footage of this
+    /// video (as Load Recipe asks about hand-set settings).
+    private func considerNanoOpen() {
+        guard let request = store.pendingNanoOpen, request.target == .express, store.wizardMode == .express,
+              pageVisible, nanoOpenAsk == nil, !nanoOpenChecking, !isLoading,
+              store.activeProfile.profileName == profileName, settingsProfile == profileName else { return }
+        guard store.nanoOpenIsCurrent(request) else { store.pendingNanoOpen = nil; return }
+        // A run holds the picks: this waits for it (`isWizardRunning` below).
+        guard !store.isWizardRunning else { return }
+        nanoOpenChecking = true
+        Task {
+            defer { nanoOpenChecking = false }
+            guard let footage = await store.nanoExpressFootage(request) else {
+                if store.pendingNanoOpen == request { store.nanoOpenCancelled() }
+                return
+            }
+            guard store.pendingNanoOpen == request else { return }
+            let message = NanoOpenIn.expressConflict(handChanges: recipeModel.handChangeCount, picks: footage.picks,
+                                                     otherReelItems: footage.otherReelItems,
+                                                     passages: request.passages, videoName: request.videoName)
+            if let message {
+                nanoOpenAskMessage = message
+                nanoOpenAsk = request
+            } else {
+                loadNanoOpen(request)
+            }
+        }
+    }
+
+    /// Nano's look, video, passages and title, here; then Footage opens.
+    private func loadNanoOpen(_ request: NanoOpenIn.Request) {
+        nanoOpenAsk = nil
+        guard store.pendingNanoOpen == request else { return }
+        store.pendingNanoOpen = nil
+        guard store.nanoOpenIsCurrent(request), !store.isWizardRunning else { return }
+        instructionsFocused = false
+        // Nano's look over the profile's Express defaults: nothing of the
+        // last setup is left behind, as Nano applies a recipe.
+        var next = NanoOpenIn.expressSettings(request.settings, base: MiniWizardSettings.defaults(profile: store.activeProfile))
+        var notes: [String] = []
+        if next.lipSync, LipSyncService.rememberedKeyState == false {
+            next.lipSync = false
+            notes.append("Lip sync is off: there is no Sync Labs key.")
+        }
+        if !NanoOpenIn.expressCarriesTitle(request), let title = request.headline {
+            notes.append("The title “\(title)” was not carried over: Express has no headline card. A fixed overlay with words shows it.")
+        }
+        miniSettings = next
+        store.setActiveRecipe(store.videoRecipe(id: request.recipeID), express: true)
+        MiniWizardPresetStore.rememberLoaded(nil, profileName: profileName)
+        loadedPreset = nil
+        nanoLoadedVideoPath = request.videoPath
+        footageKind = .transcript
+        videoPath = request.videoPath
+        collapsedCard = nil
+        open(.footage)
+        store.nanoOpenNotice = notes.isEmpty ? nil : NanoOpenNotice(target: .express, text: notes.joined(separator: " "))
+        Task { _ = await store.nanoWriteExpressPicks(request) }
     }
 
     /// "Use in Express" from Resources › Recipes.

@@ -58,6 +58,13 @@ enum TranscriptTranslator {
                                              log: @Sendable (String) async -> Void = { _ in }) async throws -> Outcome {
         try Task.checkCancellation()
         guard !originals.isEmpty else { return Outcome(segments: 0, summary: "") }
+        // Never into the language the lines are spoken in: the store
+        // refuses such rows, so the AI calls would be paid for nothing
+        // (review13 #5).
+        if originals.allSatisfy({ SameLanguageTranslations.isSame(target, spoken: $0.language) }) {
+            await log("Already spoken in \(target); nothing to translate.")
+            return Outcome(segments: 0, summary: "")
+        }
         guard let transcriptionKey = originals.first?.transcriptionKey else { throw ScriptError.invalid("The source transcript has no set key.") }
         let size = max(1, batchSize)
         var answered: [Int64: String] = [:]

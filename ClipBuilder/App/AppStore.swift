@@ -618,6 +618,12 @@ final class AppStore {
     var ensureVideoRecipesAgain = false
     /// A recipe the gallery asked a wizard to apply.
     var pendingRecipe: PendingRecipe?
+    /// Nano's Open In › AI Wizard · Express or Full: the tab named loads it
+    /// when it shows (docs/Nano-Open-In-Plan.md).
+    var pendingNanoOpen: NanoOpenIn.Request?
+    /// One line the tab shows after loading Nano's reel, about what it
+    /// could not take; dismissed by the user.
+    var nanoOpenNotice: NanoOpenNotice?
     var miniRun: MiniWizardRun? {
         get { miniRuns[miniFootageKind] }
         set { miniRuns[miniFootageKind] = newValue }
@@ -1481,6 +1487,8 @@ final class AppStore {
         assistant.reset()
         pendingExpressSourcePath = nil
         pendingRecipe = nil
+        pendingNanoOpen = nil
+        nanoOpenNotice = nil
         pendingWizardTemplate = nil
         wizardPromptRequests = [:]
         pendingWizardSelectionReview = nil

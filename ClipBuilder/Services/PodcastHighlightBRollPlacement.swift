@@ -6,12 +6,13 @@ nonisolated enum PodcastHighlightBRollPlacement {
                      options: WizardOptions, threshold: Double = 7, ai: AIService? = nil, people: [PersonRecord] = [],
                      log: @escaping @Sendable (String) -> Void = { _ in }) async throws -> [PodcastHighlightBRollPlanner.Cut] {
         guard options.useBRoll else { log("B-roll off"); return [] }
-        let context = FramingContext(video: video, range: candidate.sourceRange,
-            canvasAspect: options.renderSettings.aspectRatio, roster: roster, turns: turns,
-            // VIP focus alone keeps the VIP on screen; only B-roll
-            // instructions bring the talker camera and its VIP breaks.
-            hasBRoll: options.requestsBRollBreaks, chosenSubject: Framing.Subject.legacy(candidate.framing))
-        let framing = FramingPlanner.resolve(framing: options.requestedFraming, context: context).recipe?.kind
+        let framing = resolvedFraming(candidate: candidate, video: video, roster: roster, turns: turns, options: options)
+        // VIP focus without B-roll really set keeps the VIP on screen: no
+        // cutaway of any kind, VIP reactions included (review13 #4).
+        if framing == .vip, !options.requestsBRollBreaks {
+            log("B-roll · \(candidate.title): VIP focus keeps the VIP on screen (no B-roll instructions)")
+            return []
+        }
         let vipFocus = framing == .vip || framing == .vipBRoll
         let tiles = vipFocus ? VIPRecipePlanning.recordedFeeds(video: video, roster: roster)
             : VIPRecipePlanning.namedTiles(CropRecipePlanner.tiles(video: video, roster: roster), roster: roster)
@@ -64,6 +65,18 @@ nonisolated enum PodcastHighlightBRollPlacement {
         }
         return PodcastHighlightBRollPlanner.plan(candidate: candidate, sources: sources, turns: turns,
             segments: segments, tiles: tiles, scenes: scenes, threshold: threshold, instructions: instructions, vipWindows: vipWindows)
+    }
+
+    /// The highlight's camera recipe as the timeline resolves it. VIP focus
+    /// alone keeps the VIP on screen (`.vip`); only B-roll that is really
+    /// set (`requestsBRollBreaks`) brings the talker camera and its VIP
+    /// breaks (`.vipBRoll`).
+    static func resolvedFraming(candidate: HighlightCandidate, video: VideoRecord, roster: [VideoPersonRecord],
+                                turns: [SpeakerTurn], options: WizardOptions) -> CropRecipe.Kind? {
+        let context = FramingContext(video: video, range: candidate.sourceRange,
+            canvasAspect: options.renderSettings.aspectRatio, roster: roster, turns: turns,
+            hasBRoll: options.requestsBRollBreaks, chosenSubject: Framing.Subject.legacy(candidate.framing))
+        return FramingPlanner.resolve(framing: options.requestedFraming, context: context).recipe?.kind
     }
 
     /// Shared on-device path for Express highlights and the single-reel wizard.

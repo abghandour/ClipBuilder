@@ -524,8 +524,13 @@ struct MainWindowView: View {
         // profile waits for a completed sync.
         .task(id: "\(store.activeProfile.profileName)|\(store.profileGeneration)|\(store.teamSync.syncing)") {
             await store.ensureVideoRecipes()
-            // Translations into a video's own spoken language, left by
-            // older dub runs, are deleted (a team profile after its sync).
+        }
+        // Translations and dub takes into a video's own spoken language,
+        // left by older dub runs, are deleted (a team profile after its
+        // sync). Keyed on the whole cycle, not only `syncing`: the cycle's
+        // job is still attaching when `syncing` goes false, and the pass
+        // waits for it to finish.
+        .task(id: "\(store.activeProfile.profileName)|\(store.profileGeneration)|\(store.teamSync.cycleInFlight)") {
             await store.removeSameLanguageTranslations()
         }
         .onDisappear {

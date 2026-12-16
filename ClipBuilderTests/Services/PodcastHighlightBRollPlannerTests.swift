@@ -68,4 +68,29 @@ struct PodcastHighlightBRollPlannerTests {
         #expect(cuts.first?.duration == 3)
         #expect(cuts.first?.reason == "VIP B-roll · scheduled break")
     }
+    /// Review 13 #4: VIP focus with B-roll on but no instructions keeps the
+    /// VIP on screen, so the highlight gets no cutaway, VIP reactions
+    /// included; instructions bring the VIP breaks back.
+    @Test func vipFocusWithoutInstructionsPlansNoCutaways() async throws {
+        var video = Fixtures.video()
+        video.duration = 140
+        var scene = Fixtures.scene(id: 9, start: 40, end: 45)
+        scene.tags = ["person:vip"]
+        let roster = [VideoPersonRecord(videoID: 1, personID: 1, key: "vip", name: "Guest",
+            descriptor: "", portraitAt: 0, portraitBox: nil, vip: true)]
+        let turns = [SpeakerTurn(videoID: 1, start: 100, end: 120, cluster: 0, confidence: 1, personKey: "host", tile: 0),
+                     SpeakerTurn(videoID: 1, start: 120, end: 140, cluster: 1, confidence: 1, personKey: "vip", tile: 1)]
+        var options = WizardOptions()
+        options.framing = Framing(subject: .vipFocus)
+        options.useBRoll = true
+        options.brollInstructions = "  "
+        #expect(PodcastHighlightBRollPlacement.resolvedFraming(candidate: candidate, video: video, roster: roster,
+                                                               turns: turns, options: options) == .vip)
+        let cuts = try await PodcastHighlightBRollPlacement.plan(candidate: candidate, video: video,
+            scenes: [scene], turns: turns, roster: roster, segments: [], options: options)
+        #expect(cuts.isEmpty)
+        options.brollInstructions = "Show the guest."
+        #expect(PodcastHighlightBRollPlacement.resolvedFraming(candidate: candidate, video: video, roster: roster,
+                                                               turns: turns, options: options) == .vipBRoll)
+    }
 }

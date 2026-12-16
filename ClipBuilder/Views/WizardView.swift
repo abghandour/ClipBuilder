@@ -120,6 +120,12 @@ struct WizardView: View {
     @State var availableLookIDs: Set<String>?
     /// Footage follows the source: selections from other sources hide unless asked for.
     @State var showAllSelections = false
+    /// Nano's Open In waiting for a yes: loading it replaces hand-set settings.
+    @State var nanoOpenAsk: NanoOpenIn.Request?
+    @State var nanoOpenAskMessage = ""
+    /// The recording Nano's reel was loaded for: a recipe's format change
+    /// picks it instead of the first recording.
+    @State var nanoHeldSourcePath: String?
     var outputMode: MiniWizardFlow.OutputMode { MiniWizardFlow.OutputMode(rawValue: outputModeRaw) ?? .separateVideos }
     /// Comma-joined Analyze batch IDs — AppStorage cannot persist a Set.
     @AppStorage("wizard.selectedRunIDs") var selectedRunIDsRaw = ""
@@ -363,11 +369,11 @@ struct WizardView: View {
         return saved.intersection(Set(store.analysisRuns.map(\.id)))
     }
 
-    private func setSelectedRunIDs(_ ids: Set<Int64>) {
+    func setSelectedRunIDs(_ ids: Set<Int64>) {
         selectedRunIDsRaw = ids.sorted().map(String.init).joined(separator: ",")
     }
 
-    private func activeRunIDs(forVideoIDs videoIDs: Set<Int64>) -> Set<Int64> {
+    func activeRunIDs(forVideoIDs videoIDs: Set<Int64>) -> Set<Int64> {
         Set(videoIDs.compactMap { store.activeLayer(videoID: $0).run?.id })
     }
 
@@ -555,7 +561,12 @@ struct WizardView: View {
                 outcomeRaw = ReelRecipe.Workflow.highlights.rawValue
                 critiqueLoop = false
                 highlightMaxSeconds = store.editingDefaults.podcast.highlightMaxSeconds
-                highlightVideoPath = podcastHighlightVideos.first?.path ?? ""
+                // Nano's reel keeps its own recording.
+                if let held = nanoHeldSourcePath, podcastHighlightVideos.contains(where: { $0.path == held }) {
+                    highlightVideoPath = held
+                } else {
+                    highlightVideoPath = podcastHighlightVideos.first?.path ?? ""
+                }
             } else {
                 if outcomeRaw == ReelRecipe.Workflow.highlights.rawValue {
                     outcomeRaw = ReelRecipe.Workflow.oneReel.rawValue
@@ -578,7 +589,8 @@ struct WizardView: View {
         .onChange(of: musicFolderRaw) { refreshMusicCount() }
         .onChange(of: podcastHighlightVideos.compactMap(\.path)) {
             if !podcastHighlightVideos.contains(where: { $0.path == highlightVideoPath }) {
-                highlightVideoPath = podcastHighlightVideos.first?.path ?? ""
+                highlightVideoPath = podcastHighlightVideos.first { $0.path == nanoHeldSourcePath }?.path
+                    ?? podcastHighlightVideos.first?.path ?? ""
             }
         }
         .screenTitle("AI Wizard", subtitle: store.videos.isEmpty ? "No sources in this project"
@@ -665,7 +677,17 @@ struct WizardView: View {
         .onChange(of: runRenderSettings) { _, _ in refreshRecipeCurrent() }
         .onChange(of: runPacing) { _, _ in refreshRecipeCurrent() }
         .onChange(of: store.pendingRecipe, initial: true) { _, _ in applyPendingRecipe() }
-        .onChange(of: pageVisible) { _, visible in if !visible { rememberAnswers() } }
+        // Nano's Open In › AI Wizard · Full (docs/Nano-Open-In-Plan.md).
+        .onChange(of: store.pendingNanoOpen, initial: true) { _, _ in considerNanoOpen() }
+        .onChange(of: store.isWizardRunning) { _, running in if !running { considerNanoOpen() } }
+        .confirmationDialog("Replace the current AI Wizard setup?",
+                            isPresented: Binding(get: { nanoOpenAsk != nil }, set: { if !$0 { nanoOpenAsk = nil } })) {
+            Button("Replace with Nano's Reel", role: .destructive) {
+                if let request = nanoOpenAsk { loadNanoOpen(request) }
+            }
+            Button("Cancel", role: .cancel) { store.nanoOpenCancelled() }
+        } message: { Text(nanoOpenAskMessage) }
+        .onChange(of: pageVisible) { _, visible in if !visible { rememberAnswers() } else { considerNanoOpen() } }
         .onDisappear(perform: rememberAnswers)
     }
 
@@ -688,6 +710,7 @@ struct WizardView: View {
         answersProfile = profile.profileName
         refreshPresetTitle()
         applyPendingRecipe()
+        considerNanoOpen()
     }
 
     func refreshPresetTitle() {
@@ -773,6 +796,57 @@ struct WizardView: View {
         if let pacing: EditPacing = settings["pacing"]?.decodeValue() { runPacing = pacing }
         loadCaptionChoices()
         refreshPresetTitle()
+    }
+
+    // MARK: - Nano's Open In
+
+    /// Loads Nano's reel when it is for the Full wizard and the form is
+    /// ready; asks first when that replaces settings made by hand, as Load
+    /// Recipe asks.
+    func considerNanoOpen() {
+        guard let request = store.pendingNanoOpen, request.target == .full, store.wizardMode == .full, pageVisible,
+              nanoOpenAsk == nil, answersProfile == store.activeProfile.profileName else { return }
+        guard store.nanoOpenIsCurrent(request) else { store.pendingNanoOpen = nil; return }
+        guard !store.isWizardRunning else { return }
+        let hand = recipeModel.handChangeCount
+        if hand == 0 { loadNanoOpen(request); return }
+        nanoOpenAskMessage = hand.map { "\($0) setting\($0 == 1 ? "" : "s") changed by hand \($0 == 1 ? "is" : "are") replaced by Nano's recipe." }
+            ?? "The settings are replaced by Nano's recipe; the recipe in use was updated since it was loaded, so changes made by hand cannot be told apart."
+        nanoOpenAsk = request
+    }
+
+    /// Nano's recipe and title, its video as the source and its passages as
+    /// a kept selection; then Settings opens, ready to Generate.
+    func loadNanoOpen(_ request: NanoOpenIn.Request) {
+        nanoOpenAsk = nil
+        guard store.pendingNanoOpen == request else { return }
+        store.pendingNanoOpen = nil
+        guard store.nanoOpenIsCurrent(request), !store.isWizardRunning else { return }
+        let recipe = store.videoRecipe(id: request.recipeID)
+        writeRecipeSettings(NanoOpenIn.fullFields(recipe: recipe, nano: request.settings, defaults: recipeDefaultFields()))
+        store.setActiveRecipe(recipe, express: false)
+        // The source: the recording (podcast recipes) and the video's Analyze batch.
+        nanoHeldSourcePath = request.videoPath
+        let recording = podcastHighlightVideos.contains { $0.id == request.videoID }
+        if recording { highlightVideoPath = request.videoPath }
+        let runs = activeRunIDs(forVideoIDs: [request.videoID])
+        if !runs.isEmpty {
+            setSelectedRunIDs(runs)
+            limitToSelection = true
+            favoritesOnly = false
+        }
+        let usableSource = recording || !runs.isEmpty
+        store.nanoOpenNotice = nil
+        Task {
+            guard await store.nanoSaveFullSelection(request) != nil else { return }
+            if !usableSource {
+                // Footage lists only the sources' selections: this one would hide.
+                showAllSelections = true
+                store.nanoOpenNotice = NanoOpenNotice(target: .full,
+                    text: "“\(request.videoName)” has no analyzed scenes, so it cannot be the Full wizard's source; Nano's passages are in the selection “\(NanoOpenIn.fullSelectionName(request))”, listed under Show All.")
+            }
+            open(.settings)
+        }
     }
 
     /// "Use in AI Wizard" from Resources › Recipes.

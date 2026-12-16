@@ -27,30 +27,53 @@ extension Database {
         try connection.transaction {
             if let saved = try fetchWizardSelections(projectID: request.projectID, miniBatch: request.tag).first,
                let take = try fetchWizardSelectionTakes(selectionID: saved.id).last { return take }
-            let videoID = request.video.id
-            let runID = try activeAnalysisRun(videoID: videoID).run?.id
-            let hasTurns = try !fetchSpeakerTurns(videoID: videoID).isEmpty
-            let conversational = request.video.type == .podcast || request.video.type == .interview
-                || request.video.type == .talkingHead || hasTurns
-            let clips = request.clips.filter(\.isPlayable)
-            guard !clips.isEmpty else { throw WizardSelectionError.missingTake }
-            let sceneIDs = try clips.map { clip in
-                let id = try sceneID(videoID: videoID, runID: runID, start: clip.start, end: clip.end)
-                // Speaker framing only looks at scenes tagged so.
-                if conversational {
-                    try connection.execute("INSERT OR IGNORE INTO scene_tags (scene_id, tag) VALUES (?, ?)",
-                                           [.integer(id), .text("podcast")])
-                }
-                return id
-            }
-            let headline = (request.headline ?? request.settings.headline)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let plan = NanoPlan.plan(clips: clips, sceneIDs: sceneIDs, name: request.title,
-                                    headline: headline.isEmpty ? nil : headline)
+            let plan = try nanoPlan(request)
             var step1 = options
             step1.targetDurationSeconds = nil
             let id = try insertWizardSelection(projectID: request.projectID, name: request.title,
                 recipe: options.formatPreset ?? "custom", step1Options: step1, miniBatch: request.tag)
             return try insertWizardSelectionTake(selectionID: id, plan: plan)
         }
+    }
+
+    /// The Full wizard's copy of a Nano reel (Open In › AI Wizard · Full): a
+    /// saved selection it lists (no Nano tag) named `name`, whose Take 1 is
+    /// the reel's plan, kept so Generate renders it. Returns the selection id.
+    func nanoFullSelection(_ request: NanoReelRequest, name: String, options: WizardStep1Options) throws -> Int64 {
+        try connection.transaction {
+            let plan = try nanoPlan(request)
+            var step1 = options
+            step1.targetDurationSeconds = nil
+            let id = try insertWizardSelection(projectID: request.projectID, name: name,
+                recipe: options.formatPreset ?? "custom", step1Options: step1)
+            let take = try insertWizardSelectionTake(selectionID: id, plan: plan)
+            try connection.execute("UPDATE wizard_selections SET best_take_id = ?, edited_at = datetime('now') WHERE id = ?",
+                                   [.integer(take.id), .integer(id)])
+            return id
+        }
+    }
+
+    /// The reel's plan, one scene per clip in reel order. Caller holds a
+    /// write transaction.
+    private func nanoPlan(_ request: NanoReelRequest) throws -> WizardPlan {
+        let videoID = request.video.id
+        let runID = try activeAnalysisRun(videoID: videoID).run?.id
+        let hasTurns = try !fetchSpeakerTurns(videoID: videoID).isEmpty
+        let conversational = request.video.type == .podcast || request.video.type == .interview
+            || request.video.type == .talkingHead || hasTurns
+        let clips = request.clips.filter(\.isPlayable)
+        guard !clips.isEmpty else { throw WizardSelectionError.missingTake }
+        let sceneIDs = try clips.map { clip in
+            let id = try sceneID(videoID: videoID, runID: runID, start: clip.start, end: clip.end)
+            // Speaker framing only looks at scenes tagged so.
+            if conversational {
+                try connection.execute("INSERT OR IGNORE INTO scene_tags (scene_id, tag) VALUES (?, ?)",
+                                       [.integer(id), .text("podcast")])
+            }
+            return id
+        }
+        let headline = (request.headline ?? request.settings.headline)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return NanoPlan.plan(clips: clips, sceneIDs: sceneIDs, name: request.title,
+                             headline: headline.isEmpty ? nil : headline)
     }
 }
