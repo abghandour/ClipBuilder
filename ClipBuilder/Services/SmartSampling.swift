@@ -48,7 +48,7 @@ nonisolated enum SmartSampling {
     /// Video types that never get a dense pass: the interesting part is speech.
     static func skipsDensePass(_ type: VideoType?) -> Bool {
         switch type {
-        case .podcast, .interview: true
+        case .podcast, .interview, .talkingHead: true
         default: false
         }
     }

@@ -1,0 +1,155 @@
+import Foundation
+import Testing
+@testable import Clip_Builder
+
+/// docs/Nano-Steps-Plan.md: the step rules, step 1's video filter, step 2's
+/// recipe sections and summary, step 3's passage fit and meter.
+struct NanoStepsTests {
+    private func video(_ id: Int64, _ type: VideoType?, name: String = "clip.mov") -> VideoRecord {
+        var video = Fixtures.video(id: id)
+        video.videoType = type?.rawValue
+        video.filename = name
+        return video
+    }
+
+    // MARK: Steps
+
+    @Test func continueNeedsWhatEachStepNeeds() {
+        var facts = NanoStep.Facts()
+        #expect(NanoStep.blocker(at: .video, facts) == "Pick a video")
+        facts.hasVideo = true
+        #expect(NanoStep.blocker(at: .video, facts) == "Set the video's type first")
+        facts.typed = true
+        #expect(NanoStep.blocker(at: .video, facts) == nil)
+        #expect(NanoStep.blocker(at: .recipe, facts) == "Pick a recipe")
+        facts.hasRecipe = true
+        #expect(NanoStep.blocker(at: .recipe, facts) == "The video needs a transcript first")
+        facts.hasTranscript = true
+        #expect(NanoStep.blocker(at: .recipe, facts) == nil)
+        #expect(NanoStep.blocker(at: .transcript, facts) == "Keep at least one passage")
+        facts.hasPassages = true
+        #expect(NanoStep.reachable(facts) == .preview)
+    }
+
+    @Test func step3WaitsForTheReelToBeRead() {
+        var facts = NanoStep.Facts(hasVideo: true, typed: true, hasTranscript: true, hasRecipe: true, hasPassages: true)
+        facts.passagesRead = false
+        // Loading does not clamp, but Continue waits.
+        #expect(NanoStep.clamped(.preview, facts) == .preview)
+        #expect(NanoStep.blocker(at: .transcript, facts) == "Reading the reel…")
+        facts.passagesRead = true
+        #expect(NanoStep.blocker(at: .transcript, facts) == nil)
+    }
+
+    @Test func theStepBarOnlyGoesBack() {
+        let facts = NanoStep.Facts(hasVideo: true, typed: true, hasTranscript: true, hasRecipe: true, hasPassages: true)
+        #expect(NanoStep.canOpen(.video, from: .transcript, facts))
+        #expect(NanoStep.canOpen(.recipe, from: .transcript, facts))
+        #expect(!NanoStep.canOpen(.preview, from: .transcript, facts))
+    }
+
+    @Test func aStepFallsBackWhenWhatItNeedsGoes() {
+        let facts = NanoStep.Facts(hasVideo: true, typed: true, hasTranscript: false, hasRecipe: true, hasPassages: true)
+        #expect(NanoStep.clamped(.preview, facts) == .recipe)
+        #expect(NanoStep.clamped(.video, facts) == .video)
+    }
+
+    // MARK: Step 1
+
+    @Test func listsTalkingVideosAndUntypedAndCountsTheRest() {
+        let videos = [video(1, .interview), video(2, .fight), video(3, .podcast), video(4, nil),
+                      video(5, .fight), video(6, .training), video(7, .talkingHead)]
+        let split = NanoVideoFilter.split(videos)
+        #expect(split.listed.map(\.id) == [1, 3, 4, 7])
+        #expect(split.others.map(\.type) == [.fight, .training])
+        #expect(split.others.map(\.count) == [2, 1])
+        #expect(NanoVideoFilter.othersLine(split.others)
+                == "3 other videos in this project (2 fights, 1 training) are made in Express or Full.")
+    }
+
+    @Test func noOtherVideosNoLine() {
+        #expect(NanoVideoFilter.othersLine([]) == nil)
+        #expect(NanoVideoFilter.othersLine([(type: .fight, count: 1)])
+                == "1 other video in this project (1 fight) is made in Express or Full.")
+    }
+
+    @Test func searchAndReadyFilter() {
+        let videos = [video(1, .interview, name: "Raoni Remote.mov"), video(2, .podcast, name: "Spinelli Podcast.mov")]
+        #expect(NanoVideoFilter.filtered(videos, search: "raoni", readyOnly: false, transcribed: []).map(\.id) == [1])
+        #expect(NanoVideoFilter.filtered(videos, search: "", readyOnly: true, transcribed: [2]).map(\.id) == [2])
+        #expect(NanoVideoFilter.filtered(videos, search: " ", readyOnly: false, transcribed: []).count == 2)
+    }
+
+    // MARK: Step 2
+
+    @Test func offersOnlyRecipesForTheVideosType() {
+        let fight = VideoRecipe(name: "Strikes", kind: "Fight", settings: [:])
+        let interview = VideoRecipe(name: "Hook", kind: "Interview", settings: [:])
+        let talking = VideoRecipe(name: "Talking", kind: VideoRecipes.talkingHeadKind, settings: [:])
+        let loose = VideoRecipe(name: "Loose", settings: [:])
+        let sections = NanoRecipeFilter.sections([fight, interview, talking, loose], type: .talkingHead)
+        #expect(sections.map(\.title) == ["For talking heads"])
+        #expect(sections.flatMap(\.recipes).map(\.id) == [talking.id])
+        #expect(NanoRecipeFilter.sections([fight, loose], type: .podcast).isEmpty)
+        #expect(NanoRecipeFilter.sections([fight, loose], type: nil).flatMap(\.recipes).count == 2)
+        // A recipe in use that is not for the type is not kept: the newest that is.
+        #expect(NanoRecipeFilter.initial([fight, interview, talking], type: .interview, inUse: fight.id)?.id == interview.id)
+        #expect(NanoRecipeFilter.initial([interview, talking], type: .interview, inUse: talking.id)?.id == interview.id)
+    }
+
+    @Test func aTwoKindRecipeShowsForEachOfItsTypes() {
+        let both = VideoRecipe(name: "Both", kind: "Interview", kinds: ["Interview", "Talking head"], settings: [:])
+        #expect(NanoRecipeFilter.offered([both], type: .interview).map(\.id) == [both.id])
+        #expect(NanoRecipeFilter.offered([both], type: .talkingHead).map(\.id) == [both.id])
+        #expect(NanoRecipeFilter.offered([both], type: .podcast).isEmpty)
+    }
+
+    @Test func summaryListsWhatTheRecipeSets() {
+        let settings: [String: JSONSetting] = [
+            "addCaptions": .bool(true), "captionStyleID": .string("abc"), "nameTags": .bool(true),
+            "targetDurationSeconds": .number(30), "fixedOverlayEnabled": .bool(true),
+            "dub": .bool(true), "dubLanguage": .string("es"),
+        ]
+        let rows = NanoRecipeSummary.rows(settings, captionStyles: ["abc": "Kinetic"], speakers: ["Raoni", "Marcello"],
+                                          spokenLanguage: "en")
+        let values = Dictionary(uniqueKeysWithValues: rows.map { ($0.label, $0.value) })
+        #expect(values["Captions"] == "Kinetic")
+        #expect(values["Length"] == "About 30 s")
+        #expect(values["Name tags"] == "Raoni, Marcello")
+        #expect(values["Music"] == "None")
+        #expect(values["Languages"]?.hasSuffix("dub") == true)
+        #expect(NanoRecipeSummary.dubLanguages(settings) == ["es"])
+        #expect(NanoRecipeSummary.tileLine(settings).hasPrefix("30 s · captions, title, name tags"))
+    }
+
+    // MARK: Step 3
+
+    @Test func fitsTheBestPassagesToTheTargetInSpokenOrder() {
+        let ranked: [ClosedRange<Double>] = [100...112, 10...25, 50...60, 200...240]
+        let picked = NanoPassagePick.fit(ranked, target: 30)
+        // 12 + 15 = 27; +10 = 37 is within 30 × 1.25.
+        #expect(picked == [10...25, 50...60, 100...112])
+    }
+
+    @Test func alwaysKeepsOnePassageEvenWhenItIsLong() {
+        #expect(NanoPassagePick.fit([0...90], target: 30) == [0...90])
+        #expect(NanoPassagePick.fit([], target: 30).isEmpty)
+    }
+
+    @Test func anotherFromThisVideoPrefersNewPassages() {
+        let ranked: [ClosedRange<Double>] = [10...25, 50...65, 100...115]
+        let picked = NanoPassagePick.fit(ranked, target: 30, avoiding: [10...25])
+        #expect(picked == [50...65, 100...115])
+    }
+
+    @Test func meterAgainstTheRecipeOrTheWholeClip() {
+        let meter = NanoPassagePick.meter(seconds: 33, target: 30, recorded: 600, wholeClip: false)
+        #expect(!meter.isOver)
+        #expect(meter.caption == "Recipe aims for 0:30–0:38")
+        #expect(NanoPassagePick.meter(seconds: 40, target: 30, recorded: 600, wholeClip: false).isOver)
+        let whole = NanoPassagePick.meter(seconds: 69, target: nil, recorded: 72, wholeClip: true)
+        #expect(whole.caption == "Of 1:12 recorded")
+        #expect(abs(whole.fraction - 69.0 / 72) < 0.001)
+        #expect(NanoPassagePick.clock(3850) == "1:04:10")
+    }
+}

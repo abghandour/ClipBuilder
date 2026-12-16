@@ -65,6 +65,8 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
     var captionStyleID: String?
     var captionLanguage: String?
     var dubLanguage: String?
+    var dubLanguages: [String]?
+    var dubLanguagesFrom: String?
     var lipSync: Bool?
     var pinnedOverlayTemplate: String?
     var overlayStyle: String?
@@ -95,6 +97,8 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
     var framing: Framing?
     var fixedOverlayEdits: OverlayEdits?
     var fixedOverlayAvoidOverlap: Bool?
+    var trimEdges: Bool?
+    var overlayTextLanguage: String?
     var introBumperPath: String?
     var outroBumperPath: String?
     var watermarkOverlayTemplate: String?
@@ -134,6 +138,8 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
         case captionStyleID
         case captionLanguage
         case dubLanguage
+        case dubLanguages
+        case dubLanguagesFrom
         case lipSync
         case pinnedOverlayTemplate
         case overlayStyle
@@ -164,6 +170,7 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
         case framing
         case fixedOverlayEdits
         case fixedOverlayAvoidOverlap
+        case trimEdges, overlayTextLanguage
         case introBumperPath
         case outroBumperPath
         case watermarkOverlayTemplate
@@ -209,6 +216,8 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
         try c.encodeIfPresent(captionStyleID, forKey: .captionStyleID)
         try c.encodeIfPresent(captionLanguage, forKey: .captionLanguage)
         try c.encodeIfPresent(dubLanguage, forKey: .dubLanguage)
+        try c.encodeIfPresent(dubLanguages, forKey: .dubLanguages)
+        try c.encodeIfPresent(dubLanguagesFrom, forKey: .dubLanguagesFrom)
         try c.encodeIfPresent(lipSync, forKey: .lipSync)
         try c.encodeIfPresent(pinnedOverlayTemplate, forKey: .pinnedOverlayTemplate)
         try c.encodeIfPresent(overlayStyle, forKey: .overlayStyle)
@@ -232,6 +241,8 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
         try c.encodeIfPresent(framing ?? WizardOptions.merge(step1: WizardStep1Options(), step2: self).requestedFraming, forKey: .framing)
         try c.encodeIfPresent(fixedOverlayEdits, forKey: .fixedOverlayEdits)
         try c.encodeIfPresent(fixedOverlayAvoidOverlap, forKey: .fixedOverlayAvoidOverlap)
+        try c.encodeIfPresent(trimEdges, forKey: .trimEdges)
+        try c.encodeIfPresent(overlayTextLanguage, forKey: .overlayTextLanguage)
         try c.encodeIfPresent(introBumperPath, forKey: .introBumperPath)
         try c.encodeIfPresent(outroBumperPath, forKey: .outroBumperPath)
         try c.encodeIfPresent(watermarkOverlayTemplate, forKey: .watermarkOverlayTemplate)
@@ -311,6 +322,8 @@ nonisolated extension WizardOptions {
         result.captionStyleID = captionStyleID
         result.captionLanguage = captionLanguage
         result.dubLanguage = dubLanguage
+        result.dubLanguages = dubLanguages
+        result.dubLanguagesFrom = dubLanguagesFrom
         result.lipSync = lipSync
         result.pinnedOverlayTemplate = pinnedOverlayTemplate
         result.overlayStyle = overlayStyle
@@ -341,6 +354,8 @@ nonisolated extension WizardOptions {
         result.framing = framing
         result.fixedOverlayEdits = fixedOverlayEdits
         result.fixedOverlayAvoidOverlap = fixedOverlayAvoidOverlap
+        result.trimEdges = trimEdges
+        result.overlayTextLanguage = overlayTextLanguage
         result.introBumperPath = introBumperPath
         result.outroBumperPath = outroBumperPath
         result.watermarkOverlayTemplate = watermarkOverlayTemplate
@@ -415,6 +430,8 @@ nonisolated extension WizardOptions {
         result.captionStyleID = step2.captionStyleID
         result.captionLanguage = step2.captionLanguage
         result.dubLanguage = step2.dubLanguage
+        result.dubLanguages = step2.dubLanguages
+        result.dubLanguagesFrom = step2.dubLanguagesFrom
         result.lipSync = step2.lipSync
         result.pinnedOverlayTemplate = step2.pinnedOverlayTemplate
         result.overlayStyle = step2.overlayStyle
@@ -445,6 +462,8 @@ nonisolated extension WizardOptions {
         result.framing = step2.framing ?? base.framing
         result.fixedOverlayEdits = step2.fixedOverlayEdits
         result.fixedOverlayAvoidOverlap = step2.fixedOverlayAvoidOverlap
+        result.trimEdges = step2.trimEdges
+        result.overlayTextLanguage = step2.overlayTextLanguage
         result.introBumperPath = step2.introBumperPath
         result.outroBumperPath = step2.outroBumperPath
         result.watermarkOverlayTemplate = step2.watermarkOverlayTemplate

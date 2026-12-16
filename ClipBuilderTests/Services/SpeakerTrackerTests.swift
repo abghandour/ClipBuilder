@@ -64,6 +64,22 @@ struct VisualSpeechActivityTests {
         for b in 0..<bins { still[0][b][4] = 0.8; still[0][b][buckets + 4] = 0.8; still[1][b][4] = 0; still[1][b][buckets + 4] = 0 }
         #expect(VisualSpeechActivity.highlightShares(rings: still, frames: frames).isEmpty)
     }
+
+    /// Tiles are upright; a portrait phone recording decodes turned, so the
+    /// cell must be read from the buffer's own frame.
+    @Test func uprightTileMapsIntoTheTurnedBuffer() {
+        let tile = PodcastTile(index: 3, x: 0.1, y: 0.2, w: 0.3, h: 0.4)
+        #expect(VisualSpeechActivity.bufferTile(tile, orientation: .up) == tile)
+        let right = VisualSpeechActivity.bufferTile(tile, orientation: .right)
+        #expect(right.index == 3)
+        #expect(abs(right.x - 0.2) < 1e-9 && abs(right.y - 0.6) < 1e-9)
+        #expect(abs(right.w - 0.4) < 1e-9 && abs(right.h - 0.3) < 1e-9)
+        let left = VisualSpeechActivity.bufferTile(tile, orientation: .left)
+        #expect(abs(left.x - 0.4) < 1e-9 && abs(left.y - 0.1) < 1e-9)
+        let down = VisualSpeechActivity.bufferTile(tile, orientation: .down)
+        #expect(abs(down.x - 0.6) < 1e-9 && abs(down.y - 0.4) < 1e-9)
+        #expect(abs(down.w - 0.3) < 1e-9 && abs(down.h - 0.4) < 1e-9)
+    }
 }
 
 @Suite("Speaker tracker")

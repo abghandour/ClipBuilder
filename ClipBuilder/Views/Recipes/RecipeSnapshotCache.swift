@@ -25,6 +25,18 @@ struct RecipeSnapshotRequest: Sendable {
     var profileName = ""
     /// The project whose layouts the render looks up; part of the key.
     var projectID: Int64?
+    /// A step of the recipe's preview (`RecipePreviewSteps`): `moment.time`
+    /// is then the footage time of the step. Nil draws the busiest-moment still.
+    var step: WizardPreviewComposite.StepDraw? = nil
+    /// Options to draw with instead of the recipe's (Nano step 4: the
+    /// reel's own settings and title); must be in `key`.
+    var options: WizardOptions? = nil
+    /// The stretch of the scene the reel plays (a Nano passage).
+    var range: ClosedRange<Double>? = nil
+    /// Kept in memory only, never read from or written to disk: the key
+    /// holds this session's edit counters (Nano step 4), which start over
+    /// at the next launch and would bring back a render of older words.
+    var memoryOnly = false
 }
 
 /// One poster's state. Each poster observes only its own slot, so a render
@@ -49,7 +61,18 @@ struct RecipeSnapshotRequest: Sendable {
     private var slots: [String: RecipeSnapshotSlot] = [:]
     private var queue: [RecipeSnapshotRequest] = []
     private var worker: Task<Void, Never>?
+    /// Every key made for a recipe, so `forget` can drop its memory and
+    /// disk copies. Whether a key still renders is `pinned`/`ownerKeys`.
     private var recipeKeys: [String: Set<String>] = [:]
+    /// The key the worker is reading or rendering now: its slot stays
+    /// pending until the worker is done with it, so it is never queued twice.
+    private var activeKey: String?
+    /// The keys each step preview asks for now: a newer ask (an edit, a
+    /// keystroke, Another Moment) or the preview closing drops the rest, so
+    /// they stop rendering. Keys asked for without an owner (posters) are
+    /// `pinned` and never dropped this way.
+    private var ownerKeys: [String: Set<String>] = [:]
+    private var pinned: Set<String> = []
     private var profileName = ""
     private var useClock = 0
     /// Posters kept in memory; the least recently drawn go first.
@@ -87,13 +110,26 @@ struct RecipeSnapshotRequest: Sendable {
     func image(for key: String) -> CGImage? { slots[key]?.image }
 
     /// Queue renders for keys not in memory; the worker tries the disk first.
-    func request(_ requests: [RecipeSnapshotRequest], store: AppStore) {
+    /// `urgent` puts these renders, in the order given, ahead of the queue
+    /// (a step preview's current step, then its neighbours).
+    /// `owner`: a step preview's id; its earlier keys that this batch does
+    /// not hold any more are dropped (`release`).
+    func request(_ requests: [RecipeSnapshotRequest], store: AppStore, urgent: Bool = false, owner: String? = nil) {
         // Another profile's posters are not wanted any more, in the queue or in memory.
         if profileName != store.activeProfile.profileName {
             profileName = store.activeProfile.profileName
             queue.removeAll()
             slots.removeAll()
             recipeKeys.removeAll()
+            ownerKeys.removeAll()
+            pinned.removeAll()
+            // The worker's render is the old profile's; its slot is gone.
+            activeKey = nil
+        }
+        if let owner {
+            release(owner: owner, keeping: Set(requests.map(\.key)))
+        } else {
+            pinned.formUnion(requests.map(\.key))
         }
         // Another project's queued posters would look up this project's layouts.
         queue.removeAll { pending in
@@ -102,46 +138,85 @@ struct RecipeSnapshotRequest: Sendable {
             return true
         }
         Self.pruneDiskOnce()
+        var urgentBatch: [RecipeSnapshotRequest] = []
         for request in requests where request.profileName == store.activeProfile.profileName
             && request.projectID == store.activeProjectID {
-            recipeKeys[request.recipe.id, default: []].insert(request.key)
+            // A memory-only key (Nano step 4) is never forgotten by recipe:
+            // its owner's asks govern it, and eviction drops its image.
+            if !request.memoryOnly { recipeKeys[request.recipe.id, default: []].insert(request.key) }
             let slot = slot(request.key)
             if slot.failed, let failedAt = slot.failedAt, Date().timeIntervalSince(failedAt) > Self.retryAfter {
                 slot.failed = false
                 slot.failedAt = nil
             }
+            if urgent, slot.pending, let index = queue.firstIndex(where: { $0.key == request.key }) {
+                urgentBatch.append(queue.remove(at: index))
+                continue
+            }
             guard slot.image == nil, !slot.failed, !slot.pending else { continue }
             slot.pending = true
-            queue.append(request)
+            if urgent { urgentBatch.append(request) } else { queue.append(request) }
         }
+        queue.insert(contentsOf: urgentBatch, at: 0)
         guard worker == nil, !queue.isEmpty else { return }
         worker = Task { [weak self, weak store] in
             while let self, let store, !self.queue.isEmpty {
                 let next = self.queue.removeFirst()
                 let key = next.key
-                // Still wanted: the recipe not forgotten, the same profile and project open.
+                // Forgotten or dropped with its profile: nothing to draw into.
+                guard let activeSlot = self.slots[key] else { continue }
+                // Already drawn (a copy queued before it landed): nothing to do.
+                if activeSlot.image != nil {
+                    activeSlot.pending = self.queue.contains { $0.key == key }
+                    continue
+                }
+                // Failed meanwhile: it waits for `retryAfter`, as `request` does.
+                if activeSlot.failed {
+                    activeSlot.pending = self.queue.contains { $0.key == key }
+                    continue
+                }
+                activeSlot.pending = true
+                // Still wanted: the recipe not forgotten, a preview or poster
+                // still asking, the same profile and project open.
+                var lost = false
                 let wanted: @MainActor () -> Bool = { [weak self, weak store] in
                     guard let self, let store else { return false }
-                    return self.recipeKeys[next.recipe.id]?.contains(key) == true
+                    let still = (next.memoryOnly || self.recipeKeys[next.recipe.id]?.contains(key) == true)
+                        && self.isAsked(key)
                         && store.activeProfile.profileName == next.profileName
                         && store.activeProjectID == next.projectID
+                    if !still { lost = true }
+                    return still
                 }
                 guard wanted() else { self.slots[key]?.pending = false; continue }
-                var image = await Task.detached(priority: .utility) { Self.readDisk(key) }.value
+                self.activeKey = key
+                let memoryOnly = next.memoryOnly
+                var image = memoryOnly ? nil : await Task.detached(priority: .utility) { Self.readDisk(key) }.value
                 var fromDisk = image != nil
                 if image == nil, wanted() {
                     image = await Self.render(next, store: store, wanted: wanted)
                     fromDisk = false
                 }
+                if self.activeKey == key { self.activeKey = nil }
                 // Forgotten while rendering, or the profile or project changed
                 // under it: keep nothing, and never bring a dropped slot back.
-                guard let slot = self.slots[key] else { continue }
-                slot.pending = false
-                guard wanted() else { continue }
+                // A slot made again for the key meanwhile (a re-added starter,
+                // a profile switched away and back) is a new ask, queued on its
+                // own; this render never marks it drawn or failed.
+                guard let slot = self.slots[key], slot === activeSlot else { continue }
+                guard wanted() else { slot.pending = false; continue }
                 if let image {
+                    slot.pending = false
                     slot.image = image
-                    if !fromDisk { Self.writeDisk(image, key: key) }
+                    slot.failed = false
+                    slot.failedAt = nil
+                    if !fromDisk, !memoryOnly { Self.writeDisk(image, key: key) }
+                } else if lost {
+                    // Dropped mid-render and asked for again before it
+                    // stopped: not a failure, draw it again first.
+                    self.queue.insert(next, at: 0)
                 } else {
+                    slot.pending = false
                     slot.failed = true
                     slot.failedAt = Date()
                 }
@@ -150,10 +225,40 @@ struct RecipeSnapshotRequest: Sendable {
         }
     }
 
+    /// A poster or a step preview still asks for `key`.
+    private func isAsked(_ key: String) -> Bool {
+        pinned.contains(key) || ownerKeys.values.contains { $0.contains(key) }
+    }
+
+    /// A step preview's keys not in `keeping` are no longer wanted: out of
+    /// the queue, and a render in flight stops (its `wanted` turns false).
+    /// Keys another owner or a poster still asks for stay. Memory and disk
+    /// copies already made are kept.
+    func release(owner: String, keeping: Set<String> = []) {
+        let previous = ownerKeys[owner] ?? []
+        if keeping.isEmpty { ownerKeys.removeValue(forKey: owner) } else { ownerKeys[owner] = keeping }
+        let others = ownerKeys.values.reduce(into: pinned) { $0.formUnion($1) }
+        let dropped = previous.subtracting(keeping).subtracting(others)
+        guard !dropped.isEmpty else { return }
+        // `recipeKeys` keeps them, so `forget` still finds their copies.
+        queue.removeAll { dropped.contains($0.key) }
+        // The worker's own key stays pending until the worker lets it go.
+        for key in dropped where key != activeKey && slots[key]?.image == nil {
+            slots[key]?.pending = false
+        }
+    }
+
     /// Drop a deleted or updated recipe's posters from memory and disk.
     func forget(recipeID: String) {
         let keys = recipeKeys.removeValue(forKey: recipeID) ?? []
         for key in keys { slots.removeValue(forKey: key) }
+        // The worker's render of a forgotten key lands nowhere (its slot is gone).
+        if let activeKey, keys.contains(activeKey) { self.activeKey = nil }
+        pinned.subtract(keys)
+        for owner in Array(ownerKeys.keys) {
+            ownerKeys[owner]?.subtract(keys)
+            if ownerKeys[owner]?.isEmpty == true { ownerKeys.removeValue(forKey: owner) }
+        }
         queue.removeAll { $0.recipe.id == recipeID }
         guard !keys.isEmpty else { return }
         // On the same serial queue as the writes, so a delete never lands before one.
@@ -167,22 +272,39 @@ struct RecipeSnapshotRequest: Sendable {
     private static func render(_ request: RecipeSnapshotRequest, store: AppStore,
                                wanted: @MainActor () -> Bool) async -> CGImage? {
         let profile = store.activeProfile
-        var options = RecipeOptions.options(request.recipe.settings, profile: profile)
+        // A recipe's step reads its options as its plan did.
+        var options = request.options ?? {
+            let options = RecipeOptions.options(request.recipe.settings, profile: profile)
+            return request.step == nil ? options : RecipePreviewSteps.recipeOptions(options, settings: request.recipe.settings)
+        }()
         // Layouts look up their footage in the open project only.
         options.projectID = request.projectID
+        // A preview is the original reel: its captions are in the language
+        // spoken in the video, never a dub's (a dub is a version of its own).
+        options.dubLanguage = nil
+        options.dubLanguages = nil
+        var step = request.step
+        if step?.shows.contains(.bRoll) == true, let broll = bRollStillScene(store: store) {
+            // A frame of the profile's own B-roll; the dimmed label otherwise.
+            step?.bRollFrame = await store.thumbnails.thumbnail(for: broll.videoURL, at: (broll.startTime + broll.endTime) / 2,
+                                                                 maxDimension: 640)
+            guard wanted() else { return nil }
+        }
         let model = WizardPreviewModel(thumbnails: store.thumbnails)
         model.setScenes([request.scene])
         await model.loadScene(request.scene, database: store.database, people: store.people,
-                              language: options.effectiveCaptionLanguage, tagStyleID: options.nameTagStyleID,
-                              profile: profile, options: options, time: request.moment.time)
+                              language: options.previewCaptionLanguage, tagStyleID: options.nameTagStyleID,
+                              profile: profile, options: options, range: request.range, time: request.moment.time)
         guard wanted(), let scene = model.scene, model.isSceneCurrent else { return nil }
-        let speakers = Set(scene.roster.keys.filter { scene.speakingPeople.contains($0) })
-        let key = PreviewKey(options: options, scene: request.scene, profile: profile,
+        // A step shows whoever is talking, as the reel does; the still shows every speaker.
+        let speakers = step == nil ? Set(scene.roster.keys.filter { scene.speakingPeople.contains($0) }) : []
+        var key = PreviewKey(options: options, scene: request.scene, profile: profile,
                              contentRevision: model.contentRevision, overlayTexts: options.fixedOverlayTexts ?? [],
                              time: request.moment.time, shownSpeakers: speakers)
+        key.step = request.key
         model.update(key: key) {
             .init(scene: scene, options: options, profile: profile, templates: model.templates,
-                  frameData: Data(), shownSpeakers: speakers.isEmpty ? nil : speakers)
+                  frameData: Data(), shownSpeakers: speakers.isEmpty ? nil : speakers, step: step)
         }
         // The model renders off the main actor and publishes when done.
         let deadline = Date().addingTimeInterval(30)
@@ -196,6 +318,17 @@ struct RecipeSnapshotRequest: Sendable {
         }
         guard let image = model.image else { return nil }
         return await Task.detached(priority: .utility) { downscaled(image, maxHeight: 640) }.value
+    }
+
+    /// The profile's B-roll scene a B-roll step shows: a favourite first,
+    /// then the best scored, in the open project's footage on this Mac.
+    private static func bRollStillScene(store: AppStore) -> SceneRecord? {
+        store.scenes.filter { $0.isBRoll && !$0.excluded && !$0.ignored && $0.isPresent && $0.endTime > $0.startTime }
+            .min { lhs, rhs in
+                if lhs.favorite != rhs.favorite { return lhs.favorite }
+                if (lhs.score ?? 0) != (rhs.score ?? 0) { return (lhs.score ?? 0) > (rhs.score ?? 0) }
+                return lhs.id < rhs.id
+            }
     }
 
     nonisolated private static func downscaled(_ image: CGImage, maxHeight: Int) -> CGImage {
@@ -287,13 +420,10 @@ struct RecipeSnapshotRequest: Sendable {
         return scenes
     }
 
+    /// A run video with no scenes (Talking Head) stands in as one whole-video scene.
     private static func planScenes(source: RecipeSnapshotSource, runVideoIDs: Set<Int64>, store: AppStore) -> [SceneRecord] {
-        let usable = store.scenes.filter { !$0.excluded && !$0.ignored && !$0.isBRoll && $0.endTime > $0.startTime && $0.isPresent }
-        if source == .run, !runVideoIDs.isEmpty {
-            let run = usable.filter { runVideoIDs.contains($0.videoID) }
-            if !run.isEmpty { return run }
-        }
-        return usable
+        RecipeSnapshotScenes.plan(scenes: store.scenes, videos: store.videos, runOnly: source == .run,
+                                  runVideoIDs: runVideoIDs)
     }
 
     static func candidates(_ scenes: [SceneRecord], store: AppStore) -> [RecipeMoments.Candidate] {
@@ -330,9 +460,11 @@ struct RecipeSnapshotRequest: Sendable {
             guard let videoID = localVideoID(for: moment, videos: store.videos) else { return nil }
             return scenes.first { $0.videoID == videoID && $0.startTime <= moment.time && moment.time <= $0.endTime }
         }
-        if preferSaved, let saved = recipe.moments, !saved.isEmpty {
+        if preferSaved, let saved = recipe.moments, let anchor = saved.first {
+            // The first moment is the anchor (steps, cards); an older recipe's
+            // other moments may be gone from this Mac without losing it.
             let resolved = saved.compactMap { moment in scene(for: moment).map { (moment, $0) } }
-            if resolved.count == saved.count { return resolved }
+            if resolved.first?.0 == anchor { return resolved }
         }
         let picked = RecipeMoments.moments(for: recipe.settings, from: candidates(scenes, store: store), seed: seed)
         return picked.compactMap { moment in
@@ -359,6 +491,104 @@ struct RecipeSnapshotRequest: Sendable {
         }
     }
 
+    /// One request per step of a recipe's preview, on footage from `anchor`
+    /// on: each step draws the anchor's time plus its reel time, kept in the
+    /// scene. The key adds the step's time and elements to the poster's.
+    /// `templateStamp` is the overlay templates' content the plan read
+    /// (`RecipeStepPlan`), so editing a template renders the steps again.
+    static func stepRequests(for recipe: VideoRecipe, anchor: (RecipeMoment, SceneRecord),
+                             steps: [RecipePreviewSteps.Step], length: Double, headline: String? = nil,
+                             templateStamp: String = "", store: AppStore) -> [RecipeSnapshotRequest] {
+        let (moment, scene) = anchor
+        let stamp = profileStamp(store.activeProfile) + "|p\(store.activeProjectID ?? 0)"
+        let base = RecipeSnapshotKey.make(recipe: recipe, moment: moment, path: scene.videoPath,
+                                          profileStamp: stamp, attributes: fileAttributes)
+        let overlayLength = RecipePreviewSteps.overlayLength(steps: steps, length: length)
+        return steps.map { step in
+            var at = moment
+            at.time = RecipePreviewSteps.footageTime(anchor: moment.time, reelTime: step.time,
+                                                     sceneStart: scene.startTime, sceneEnd: scene.endTime)
+            // The footage time drawn and the scene's bounds: a trimmed scene clamps elsewhere.
+            let suffix = RecipeSnapshotKey.stableHash([step.key, "\(length)", headline ?? "", templateStamp,
+                String(format: "%.2f|%.2f|%.2f", at.time, scene.startTime, scene.endTime)].joined(separator: "|"))
+            return RecipeSnapshotRequest(recipe: recipe, moment: at, scene: scene, key: base + "-s" + suffix,
+                                         profileName: store.activeProfile.profileName, projectID: store.activeProjectID,
+                                         step: .init(reelTime: step.time, reelLength: length, shows: step.shows,
+                                                     headline: headline, overlayLength: overlayLength))
+        }
+    }
+
+    /// The step plan off the main actor: it reads the overlay templates.
+    /// `length` nil is the recipe's target (else 30 s); `firstClip` nil is
+    /// the pacing's first cut, else the whole reel.
+    /// `hasHeadline` false: the reel's title is empty, so no headline card.
+    /// `cuts` nil: the pacing's cuts when it sets a cadence (a reel's
+    /// passages are given as their joins).
+    nonisolated static func plannedSteps(options: WizardOptions, profile: BrandProfile, length: Double?,
+                                         firstClip: Double?, hasHeadline: Bool = true,
+                                         cuts: [Double]? = nil) async -> RecipeStepPlan {
+        await Task.detached(priority: .userInitiated) {
+            let length = length ?? RecipePreviewSteps.length(options: options)
+            let templates = OverlayTemplateStore.list()
+            let context = RecipePreviewSteps.Context(options: options, profile: profile, templates: templates,
+                                                     firstClip: firstClip ?? options.pacing.interval(at: 0),
+                                                     hasHeadline: hasHeadline,
+                                                     cuts: cuts ?? RecipePreviewSteps.pacingCuts(options.pacing, length: length))
+            return RecipeStepPlan(steps: RecipePreviewSteps.steps(options: options, length: length, context: context),
+                                  length: length,
+                                  templateStamp: RecipeStepPlan.templateStamp(options: options, templates: templates))
+        }.value
+    }
+
+    /// A recipe's steps, from its settings over the profile's defaults, read
+    /// as a recipe preview (`RecipePreviewSteps.recipeOptions`).
+    /// `manualBRoll`: the wizard adds no automatic cutaways (Nano).
+    nonisolated static func plannedSteps(settings: [String: JSONSetting], profile: BrandProfile,
+                                         manualBRoll: Bool = false) async -> RecipeStepPlan {
+        let options = await Task.detached(priority: .userInitiated) {
+            var options = RecipePreviewSteps.recipeOptions(RecipeOptions.options(settings, profile: profile), settings: settings)
+            // Nano: no B-roll at all, as `NanoSettings.options` runs it.
+            if manualBRoll { options.manualBRoll = true; options.useBRoll = false }
+            return options
+        }.value
+        return await plannedSteps(options: options, profile: profile, length: nil, firstClip: nil)
+    }
+
+    /// Step requests for a reel already cut into passages (Nano step 4):
+    /// reel time walks the passages in order, drawn with the reel's options.
+    static func stepRequests(passages: [ClosedRange<Double>], scene: SceneRecord, options: WizardOptions,
+                             recipeID: String, steps: [RecipePreviewSteps.Step], length: Double, headline: String?,
+                             templateStamp: String = "", contentStamp: String = "",
+                             store: AppStore) -> [RecipeSnapshotRequest] {
+        let overlayLength = RecipePreviewSteps.overlayLength(steps: steps, length: length)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let optionsText = (try? encoder.encode(options)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        let info = fileAttributes(URL(fileURLWithPath: scene.videoPath))
+        let size = (info?[.size] as? NSNumber)?.int64Value ?? -1
+        let modified = (info?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let stamp = profileStamp(store.activeProfile) + "|p\(store.activeProjectID ?? 0)"
+        let recipe = VideoRecipe(id: recipeID, name: "Preview", settings: [:])
+        return steps.compactMap { step in
+            guard let place = RecipePreviewSteps.passageTime(reelTime: step.time, passages: passages) else { return nil }
+            let passage = passages[place.index]
+            var passageScene = scene
+            passageScene.startTime = passage.lowerBound
+            passageScene.endTime = passage.upperBound
+            let key = RecipeSnapshotKey.stableHash([optionsText, scene.videoPath, "\(size)", String(format: "%.0f", modified),
+                stamp, "\(passage)", String(format: "%.2f", place.time), step.key, "\(length)", headline ?? "",
+                templateStamp, contentStamp]
+                .joined(separator: "|"))
+            return RecipeSnapshotRequest(recipe: recipe,
+                                         moment: RecipeMoment(videoSyncID: nil, videoID: scene.videoID, time: place.time, role: "hook"),
+                                         scene: passageScene, key: "n" + key,
+                                         profileName: store.activeProfile.profileName, projectID: store.activeProjectID,
+                                         step: .init(reelTime: step.time, reelLength: length, shows: step.shows, headline: headline,
+                                                     overlayLength: overlayLength),
+                                         options: options, range: passage, memoryOnly: true)
+        }
+    }
+
     /// Profile choices a poster draws (caption, tag and text styles, logo,
     /// accent, default format), so changing one renders the posters again.
     /// Memoized: posters ask for it on every redraw.
@@ -374,6 +604,12 @@ struct RecipeSnapshotRequest: Sendable {
         var tagStyle: TagStyle?
         var tagStyles: [NamedTagStyle]?
         var defaultRenderSettings: RenderSettings
+        /// Drawn on the headline and end card; the Instagram handle also
+        /// decides whether there is an end card.
+        var brandName: String
+        var instagramHandle: String
+        /// The first cut's length times the name tag.
+        var defaultPacing: EditPacing
 
         init(_ profile: BrandProfile) {
             logoPath = profile.logoPath
@@ -386,6 +622,9 @@ struct RecipeSnapshotRequest: Sendable {
             tagStyle = profile.tagStyle
             tagStyles = profile.tagStyles
             defaultRenderSettings = profile.defaultRenderSettings
+            brandName = profile.brandName
+            instagramHandle = profile.socials["instagram"]?.handle ?? ""
+            defaultPacing = profile.defaultPacing
         }
     }
 
@@ -400,7 +639,8 @@ struct RecipeSnapshotRequest: Sendable {
         let parts = [profile.profileName, profile.logoPath, profile.accentColor, profile.tagline,
                      json(profile.captions), json(profile.captionStyles), json(profile.textStyles),
                      json(profile.personCaptionStyles), json(profile.tagStyle), json(profile.tagStyles),
-                     json(profile.defaultRenderSettings)]
+                     json(profile.defaultRenderSettings), profile.brandName, styles.instagramHandle,
+                     json(profile.defaultPacing)]
         let stamp = RecipeSnapshotKey.stableHash(parts.joined(separator: "|"))
         stampMemo = (profile.profileName, styles, stamp)
         return stamp
@@ -417,5 +657,27 @@ struct RecipeSnapshotRequest: Sendable {
         let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         attributeMemo[url.path] = (now, attributes)
         return attributes
+    }
+}
+
+/// A recipe preview's steps as planned off the main actor, with what the
+/// plan read from disk that the renders depend on.
+nonisolated struct RecipeStepPlan: Sendable {
+    var steps: [RecipePreviewSteps.Step]
+    var length: Double
+    /// The fixed overlay's and watermark's template content, hashed: an
+    /// edited template changes the step keys.
+    var templateStamp: String
+
+    static func templateStamp(options: WizardOptions, templates: [OverlayTemplate]) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let names = [options.fixedOverlayTemplate, options.watermarkOverlayTemplate].compactMap { $0 }.filter { !$0.isEmpty }
+        guard !names.isEmpty else { return "" }
+        let parts = names.map { name -> String in
+            guard let template = templates.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else { return name + "=" }
+            return name + "=" + ((try? encoder.encode(template.composition)).map { String(decoding: $0, as: UTF8.self) } ?? "")
+        }
+        return RecipeSnapshotKey.stableHash(parts.joined(separator: "|"))
     }
 }

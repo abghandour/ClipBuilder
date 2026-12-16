@@ -140,6 +140,52 @@ struct FramingPlannerTests {
         #expect(VIPRotation.minimumHold == FramingHolds.vipHold)
     }
 
+    /// Review 12 #5 and #6: VIP focus follows the talker with VIP breaks
+    /// only for B-roll that is really set (instructions or manual cutaways
+    /// on the clip). `manualBRoll`, which Express and Nano set to keep the
+    /// full wizard's planner out, does not count by itself.
+    @Test func vipBRollBreaksNeedBRollThatIsReallySet() {
+        var options = WizardOptions()
+        options.framing = Framing(subject: .vipFocus)
+        options.useBRoll = true
+        #expect(!options.requestsBRollBreaks, "VIP focus alone keeps the VIP on screen")
+        options.manualBRoll = true
+        #expect(!options.requestsBRollBreaks, "Express or Nano with no cutaways")
+        #expect(options.requestsBRollBreaks(manualCuts: true), "manual cutaways on the clip")
+        options.useBRoll = false
+        #expect(!options.requestsBRollBreaks(manualCuts: true), "the B-roll switch turns them off")
+        options.useBRoll = true
+        options.manualBRoll = nil
+        options.brollInstructions = "Fight footage"
+        #expect(options.requestsBRollBreaks)
+        #expect(RecipePreviewSteps.addsAutomaticBRoll(options) == options.requestsBRollBreaks)
+        options.brollInstructions = "  "
+        #expect(!RecipePreviewSteps.addsAutomaticBRoll(options), "no VIP-over-VIP cutaways without instructions")
+    }
+
+    /// Nano adds no B-roll, so a recipe saved with the switch on (the Full
+    /// wizard's default) still keeps the VIP on screen.
+    @Test func nanoKeepsTheVIPOnScreenWhateverTheRecipesBRollSwitch() {
+        var settings = NanoSettings()
+        settings.fields = ["useBRoll": .bool(true), "brollInstructions": .string("Fight footage")]
+        let options = settings.options(profile: BrandProfile(name: "Team"), conversational: true)
+        #expect(options.manualBRoll == true)
+        #expect(!options.useBRoll)
+        #expect(!options.requestsBRollBreaks)
+    }
+
+    @Test func vipFocusContextFollowsTheBRollAnswer() throws {
+        var options = WizardOptions()
+        options.framing = Framing(subject: .vipFocus)
+        options.useBRoll = true
+        options.manualBRoll = true
+        for manualCuts in [false, true] {
+            let resolved = FramingPlanner.resolve(framing: options.requestedFraming,
+                context: context(broll: options.requestsBRollBreaks(manualCuts: manualCuts)))
+            #expect(try #require(resolved.recipe).kind == (manualCuts ? .vipBRoll : .vip))
+        }
+    }
+
     @Test(arguments: [false, true])
     func speakerKeepsShotAndTransitionParameters(vip: Bool) throws {
         let request = Framing(subject: .speakerFocus, pullBack: 0.6, moves: .cuts)

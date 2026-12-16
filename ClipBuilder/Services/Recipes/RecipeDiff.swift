@@ -16,8 +16,9 @@ nonisolated enum RecipeDiff {
     }
 
     static func rows(recipe: VideoRecipe, current: [String: JSONSetting]) -> [Row] {
-        let wanted = RecipeFields.flattened(VideoRecipes.recipeFields(recipe.settings))
+        var wanted = RecipeFields.flattened(VideoRecipes.recipeFields(recipe.settings))
         let live = RecipeFields.flattened(current)
+        dubSourceCompared(&wanted, live: live)
         let asked = recipe.askedKeys
         var rows: [Row] = []
         var changed = wanted.filter { key, value in
@@ -40,6 +41,37 @@ nonisolated enum RecipeDiff {
         }
     }
 
+    /// Whether a settings dictionary dubs: a language, and Express's switch not off.
+    static func dubOn(_ settings: [String: JSONSetting]) -> Bool {
+        guard settings["dub"]?.bool != false else { return false }
+        let language = settings["dubLanguage"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return !language.isEmpty || WizardPresetBridge.dubLanguages(settings["dubLanguages"]) != nil
+    }
+
+    /// Where the dub languages come from is compared only while both sides
+    /// dub (Dub on or off is its own row), and a recipe that names languages
+    /// without it has a fixed list. While either side reads the project's
+    /// languages, the stored list and language are a snapshot of some
+    /// project's, so they are not compared.
+    static func dubSourceCompared(_ wanted: inout [String: JSONSetting], live: [String: JSONSetting]) {
+        let key = WizardPresetBridge.dubLanguagesFromKey
+        guard dubOn(wanted), dubOn(live) else {
+            wanted[key] = nil
+            return
+        }
+        if wanted[key] == nil { wanted[key] = .null }
+        if LanguageTarget.followsProject(wanted[key]?.string) || LanguageTarget.followsProject(live[key]?.string) {
+            for snapshot in dubSnapshotKeys { wanted[snapshot] = nil }
+        }
+    }
+
+    /// The stored languages that are only a snapshot while a dub follows the project.
+    static let dubSnapshotKeys = ["dubLanguages", "dubLanguage", "miniDubLanguage"]
+
+    /// Every key the "Dub languages from" row stands for: the source and
+    /// the languages it decides (the list, the language and its Express copies).
+    static let dubSourceKeys = [WizardPresetBridge.dubLanguagesFromKey, "dubLanguages"] + choiceGroup("dubLanguage")
+
     /// Loading `incoming` over `current`: every setting it would replace, and
     /// those of them set by hand, meaning they differ from `baseline` (the
     /// recipe in use laid over the defaults, or the defaults alone). With no
@@ -52,6 +84,8 @@ nonisolated enum RecipeDiff {
         // A row stands for its whole control: a custom size or CRF under
         // Format or Quality, and the linked keys of one choice, count too.
         func keys(_ key: String) -> [String] {
+            // The source row hides the languages; a language set by hand still counts.
+            if key == WizardPresetBridge.dubLanguagesFromKey { return dubSourceKeys }
             var all = choiceGroup(key)
             if key.hasPrefix("renderSettings."), let extras = companions[String(key.dropFirst("renderSettings.".count))] {
                 all += extras.map { "renderSettings.\($0)" }
@@ -74,7 +108,21 @@ nonisolated enum RecipeDiff {
 
     /// Two recipes side by side: every setting either one sets, asked or not.
     static func comparing(_ left: VideoRecipe, _ right: VideoRecipe) -> [Row] {
-        let lhs = RecipeFields.flattened(left.settings), rhs = RecipeFields.flattened(right.settings)
+        var lhs = RecipeFields.flattened(left.settings), rhs = RecipeFields.flattened(right.settings)
+        // As against live settings: while either dubs into the project's
+        // languages, the stored languages are snapshots, not a difference.
+        let fromKey = WizardPresetBridge.dubLanguagesFromKey
+        if dubOn(lhs), dubOn(rhs),
+           LanguageTarget.followsProject(lhs[fromKey]?.string) || LanguageTarget.followsProject(rhs[fromKey]?.string) {
+            for key in dubSnapshotKeys {
+                lhs[key] = nil
+                rhs[key] = nil
+            }
+            // A side that names languages without a source has a fixed
+            // list: the row reads "Fixed list", not "Not set".
+            if lhs[fromKey] == nil { lhs[fromKey] = .null }
+            if rhs[fromKey] == nil { rhs[fromKey] = .null }
+        }
         var rows: [Row] = []
         for key in RecipeFields.shownKeys(Set(lhs.keys).union(rhs.keys).filter { !same(lhs[$0] ?? .null, rhs[$0]) }) {
             let field = RecipeFields.field(key)
@@ -144,6 +192,45 @@ nonisolated enum RecipeDiff {
             for other in choiceGroup(row.key) where other != row.key && !(recipe?.askedKeys.contains(other) ?? false) {
                 if let value = recipe?.settings[other] { overrides[other] = value }
             }
+            // Where the dub languages come from and the languages go back
+            // together: the source brings the recipe's languages, and a
+            // language or list brings the recipe's source (none: a fixed list).
+            let fromKey = WizardPresetBridge.dubLanguagesFromKey
+            let askedKeys = recipe?.askedKeys ?? []
+            if overrides[fromKey] != nil {
+                for key in ["dubLanguages"] + choiceGroup("dubLanguage") where overrides[key] == nil && !askedKeys.contains(key) {
+                    if let value = recipe?.settings[key] { overrides[key] = value }
+                }
+            } else if let recipe, !askedKeys.contains(fromKey),
+                      WizardPresetBridge.dubLanguageKeys.contains(where: { overrides[$0] != nil }) {
+                overrides[fromKey] = recipe.settings[fromKey] ?? .null
+            }
+            // Putting the dub language back brings the recipe's list with it
+            // instead of dropping the live list as stale.
+            for (full, list) in WizardPresetBridge.staleLists where overrides[full] != nil && overrides[list] == nil {
+                if let value = recipe?.settings[list], !(recipe?.askedKeys.contains(list) ?? false) { overrides[list] = value }
+            }
+            // Putting the list back alone, while the live language is not in
+            // it, brings a language from it too: the recipe's when it is in
+            // the list, else the list's first. Otherwise the list reads as
+            // stale against the live language and the revert does nothing.
+            for (full, list) in WizardPresetBridge.staleLists where overrides[list] != nil && overrides[full] == nil {
+                guard let codes = WizardPresetBridge.dubLanguages(overrides[list]) else { continue }
+                func listed(_ value: JSONSetting?) -> Bool {
+                    guard let code = value?.string else { return false }
+                    return codes.contains { $0.caseInsensitiveCompare(code.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame }
+                }
+                guard !listed(current[full]) else { continue }
+                let asked = recipe?.askedKeys ?? []
+                if let value = recipe?.settings[full], !asked.contains(full), listed(value) {
+                    overrides[full] = value
+                    for other in choiceGroup(full) where other != full && overrides[other] == nil && !asked.contains(other) {
+                        if let copy = recipe?.settings[other] { overrides[other] = copy }
+                    }
+                } else {
+                    overrides[full] = .string(codes[0])
+                }
+            }
             result = WizardPresetBridge.overlaying(overrides, on: result)
         }
         return result
@@ -180,6 +267,18 @@ nonisolated enum RecipeDiff {
                 continue
             }
             updated.settings[row.key] = RecipeFields.storedShape(row.key, row.current ?? .null)
+            // The source of the dub languages is saved with the languages it
+            // read: a fixed list is stored without the key, and the list, the
+            // language and its Express copies all take the live values (one
+            // the live settings lack is removed, so no stale list or copy wins).
+            if row.key == WizardPresetBridge.dubLanguagesFromKey {
+                updated.settings[row.key] = LanguageTarget.followsProject(row.current?.string)
+                    ? .string(LanguageTarget.fromProject) : nil
+                for key in dubSourceKeys where key != row.key && !recipe.askedKeys.contains(key) {
+                    updated.settings[key] = current[key]
+                }
+                continue
+            }
             // An emptied brief: the recipe stops setting one.
             if row.key == "aiInstructions", (row.current?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 updated.settings[row.key] = nil

@@ -118,6 +118,17 @@ struct SyncEngineTests {
         #expect(await server.allRows().count == 2)
     }
 
+    @Test("A newer server that still accepts this client's schema syncs")
+    func newerCompatibleServerSyncs() async throws {
+        let a = try SyncTestFolder(), server = StubSyncServer()
+        let scope = SyncScope(teamID: UUID(), profileID: UUID())
+        _ = try await a.database.addLesson(text: "Local", pinned: true, evidence: "")
+        await server.setVersion(SyncEngine.understoodSchemaVersion + 1, minClient: SyncEngine.understoodSchemaVersion)
+        let sync = engine(a, server, scope)
+        try await sync.sync()
+        #expect(await server.allRows().count == 1)
+    }
+
     @Test("A newer server schema stops before any local rows, outbox, binding or cursor change")
     func schemaGate() async throws {
         let a = try SyncTestFolder(), server = StubSyncServer()
@@ -445,11 +456,16 @@ extension SyncEngineTests {
     /// Exercise the same durable adoption boundary as TeamSyncState without
     /// starting AppStore's network monitors, user-data bootstrap or Keychain.
     private func adopt(_ current: BrandProfile, database: Database, folder: URL) async throws -> BrandProfile {
+        try await adoption(current, database: database, folder: folder).profile
+    }
+
+    private func adoption(_ current: BrandProfile, database: Database, folder: URL) async throws -> TeamProfileDocument.Adoption {
         let adoption = try #require(try await database.syncProfileAdoption())
-        let merged = try TeamProfileDocument.merging(adoption.document, into: current, baseline: adoption.baseline)
-        try JSONEncoder().encode(merged).write(to: folder.appendingPathComponent("saved-profile.json"), options: .atomic)
-        try await database.completeSyncProfileAdoption(merged)
-        return merged
+        let adopted = try TeamProfileDocument.adopting(adoption.document, into: current, baseline: adoption.baseline,
+                                                       joining: adoption.joining)
+        try JSONEncoder().encode(adopted.profile).write(to: folder.appendingPathComponent("saved-profile.json"), options: .atomic)
+        try await database.completeSyncProfileAdoption(adopted.profile)
+        return adopted
     }
 
     @Test("A recipe saved before the team's arrived merges in, not over", arguments: [false, true])
@@ -471,12 +487,81 @@ extension SyncEngineTests {
         local.startersVersion = nil
         if teamHasWizardPresets { local.wizardPresets = nil }
         try await folder.database.saveSyncProfile(local)
+        // Measured against the synced document, not this save's profile.
         let adoption = try #require(try await folder.database.syncProfileAdoption())
-        let baseline = try JSONDecoder().decode(SyncMapping.WireRow.self, from: Data(adoption.baseline.utf8))
-        #expect(baseline["video_recipes"] == nil)
+        #expect(try adoption.baseline == #require(try await folder.database.syncedProfileDocument()))
         let merged = try await adopt(local, database: folder.database, folder: folder.url)
         #expect(Set(merged.videoRecipes?.map(\.id) ?? []) == ["team", "mine"])
         #expect(merged.startersVersion == 2)
+    }
+
+    @Test("The team's recipe dub pass is adopted, never uploaded away, and read from the team's copy")
+    func recipeDubsVersionAdoption() async throws {
+        let folder = try SyncTestFolder(), server = StubSyncServer()
+        let scope = SyncScope(teamID: UUID(), profileID: UUID())
+        var team = BrandProfile(name: "Team")
+        team.profileID = scope.profileID
+        team.teamID = scope.teamID
+        team.videoRecipes = [VideoRecipe(id: "r", name: "R", version: 2, settings: [:])]
+        team.startersVersion = 2
+        team.recipeDubsVersion = 1
+        try await folder.database.bindSync(to: scope)
+        // Not pulled yet: the pass may not run.
+        #expect(try await folder.database.recipeDubsState().blocked)
+        try await folder.database.saveSyncProfile(team)
+        try await engine(folder, server, scope).sync()
+        team = try await adopt(team, database: folder.database, folder: folder.url)
+        let state = try await folder.database.recipeDubsState()
+        #expect(!state.blocked)
+        #expect(state.version == 1)
+        #expect(state.teamRecipeVersions == ["r": 2])
+        // A Mac upgraded from a build that kept the pass only in this document:
+        // its save opens an adoption instead of uploading the document without it.
+        var upgraded = team
+        upgraded.recipeDubsVersion = nil
+        try await folder.database.saveSyncProfile(upgraded)
+        let adoption = try #require(try await folder.database.syncProfileAdoption())
+        #expect(try adoption.baseline == #require(try await folder.database.syncedProfileDocument()))
+        #expect(try await folder.database.recipeDubsState().blocked)
+        let adopted = try await adopt(upgraded, database: folder.database, folder: folder.url)
+        #expect(adopted.recipeDubsVersion == 1)
+    }
+
+    @Test("A profile edit waiting to upload gives way to a teammate's newer document, whole")
+    func waitingProfileEditGivesWay() async throws {
+        let folder = try SyncTestFolder(), server = StubSyncServer()
+        let scope = SyncScope(teamID: UUID(), profileID: UUID())
+        var original = BrandProfile(name: "Member")
+        original.teamID = scope.teamID
+        original.profileID = scope.profileID
+        original.houseStyle = "Old style"
+        original.tagline = "Old tagline"
+        try await folder.database.bindSync(to: scope)
+        try await folder.database.saveSyncProfile(original)
+        try await engine(folder, server, scope).sync()
+        let joined = try await adopt(original, database: folder.database, folder: folder.url)
+        // A teammate's newer document reaches the server.
+        var shared = joined
+        shared.houseStyle = "Team style"
+        let table = try SyncTable.named("profile_documents")
+        try await server.seed(SyncMapping.wire(local: ["document_json": .text(TeamProfileDocument.encode(shared))],
+            syncID: scope.profileID.uuidString.lowercased(), scope: scope, table: table), table: table.name)
+        // This Mac's own edit waits to be pushed.
+        var edited = joined
+        edited.tagline = "My tagline"
+        try await folder.database.saveSyncProfile(edited)
+        try await engine(folder, server, scope).sync()
+        // Told only once the adoption has taken the teammate's document.
+        #expect(try await !folder.database.takeProfileReplacedNotice())
+        let taken = try await adopt(edited, database: folder.database, folder: folder.url)
+        #expect(try await folder.database.takeProfileReplacedNotice())
+        #expect(taken.houseStyle == "Team style")
+        #expect(taken.tagline == "Old tagline")
+        #expect(try await folder.database.syncPendingCount() == 0)
+        let remote = try #require(await server.allRows(table: table.name).first?["document_json"]?.string)
+        let shown = try TeamProfileDocument.applying(remote, to: original)
+        #expect(shown.houseStyle == "Team style")
+        #expect(shown.tagline == "Old tagline")
     }
 
     @Test("A legacy profile adopts remote editing through the durable baseline",
@@ -505,7 +590,9 @@ extension SyncEngineTests {
         try await engine(folder, server, scope).sync()
         let adoption = try #require(try await folder.database.syncProfileAdoption())
         let baseline = try JSONDecoder().decode(SyncMapping.WireRow.self, from: Data(adoption.baseline.utf8))
-        #expect(baseline["editing"] == nil)
+        // A join measures against this Mac's own document; an upgraded Mac
+        // against the synced one, which has the team's editing.
+        #expect((baseline["editing"] != nil) == upgradingAttachedMac)
         #expect(local.editing == nil)
         local = try await adopt(local, database: folder.database, folder: folder.url)
         #expect(local.editing == remote.editing)
@@ -561,7 +648,8 @@ extension SyncEngineTests {
         #expect(try TeamProfileDocument.applying(remote, to: local).houseStyle == "Team style")
     }
 
-    @Test("Edits during join and later pulls merge with the newer remote profile", arguments: [false, true])
+    @Test("Edits made during a sync that pulls a newer team profile give way to it, and the user is told",
+          arguments: [false, true])
     func concurrentProfileAdoption(alreadyJoined: Bool) async throws {
         let folder = try SyncTestFolder(), server = StubSyncServer()
         let scope = SyncScope(teamID: UUID(), profileID: UUID())
@@ -591,15 +679,19 @@ extension SyncEngineTests {
             try await folder.database.saveSyncProfile(current)
         }
         try await engine(folder, server, scope).sync()
-        let merged = try await adopt(edited, database: folder.database, folder: folder.url)
+        let adopted = try await adoption(edited, database: folder.database, folder: folder.url)
+        #expect(adopted.replacedLocalEdits)
+        let merged = adopted.profile
         #expect(merged.houseStyle == "New team style")
-        #expect(merged.tagline == edited.tagline)
+        #expect(merged.tagline == original.tagline)
+        // Not shared: never replaced.
         #expect(merged.sourceFolder == edited.sourceFolder)
         try await engine(folder, server, scope).sync()
+        #expect(try await folder.database.syncPendingCount() == 0)
         let remote = try #require(await server.allRows(table: table.name).first?["document_json"]?.string)
         let uploaded = try TeamProfileDocument.applying(remote, to: original)
         #expect(uploaded.houseStyle == "New team style")
-        #expect(uploaded.tagline == edited.tagline)
+        #expect(uploaded.tagline == original.tagline)
     }
 
     @Test("A tombstoned profile completes adoption and re-uploads the local profile", arguments: [false, true])

@@ -24,7 +24,7 @@ struct CaptionSpeakerStylesEditor: View {
     }
 
     private var runStyleName: String {
-        profile.captionStyles?.first { $0.id.uuidString == runStyleID }?.name ?? "Profile default"
+        profile.namedCaptionStyle(id: runStyleID)?.name ?? "Profile default"
     }
 
     var body: some View {

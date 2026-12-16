@@ -120,9 +120,6 @@ nonisolated enum WizardFieldHelp {
     static let onScreenText = FieldHelp(
         "Which kind of text is burned into the reel.",
         caption: "Captions subtitle what is said and need a transcript. Headlines are short editorial titles. Automatic picks by recipe: captions for interviews and podcasts, headlines otherwise.")
-    static let captionLanguage = FieldHelp(
-        "The language the captions appear in.",
-        caption: "Original audio language keeps the transcript as spoken; any other choice translates it. The choices come from the profile's caption languages.")
     static let quality = FieldHelp(
         "How many takes the content critic may judge on small previews before the best is rendered.")
     static let modelOverride = FieldHelp(

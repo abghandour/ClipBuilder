@@ -7,6 +7,10 @@ nonisolated enum ExpressBatchWatermark {
                         batchID: String?) -> Bool {
         guard batchID != nil, options.includeWatermark, hasPodcastDocument,
               plan.clips.count == 1, !options.includeOutro,
+              // Bumpers and the compilation intro card are joined around the
+              // clip; a watermark folded into the clip would miss them.
+              !options.includeIntroBumper, !options.includeOutroBumper,
+              !(options.formatPreset == "compilation" && plan.introTitle != nil),
               options.fixedOverlayTemplate?.isEmpty != false,
               !(options.useBRoll && !options.brollInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         else { return false }

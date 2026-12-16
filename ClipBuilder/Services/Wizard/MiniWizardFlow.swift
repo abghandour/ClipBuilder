@@ -68,8 +68,10 @@ nonisolated struct MiniWizardFlow: Sendable {
     }
 
     /// Order: Q&A, Transcript, Fight metrics, Highlights. The kinds that need no AI come first.
+    /// A Talking Head clip offers only Transcript: its one pick is the whole
+    /// clip, with no question finding or highlight search.
     var footageKinds: [FootageKind] {
-        guard hasScenes else { return hasTranscript ? [.transcript] : [] }
+        guard hasScenes, video?.type != .talkingHead else { return hasTranscript ? [.transcript] : [] }
         return (isPodcastOrInterview ? [.qa] : []) + (hasTranscript ? [.transcript] : [])
             + (isFightOrTraining ? [.fightMetrics] : []) + [.highlights]
     }
@@ -220,7 +222,8 @@ nonisolated struct MiniWizardFlow: Sendable {
             audio.append(settings.muteSourceAudio ? "Source muted" : "Source audio")
             if settings.music { audio.append(settings.musicTrackName.map { "Music: \($0)" } ?? "Random music") }
         }
-        if settings.dub { audio.append(DubLanguageChoices.summary(settings.dubLanguage ?? DubLanguageChoices.defaultLanguage)) }
+        if settings.dub { audio.append(DubLanguageChoices.summary(settings.effectiveDubLanguages)) }
+        if settings.removeFillerWords == true, settings.dub { audio.append(DubLanguageChoices.fillerCutsOffNote) }
         if settings.dub, settings.lipSync { audio.append("Lip sync") }
         var overlays: [String] = []
         if showsStrikeActions, settings.actionOverlays == true { overlays.append("Action overlays") }
@@ -234,8 +237,8 @@ nonisolated struct MiniWizardFlow: Sendable {
         }
         if let name = settings.overlayName { overlays.append("Overlay \(name)") }
         if settings.captions {
-            overlays.append(settings.dub ? DubLanguageChoices.captionSummary(settings.dubLanguage ?? DubLanguageChoices.defaultLanguage)
-                : settings.englishCaptions && showsCaptionLanguage ? "English captions" : "Captions")
+            overlays.append(settings.dub ? DubLanguageChoices.captionSummary(settings.effectiveDubLanguages)
+                : "Captions")
         }
         if settings.nameTags && showsNameTags { overlays.append("Name tags") }
         if settings.watermark {
@@ -265,7 +268,7 @@ nonisolated struct MiniWizardFlow: Sendable {
         if showsStrikeActions, settings.slowIntoContact == true { parts.append("slow motion into contact (\(settings.resolvedSlowIntoContactStrength))") }
         if showsStrikeActions, settings.flashOnContact == true { parts.append("flash on contact") }
         if showsStrikeActions, settings.pauseOnContact == true { parts.append("pause on contact (\(settings.resolvedPauseOnContactSeconds) s)") }
-        if settings.dub { parts.append(DubLanguageChoices.summary(settings.dubLanguage ?? DubLanguageChoices.defaultLanguage)) }
+        if settings.dub { parts.append(DubLanguageChoices.summary(settings.effectiveDubLanguages)) }
         if let name = settings.overlayName { parts.append("overlay \(name)") }
         if settings.introVideo { parts.append("intro video") }
         if settings.outroVideo { parts.append("outro video") }

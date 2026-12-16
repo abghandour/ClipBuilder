@@ -37,6 +37,11 @@ final class TeamSyncState {
     var paused = false
     var attached = false
     var syncing = false
+    /// The profile (by id) whose team document this Mac pulled in a
+    /// completed sync this session: one-time passes over shared data wait
+    /// for it (`AppStore.ensureRecipeDubs`), so they start from the team's
+    /// current copy, never this Mac's stale one.
+    private(set) var pulledProfileID: UUID?
     var attaching = false
     private var profileReplacements = 0
     var replacingProfile: Bool { profileReplacements > 0 }
@@ -91,6 +96,7 @@ final class TeamSyncState {
         members = []
         message = nil
         syncing = false
+        if pulledProfileID != store.activeProfile.profileID { pulledProfileID = nil }
         status = paused ? "Sync paused" : attached ? "Ready to sync" : "Team sync"
         guard attached else { return }
         // Manual only: the monitor labels the offline state and never starts a cycle.
@@ -229,9 +235,8 @@ final class TeamSyncState {
             guard let self else { throw CancellationError() }
             log("Preparing brand knowledge…")
             let client = try await self.session().client()
-            let version = try await client.schemaVersion()
-            guard version <= SyncEngine.understoodSchemaVersion else { throw SyncError.needsUpdate(version) }
-            guard version >= SyncEngine.understoodSchemaVersion else { throw SyncError.serverNotReady }
+            try SyncSchemaGate.check(try await client.serverSchema(), client: SyncEngine.understoodSchemaVersion,
+                                      requiredServer: SyncEngine.requiredServerSchemaVersion)
             try Task.checkCancellation()
             guard store.profileGeneration == capturedGeneration else { throw CancellationError() }
             try await db.bindSync(to: scope)
@@ -375,9 +380,12 @@ final class TeamSyncState {
             }
             guard admitted else { throw SyncError.alreadySyncing }
             try Task.checkCancellation()
+            if captured == generation { pulledProfileID = profile }
             let count = try await db.syncPendingCount()
             guard captured == generation else { throw CancellationError() }
             status = count == 0 ? "Synced" : "\(count) changes waiting"
+            await reportReplacedProfileChange(database: db, generation: captured, profileName: snapshot.profileName)
+            guard captured == generation else { throw CancellationError() }
             signedIn = true
             let changed = await engine.changedTables
             guard captured == generation else { throw CancellationError() }
@@ -395,6 +403,7 @@ final class TeamSyncState {
             // A teammate's drawings: lists and reel plans read them again.
             if changed.contains("telestrations") { store.telestrationRevision += 1 }
             if changed.contains("fighter_bindings") { store.fighterBindingRevision += 1 }
+            if !Set(changed).isDisjoint(with: ["transcript_reviews", "transcripts"]) { store.transcriptReviewsVersion &+= 1 }
             if changed.contains("voice_takes") { await store.voiceOver.refreshAfterSync(database: db) }
             if changed.contains("voice_profiles") {
                 store.noteVoiceFingerprintsChanged()
@@ -432,6 +441,10 @@ final class TeamSyncState {
             else if error is CancellationError || Task.isCancelled { status = paused ? "Sync paused" : "Sync stopped" }
             else if error is URLError { online = false; await showOffline() }
             else { status = "Sync needs attention" }
+            // A profile change replaced before the failure is told now; the
+            // flag stays on disk until it is.
+            await reportReplacedProfileChange(database: db, generation: captured, profileName: snapshot.profileName)
+            guard captured == generation else { throw error }
             // Voices pulled before it stopped are not reported again by the next sync.
             store.noteVoiceFingerprintsChanged()
             await store.refreshVoiceFingerprints()
@@ -450,8 +463,9 @@ final class TeamSyncState {
         guard let adoption = try await database.syncProfileAdoption() else { return }
         try Task.checkCancellation()
         guard captured == generation, let store else { throw CancellationError() }
-        let merged = try TeamProfileDocument.merging(adoption.document, into: store.activeProfile,
-                                                      baseline: adoption.baseline)
+        let adopted = try TeamProfileDocument.adopting(adoption.document, into: store.activeProfile,
+                                                       baseline: adoption.baseline, joining: adoption.joining)
+        let merged = adopted.profile
         // No suspension between merging the current UI, saving, and adopting it.
         // A failed save leaves the durable upload gate closed.
         try ProfileStore.save(merged)
@@ -459,7 +473,24 @@ final class TeamSyncState {
         if let index = store.profiles.firstIndex(where: { $0.profileName == merged.profileName }) {
             store.profiles[index] = merged
         }
-        try await database.completeSyncProfileAdoption(merged)
+        // The notice is written with the adoption, so a later Stop or
+        // failure in this cycle cannot lose it.
+        try await database.completeSyncProfileAdoption(merged, replacedLocalEdits: adopted.replacedLocalEdits)
+    }
+
+    /// Tells the user that a teammate's newer profile replaced this Mac's
+    /// unsent change (docs/Dub-All-Recipes-Plan.md, Profile sync rule), so
+    /// they can redo it: in the status line and a notice. The durable flag
+    /// (set by the pull or the adoption) is cleared only once the notice
+    /// is shown for the profile it belongs to.
+    private func reportReplacedProfileChange(database: Database, generation captured: Int, profileName: String) async {
+        guard (try? await database.profileReplacedNoticePending()) == true else { return }
+        guard captured == generation, let store, store.activeProfile.profileName == profileName else { return }
+        status += " · profile change replaced"
+        store.presentNotice("Profile change replaced",
+                            "A teammate changed the shared profile \(profileName) after this Mac last synced, "
+                            + "so this Mac's unsent profile change was replaced by their newer one. Redo it if it is still needed.")
+        try? await database.clearProfileReplacedNotice()
     }
 
     func signOut() async {

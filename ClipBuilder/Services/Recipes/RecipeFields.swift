@@ -28,15 +28,18 @@ nonisolated enum RecipeFields {
             ("slowIntoContactStrength", "Slow-motion strength"), ("flashOnContact", "Flash on contact"),
             ("pauseOnContact", "Pause on contact"), ("pauseOnContactSeconds", "Pause length"),
             ("drawnPauses", "Drawn pauses"), ("removeFillerWords", "Remove filler words"),
+            ("trimEdges", "Trim silent edges"),
         ])
         add(.audio, [
             ("useMusic", "Music"), ("musicTrack", "Music track"), ("muteSource", "Mute source audio"),
             ("dub", "Dub"), ("dubLanguage", "Dub language"), ("miniDubLanguage", "Dub language"),
+            ("dubLanguages", "Dub languages"), ("dubLanguagesFrom", "Dub languages from"),
             ("lipSync", "Lip sync"), ("voiceOverBedLevel", "Voice-over bed level"),
+            ("overlayTextLanguage", "Overlay text in dubs"),
         ])
         add(.overlays, [
             ("addCaptions", "Captions"), ("captionStyleID", "Caption style"), ("captionPosition", "Caption position"),
-            ("speakerCaptionPositions", "Caption position per speaker"), ("captionLanguage", "Caption language"),
+            ("speakerCaptionPositions", "Caption position per speaker"),
             ("nameTags", "Name tags"), ("nameTagContent", "Name tag text"), ("nameTagStyle", "Name tag style"),
             ("nameTagStyleID", "Name tag style"), ("nameTagPosition", "Name tag position"),
             ("enableTextOverlays", "Headlines"), ("includeHeadline", "Headline"),
@@ -98,6 +101,11 @@ nonisolated enum RecipeFields {
         }
     }
 
+    /// Keys older recipes may still hold that no longer change a reel: never
+    /// listed, compared or saved. `captionLanguage`: captions follow the
+    /// language spoken in each version (user rule 2026-12-15).
+    static let retiredKeys: Set<String> = ["captionLanguage"]
+
     /// Nested objects that hold several independent choices, diffed per entry.
     static let flattenedObjects: Set<String> = ["renderSettings", "pacing"]
 
@@ -105,7 +113,7 @@ nonisolated enum RecipeFields {
     /// fields, everything else as is.
     static func flattened(_ settings: [String: JSONSetting]) -> [String: JSONSetting] {
         var result: [String: JSONSetting] = [:]
-        for (key, value) in settings {
+        for (key, value) in settings where !retiredKeys.contains(key) {
             // Recipes saved before 1.173's fix stored "no length" as 0.
             if key == "fixedOverlayDuration" || key == "targetDurationSeconds", let number = value.number, number <= 0 {
                 result[key] = .null
@@ -148,7 +156,8 @@ nonisolated enum RecipeFields {
         var seen: Set<String> = []
         var shown: [String] = []
         // Full keys first, so the copy is the one left out.
-        for key in keys.sorted(by: { (copies.contains($0) ? 1 : 0, $0) < (copies.contains($1) ? 1 : 0, $1) }) {
+        for key in keys.filter({ !retiredKeys.contains($0) })
+            .sorted(by: { (copies.contains($0) ? 1 : 0, $0) < (copies.contains($1) ? 1 : 0, $1) }) {
             let group = RecipeDiff.choiceGroup(key)
             guard group.count > 1, RecipeDiff.linkedKeys[key] == nil else { shown.append(key); continue }
             let identity = group[0] + "|" + field(key).label
@@ -162,6 +171,9 @@ nonisolated enum RecipeFields {
     /// the profile's caption and name tag styles.
     static func names(profile: BrandProfile) -> [String: String] {
         var names: [String: String] = [:]
+        // A built-in look a starter names by id reads as its name before the profile has it.
+        let builtIn = CaptionPresets.talkingHeadPreset
+        names["captionStyleID=\(builtIn.id.uuidString)"] = builtIn.name
         for style in profile.captionStyles ?? [] { names["captionStyleID=\(style.id.uuidString)"] = style.name }
         for style in profile.tagStyles ?? [] { names["nameTagStyleID=\(style.id.uuidString)"] = style.name }
         return names
@@ -171,6 +183,9 @@ nonisolated enum RecipeFields {
     /// Never an id: one with no name in `names` shows as a style not in this profile.
     static func display(_ value: JSONSetting?, key: String, names: [String: String] = [:]) -> String {
         guard let value else { return "Not set" }
+        if key == WizardPresetBridge.dubLanguagesFromKey {
+            return LanguageTarget.followsProject(value.string) ? "Project's languages" : "Fixed list"
+        }
         if key == "framing" {
             return RecipeDescription.framingWord(["framing": value])?.capitalizedFirstLetter ?? "Automatic"
         }
@@ -196,6 +211,7 @@ nonisolated enum RecipeFields {
             if key == "renderSettings.quality" { return text.capitalized }
             if key == "formatPreset" { return ReelRecipe.recipe(id: text)?.title ?? text }
             if key == "transitionChoice" { return text == "cut" ? "Hard cuts" : WizardPlanRules.transitionChoiceTitle(text) }
+            if key == "overlayTextLanguage" { return text == "original" ? "Original" : "Translated" }
             if let name = names["\(key)=\(text)"] ?? names["\(key)=\(text.uppercased())"] { return name }
             if UUID(uuidString: text) != nil {
                 return key.hasSuffix("StyleID") ? "Style not in this profile" : "Not in this profile"

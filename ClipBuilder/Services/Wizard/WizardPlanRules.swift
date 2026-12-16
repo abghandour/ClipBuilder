@@ -229,9 +229,12 @@ nonisolated enum WizardPlanRules {
     }
 
     /// A render has one visual style. Keep all words, including contextual kickers.
-    static func overlayStyle(plan: WizardPlan, style: String?) -> WizardPlan {
+    /// Automatic interview lower-thirds keep their look unless a pinned
+    /// template explicitly restyles every overlay.
+    static func overlayStyle(plan: WizardPlan, style: String?, overridesLowerThirds: Bool = false) -> WizardPlan {
         var result = plan
         for index in result.clips.indices {
+            if !overridesLowerThirds, result.clips[index].overlayStyle == "lower-third" { continue }
             result.clips[index].overlayStyle = style ?? WizardTextStyle.impact.rawValue
             result.clips[index].overlayAnimation = nil
             result.clips[index].overlayAccent = nil
@@ -241,6 +244,13 @@ nonisolated enum WizardPlanRules {
         return result
     }
 
+
+    /// The beat a cut at `boundary` (finished-video seconds) snaps onto:
+    /// beat snapping only trims, so only beats at least 20 ms earlier and
+    /// within `tolerance` qualify, and the nearest of those wins.
+    static func beatSnapTarget(boundary: Double, beats: [Double], tolerance: Double = 0.35) -> Double? {
+        beats.filter { $0.isFinite && $0 <= boundary - 0.02 && boundary - $0 <= tolerance }.max()
+    }
 
     /// Keep the question and a complete answer sentence before considering
     /// length or optional jumps to the exchange's closing sentences.
@@ -256,7 +266,9 @@ nonisolated enum WizardPlanRules {
         })).sorted()
         let covering = turns.filter { $0.end > scene.lowerBound && $0.start < scene.upperBound }
             .sorted { $0.start < $1.start }
-        let speaker = covering.first { $0.start <= scene.lowerBound }
+        // The opening speaker is the first turn in the scene, even when it
+        // starts a breath after the scene's start rather than before it.
+        let speaker = covering.first
         let answerStart = speaker.flatMap { first in
             covering.first {
                 $0.start > scene.lowerBound

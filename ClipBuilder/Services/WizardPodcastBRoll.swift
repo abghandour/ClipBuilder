@@ -2,7 +2,7 @@ import Foundation
 
 /// One placement request sees all the reel's numbered sentences. Validation
 /// maps them back to source spans before adding editable, muted cutaways.
-enum WizardPodcastBRoll {
+nonisolated enum WizardPodcastBRoll {
     nonisolated struct Cache: Sendable {
         fileprivate var plans: [Key: Planned] = [:]
     }
@@ -59,8 +59,13 @@ enum WizardPodcastBRoll {
                        ai: AIService, cache: inout Cache,
                        log: @escaping @Sendable (String) -> Void) async throws -> TimelineDocument {
         guard (ReelRecipe.recipe(id: options.formatPreset) ?? .custom).capabilities.bRoll else { return document }
+        // The B-roll switch governs VIP focus too: the rough cut turns it off
+        // to leave B-roll out, and the preview plans VIP focus without breaks.
         guard options.useBRoll else { log("B-roll off"); return document }
-        guard options.requestedFraming.subject == .vipFocus || !options.brollInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return document }
+        // Only B-roll that is really set: VIP focus alone keeps the VIP on
+        // screen (`.vip`), so VIP-over-VIP cutaways would only cover the
+        // captions and brand (`WizardOptions.requestsBRollBreaks`).
+        guard options.requestsBRollBreaks else { return document }
         // Generated brand cards have new paths in every version and cannot
         // supply B-roll sentences; they must not invalidate the source cache.
         let main = document.videoTrack.filter { $0.track == 0 && !$0.isCutaway && !$0.bumper && $0.sceneID != nil && $0.framingPlan?.isComposed != true }
@@ -77,14 +82,19 @@ enum WizardPodcastBRoll {
             planned = try await plan(main: main, options: options, database: database, ai: ai, log: log)
             cache.plans[key] = planned
         }
-        let builder = BuilderTimelineModel(mode: .transient)
-        builder.document = document
-        for (index, span) in planned.spans.enumerated() {
-            try Task.checkCancellation()
-            PodcastHighlightTimeline.add(cuts: planned.cuts[index], to: builder, video: span.video,
-                tiles: span.tiles, scenes: planned.scenes, offset: span.clip.startTime, roster: span.roster, log: log)
+        try Task.checkCancellation()
+        // Placing the planned cuts edits a Builder model, which lives on the
+        // main actor; the planning above does not.
+        let placed = planned
+        return await MainActor.run {
+            let builder = BuilderTimelineModel(mode: .transient)
+            builder.document = document
+            for (index, span) in placed.spans.enumerated() {
+                PodcastHighlightTimeline.add(cuts: placed.cuts[index], to: builder, video: span.video,
+                    tiles: span.tiles, scenes: placed.scenes, offset: span.clip.startTime, roster: span.roster, log: log)
+            }
+            return builder.document
         }
-        return builder.document
     }
 
     @concurrent
@@ -141,7 +151,7 @@ enum WizardPodcastBRoll {
                 turns: turns, roster: context.roster, tiles: tiles, sources: sources, vipWindows: vipWindows))
         }
         guard !spans.isEmpty else { return Planned(spans: [], cuts: [], scenes: scenes) }
-        if options.requestedFraming.subject == .vipFocus && options.useBRoll {
+        if options.requestedFraming.subject == .vipFocus && options.requestsBRollBreaks {
             var cuts: [[PodcastHighlightBRollPlanner.Cut]] = []
             for span in spans {
                 try Task.checkCancellation()
@@ -152,15 +162,6 @@ enum WizardPodcastBRoll {
             cuts = spacedCuts(cuts, offsets: spans.map { $0.clip.startTime }, minimumGap: VIPBRollSchedule.gap)
             PodcastHighlightBRollPlacement.logVIPBRoll(cuts.flatMap { $0 }, log: log)
             return Planned(spans: spans, cuts: cuts, scenes: scenes)
-        }
-        if options.requestedFraming.subject == .vipFocus, options.brollInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            log("VIP B-roll (rules): prefer the VIP's own feed, then same-recording VIP footage, then other recordings.")
-            let cuts = spans.map { span in
-                PodcastHighlightBRollPlanner.plan(candidate: span.candidate, sources: span.sources, turns: span.turns,
-                    segments: span.sentences, tiles: span.tiles, scenes: scenes, threshold: 7,
-                    vipWindows: span.vipWindows)
-            }
-            return Planned(spans: spans, cuts: spacedCuts(cuts, offsets: spans.map { $0.clip.startTime }), scenes: scenes)
         }
         // One pool for the whole reel: other moments of its recordings, and
         // footage of its people or of whoever it names. Nothing else is offered.

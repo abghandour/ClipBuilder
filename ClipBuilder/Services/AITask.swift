@@ -108,6 +108,12 @@ nonisolated enum AITask: String, CaseIterable, Sendable, Codable {
     /// Prompt: `OverlayTextFill.prompt`; parsed by `OverlayTextFill.parse`.
     /// Not an AppJob: one short call bounded by a 30 s timeout.
     case overlayText = "overlay_text"
+    /// Fill with AI on the Fixed Overlay rows (Full, Express, Nano): proposes
+    /// the ticked fields (design, texts, timing, position) from the
+    /// transcript, recipe and brand for the user to review. Prompt:
+    /// `OverlayFormFill.prompt`; parsed by `OverlayFormFill.parse`. Not an
+    /// AppJob: one call bounded by a 30 s timeout, cancelled when the panel closes.
+    case overlayFill = "overlay_fill"
     /// Writes the outcome card (kicker, headline, subline) that closes an
     /// evidence-linked fight story. Prompt:
     /// `FightStoryBuilder.prompt(claimText:fightLabel:outcome:research:)`;
@@ -157,7 +163,7 @@ nonisolated enum AITask: String, CaseIterable, Sendable, Codable {
     /// Order is the Settings order.
     static let configurable: [AITask] = [
         .analysis, .people, .exchanges, .highlights, .proofread, .framing, .broll, .wizard, .critique, .research, .fightResearch, .personResearch,
-        .parse, .captions, .hooks, .tagText, .overlayText, .storyCard, .distill, .fightLessons, .technique, .fightMoments, .overlay, .naming, .curate, .search, .soundbites, .cover, .dedupe, .trim,
+        .parse, .captions, .hooks, .tagText, .overlayText, .overlayFill, .storyCard, .distill, .fightLessons, .technique, .fightMoments, .overlay, .naming, .curate, .search, .soundbites, .cover, .dedupe, .trim,
         .gap, .report, .assist, .onboard, .route,
     ]
     // `.imageGeneration` is not routable: it only runs through the Gemini CLI's

@@ -111,13 +111,28 @@ struct TranscriptPickGroupTests {
         #expect(Set(group.map(\.groupKey)).count == 1 && group[0].groupKey != nil)
         let alone = try await database.addTranscriptPickGroup(projectID: projectID, videoID: videoID, ranges: [20...21])
         #expect(alone.first?.groupKey == nil, "one passage is an ordinary pick")
-        let order = try await database.fetchTranscriptPicks(projectID: projectID, videoID: videoID).map(\.id)
         let half = try await database.splitTranscriptPick(projectID: projectID, videoID: videoID, id: group[1].id,
-            start: 40, at: 42, end: 44, kept: true, order: order, index: 3, set: .active)
+            start: 40, at: 42, end: 44, kept: true, set: .active)
         #expect(half.groupKey == group[0].groupKey)
         let units = TranscriptPickUnits.units(try await database.fetchTranscriptPicks(projectID: projectID, videoID: videoID))
         #expect(units.map(\.count) == [1, 4, 1])
         #expect(try SyncTable.named("transcript_picks").columns.contains("group_key"))
+    }
+
+    @Test("A split of a pick left alone in its group does not link the halves")
+    func splitOfOrphanedMember() async throws {
+        let temp = try await TempDatabase()
+        let database = temp.database
+        let videoID = try await temp.seedVideo()
+        let projectID = try await database.createProject(profileName: "Test", name: "Orphan", videoIDs: [videoID])
+        let pair = try await database.addTranscriptPickGroup(projectID: projectID, videoID: videoID, ranges: [1...4, 10...12])
+        try await database.deleteTranscriptPick(projectID: projectID, id: pair[1].id)
+        let half = try await database.splitTranscriptPick(projectID: projectID, videoID: videoID, id: pair[0].id,
+            start: 1, at: 2, end: 4, kept: true, set: .active)
+        #expect(half.groupKey == nil)
+        let picks = try await database.fetchTranscriptPicks(projectID: projectID, videoID: videoID)
+        #expect(picks.map(\.id) == [pair[0].id, half.id])
+        #expect(TranscriptPickUnits.units(picks).map(\.count) == [1, 1])
     }
 
     @Test("Selections keep synced transcript groups together despite interleaved stored positions")
@@ -200,5 +215,26 @@ struct TranscriptPickGroupTests {
         let apart = try await stored()
         #expect(apart.map(\.start) == [0, 10, 20, 30] && apart.allSatisfy { $0.groupKey == nil })
         #expect(TranscriptPickUnits.linking(before, ids: [made[0].id], key: "x") == before, "one pick alone is not a link")
+    }
+
+    @Test("A pick Undo brings back under a new id never takes an id the history still names")
+    func restoreSkipsReservedIDs() async throws {
+        let temp = try await TempDatabase()
+        let database = temp.database
+        let videoID = try await temp.seedVideo()
+        let projectA = try await database.createProject(profileName: "Test", name: "A", videoIDs: [videoID])
+        let projectB = try await database.createProject(profileName: "Test", name: "B", videoIDs: [videoID])
+        let a = try await database.addTranscriptPick(projectID: projectA, videoID: videoID, start: 0, end: 1)
+        let b = try await database.addTranscriptPick(projectID: projectA, videoID: videoID, start: 10, end: 11)
+        let both = try await database.fetchTranscriptPicks(projectID: projectA, videoID: videoID)
+        _ = try await database.restoreTranscriptPicks(projectID: projectA, videoID: videoID, expected: both, picks: [])
+        // Another project takes the highest free id, which is `a`'s old one.
+        let other = try await database.addTranscriptPick(projectID: projectB, videoID: videoID, start: 5, end: 6)
+        #expect(other.id == a.id)
+        let restored = try await database.restoreTranscriptPicks(projectID: projectA, videoID: videoID, expected: [],
+                                                                 picks: [a], reservedIDs: [a.id, b.id])
+        let newID = try #require(restored.remapped[a.id])
+        #expect(newID != b.id && newID > max(a.id, b.id))
+        #expect(restored.picks.map(\.id) == [newID])
     }
 }

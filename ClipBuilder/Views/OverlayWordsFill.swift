@@ -53,7 +53,7 @@ struct OverlayWordsButton: View {
                 }
                 .controlSize(.small).lineLimit(1).fixedSize()
                 .disabled(key.videoIDs.isEmpty)
-                .help("Write these from the video: in an interview, the guest's name")
+                .help("Write these from the video: in an interview, the guest's name. Fill with AI… can also pick the template, timing and position.")
                 if store.overlayWords.failed.contains(key) {
                     Text("The video does not say what goes here.")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(2)

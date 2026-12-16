@@ -246,7 +246,7 @@ struct VideoRecipeTests {
         #expect(document.contains("\"video_recipes\"") && document.contains("\"starters_version\""))
     }
 
-    @Test("Team merge keys recipes by id: a rename and a teammate's new recipe both survive")
+    @Test("Team adoption never merges recipes: a teammate's newer list replaces a local rename whole")
     func teamMerge() throws {
         var original = BrandProfile(name: "Shared")
         original.videoRecipes = [Self.recipe("Fight Impact", id: "a"), Self.recipe("Interview", id: "b")]
@@ -258,10 +258,12 @@ struct VideoRecipeTests {
         local.videoRecipes?[0].name = "Knockouts"
         local.videoRecipes?[0].version = 2
         local.videoRecipes?.removeAll { $0.id == "b" }
-        let merged = try TeamProfileDocument.merging(TeamProfileDocument.encode(remote), into: local, baseline: baseline)
+        let adopted = try TeamProfileDocument.adopting(TeamProfileDocument.encode(remote), into: local, baseline: baseline)
+        #expect(adopted.replacedLocalEdits)
+        let merged = adopted.profile
         let names = merged.videoRecipes?.map(\.name)
-        #expect(names == ["Knockouts", "Training"])
-        #expect(merged.videoRecipes?.first?.version == 2)
+        #expect(names == ["Fight Impact", "Interview", "Training"])
+        #expect(merged.videoRecipes?.first?.version == 1)
         #expect(merged.startersVersion == 2)
     }
 
@@ -512,7 +514,7 @@ struct VideoRecipeTests {
         var remote = local
         remote.startersVersion = 1
         remote.tagline = "New tagline"
-        let merged = try TeamProfileDocument.merging(TeamProfileDocument.encode(remote), into: local, baseline: baseline)
+        let merged = try TeamProfileDocument.adopting(TeamProfileDocument.encode(remote), into: local, baseline: baseline).profile
         #expect(merged.startersVersion == 2)
         #expect(merged.tagline == "New tagline")
     }
@@ -603,7 +605,7 @@ struct VideoRecipeTests {
         fields["starters_version"] = nil
         fields["tagline"] = "From an old app"
         let old = try #require(String(data: JSONSerialization.data(withJSONObject: fields), encoding: .utf8))
-        let merged = try TeamProfileDocument.merging(old, into: local, baseline: baseline)
+        let merged = try TeamProfileDocument.adopting(old, into: local, baseline: baseline).profile
         #expect(merged.videoRecipes?.map(\.id) == ["a"])
         #expect(merged.startersVersion == 2)
     }
@@ -619,7 +621,9 @@ struct VideoRecipeTests {
     @Test("Round 11: starters turn off what other starters turn on")
     func startersBaseline() throws {
         let quote = try #require(RecipeStarters.recipe(named: "Quote Card"))
-        #expect(quote.settings["dubLanguage"] == .string(""))
+        // Every starter dubs now (docs/Dub-All-Recipes-Plan.md), into the
+        // project's languages; the default language is the older builds' snapshot.
+        #expect(quote.settings["dubLanguage"] == .string(DubLanguageChoices.defaultLanguage))
         #expect(quote.settings["includeIntroBumper"] == .bool(false))
         #expect(quote.settings["strikeHighlights"] == .bool(false))
         #expect(quote.settings["framing"] != nil)
@@ -637,9 +641,20 @@ struct VideoRecipeTests {
     @Test("Round 12: starters' cleared keys survive what the wizard writes")
     func baselineNullsKept() {
         let fields = VideoRecipes.recipeFields(RecipeStarters.baseline)
-        for key in ["captionLanguage", "strikeImpactFreeze", "strikeSlowMotion", "captionPosition"] {
+        for key in ["strikeImpactFreeze", "strikeSlowMotion", "captionPosition"] {
             #expect(fields[key] == .null, "\(key)")
         }
+    }
+
+    /// Review 12 #7: the retired caption language is never saved into a
+    /// recipe or a preset, whatever an older build left in the settings.
+    @Test func retiredCaptionLanguageIsNeverSaved() {
+        let settings: [String: JSONSetting] = ["captionLanguage": .string("en"), "addCaptions": .bool(true)]
+        #expect(VideoRecipes.recipeFields(settings)["captionLanguage"] == nil)
+        #expect(VideoRecipes.recipeFields(["captionLanguage": .null])["captionLanguage"] == nil)
+        #expect(WizardPresetStore.presetFields(settings)["captionLanguage"] == nil)
+        #expect(VideoRecipes.recipeFields(settings)["addCaptions"] == .bool(true))
+        #expect(AISettingsPreferences.wizardKeys["captionLanguage"] == nil)
     }
 
     @Test("Round 12: a recipe saved with 0 lengths compares as unset")
@@ -661,5 +676,25 @@ struct VideoRecipeTests {
         let decoded = try JSONDecoder().decode([VideoRecipe].self, from: JSONEncoder().encode(recipes))
         #expect(decoded.map(\.id) == ["a"])
         #expect(abs(decoded[0].createdAt.timeIntervalSince(profile.videoRecipes![0].createdAt)) < 1)
+    }
+
+    @Test("A rename or new description draws the same; settings, version or moments do not")
+    func drawsLike() {
+        let base = Self.recipe(settings: ["addCaptions": .bool(true)])
+        var renamed = base
+        renamed.name = "Another"
+        renamed.description = "Words"
+        renamed.setKinds(["Fight", "Training"])
+        renamed.updatedAt = Self.date
+        #expect(base.drawsLike(renamed))
+        var bumped = base
+        bumped.version += 1
+        #expect(!base.drawsLike(bumped))
+        var edited = base
+        edited.settings["addCaptions"] = .bool(false)
+        #expect(!base.drawsLike(edited))
+        var moved = base
+        moved.moments = [RecipeMoment(time: 3, role: "hook")]
+        #expect(!base.drawsLike(moved))
     }
 }

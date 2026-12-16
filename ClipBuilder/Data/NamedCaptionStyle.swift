@@ -19,9 +19,14 @@ nonisolated extension BrandProfile {
     }
 
     func captionStyle(id: String?) -> CaptionStyle {
-        guard let id, let uuid = UUID(uuidString: id),
-              let named = captionStyles?.first(where: { $0.id == uuid }) else { return captions }
-        return named.style
+        namedCaptionStyle(id: id)?.style ?? captions
+    }
+
+    /// The profile's look with `id`, else a built-in one a recipe names by
+    /// its fixed id (Talking Head) before the profile has a copy.
+    func namedCaptionStyle(id: String?) -> NamedCaptionStyle? {
+        guard let id, let uuid = UUID(uuidString: id) else { return nil }
+        return captionStyles?.first(where: { $0.id == uuid }) ?? CaptionPresets.builtIn(id: uuid)
     }
 
     func captionStyle(forPerson key: String, runStyleID: String?) -> CaptionStyle {

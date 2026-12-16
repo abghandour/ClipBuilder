@@ -57,23 +57,45 @@ extension Database {
                           note: String? = nil, miniBatch: String? = nil,
                           fallbackName: String? = nil) throws -> WizardSelectionTake {
         try connection.transaction {
-            let id: Int64
-            if let selectionID {
-                guard let selection = try wizardSelection(id: selectionID) else {
-                    throw WizardSelectionError.missingSelection
-                }
-                guard selection.projectID == projectID else { throw WizardSelectionError.wrongSelection }
-                id = selectionID
-            } else {
-                let count = try connection.query("SELECT COUNT(*) AS n FROM wizard_selections WHERE project_id = ? AND \(Self.notNeoSelection)",
-                                                  [.integer(projectID)]).first?["n"]?.intValue ?? 0
-                let headline = plan.headline?.trimmingCharacters(in: .whitespacesAndNewlines)
-                id = try insertWizardSelection(projectID: projectID,
-                    name: headline.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackName ?? "Selection \(count + 1)",
-                    recipe: options.formatPreset ?? "custom", step1Options: options, miniBatch: miniBatch)
-            }
-            return try insertWizardSelectionTake(selectionID: id, plan: plan, note: note)
+            try insertWizardTake(projectID: projectID, selectionID: selectionID, options: options, plan: plan,
+                                 note: note, miniBatch: miniBatch, fallbackName: fallbackName)
         }
+    }
+
+    /// A batch of new selections, each with its Take 1, in one transaction:
+    /// a failed write leaves none of the batch behind.
+    func recordWizardTakes(projectID: Int64, options: WizardStep1Options,
+                           plans: [(plan: WizardPlan, fallbackName: String)],
+                           miniBatch: String) throws -> [WizardSelectionTake] {
+        try connection.transaction {
+            try plans.map { item in
+                try insertWizardTake(projectID: projectID, selectionID: nil, options: options, plan: item.plan,
+                                     note: nil, miniBatch: miniBatch, fallbackName: item.fallbackName)
+            }
+        }
+    }
+
+    /// Caller holds a write transaction.
+    private func insertWizardTake(projectID: Int64, selectionID: Int64?,
+                                  options: WizardStep1Options, plan: WizardPlan,
+                                  note: String?, miniBatch: String?,
+                                  fallbackName: String?) throws -> WizardSelectionTake {
+        let id: Int64
+        if let selectionID {
+            guard let selection = try wizardSelection(id: selectionID) else {
+                throw WizardSelectionError.missingSelection
+            }
+            guard selection.projectID == projectID else { throw WizardSelectionError.wrongSelection }
+            id = selectionID
+        } else {
+            let count = try connection.query("SELECT COUNT(*) AS n FROM wizard_selections WHERE project_id = ? AND \(Self.notNeoSelection)",
+                                              [.integer(projectID)]).first?["n"]?.intValue ?? 0
+            let headline = plan.headline?.trimmingCharacters(in: .whitespacesAndNewlines)
+            id = try insertWizardSelection(projectID: projectID,
+                name: headline.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackName ?? "Selection \(count + 1)",
+                recipe: options.formatPreset ?? "custom", step1Options: options, miniBatch: miniBatch)
+        }
+        return try insertWizardSelectionTake(selectionID: id, plan: plan, note: note)
     }
 
     func addWizardSelectionTake(selectionID: Int64, plan: WizardPlan, note: String? = nil,
@@ -129,6 +151,21 @@ extension Database {
         }
     }
 
+    /// Saves a framing decision on a take. Unlike a plan edit, the cuts are
+    /// unchanged, so the reviewed proxy and its critique stay valid.
+    func updateWizardSelectionTakeFraming(id: Int64, plan: WizardPlan) throws {
+        guard let take = try wizardSelectionTake(id: id) else { throw WizardSelectionError.missingTake }
+        guard try wizardSelection(id: take.selectionID) != nil else { throw WizardSelectionError.missingSelection }
+        var saved = take.plan
+        saved.framing = plan.framing
+        saved.framingProvenance = plan.framingProvenance
+        try connection.transaction {
+            try connection.execute("UPDATE wizard_selection_takes SET plan_json = ? WHERE id = ?",
+                                   [.text(try Self.wizardSelectionJSON(saved)), .integer(id)])
+            try touchWizardSelection(id: take.selectionID)
+        }
+    }
+
     func updateWizardSelectionTakeCritique(id: Int64, score: Int, notes: String) throws {
         guard let take = try wizardSelectionTake(id: id) else { throw WizardSelectionError.missingTake }
         try connection.transaction {
@@ -169,8 +206,8 @@ extension Database {
             """, [takeID.map(SQLValue.integer) ?? .null, .integer(selectionID)])
     }
 
-    /// Neo's takes are saved only for the renderer; no other page lists them.
-    static let notNeoSelection = "(mini_batch IS NULL OR mini_batch NOT LIKE '\(NeoReelRequest.tagPrefix)%')"
+    /// Nano's takes are saved only for the renderer; no other page lists them.
+    static let notNeoSelection = "(mini_batch IS NULL OR mini_batch NOT LIKE '\(NanoReelRequest.tagPrefix)%')"
 
     func fetchWizardSelections(projectID: Int64) throws -> [WizardSelectionRecord] {
         try connection.query("SELECT * FROM wizard_selections WHERE project_id = ? AND \(Self.notNeoSelection) ORDER BY edited_at DESC, id DESC",
@@ -225,7 +262,9 @@ extension Database {
         try connection.transaction {
             guard !takes.isEmpty else { throw WizardSelectionError.missingTake }
             let batches = allowedBatches ?? [miniBatch]
-            let scenes = try fetchScenes(projectID: projectID, scope: .history, includeExcluded: true)
+            // The scenes the takes name, wherever they live now (as makeReel
+            // resolves them), not only those of videos still in the project.
+            let scenes = try scenesForSavedPlans(takes.map(\.plan), projectID: projectID)
             let resolved = try takes.map { take in
                 guard let selection = try wizardSelection(id: take.selectionID),
                       selection.projectID == projectID, batches.contains(selection.miniBatch ?? "") else {
@@ -252,7 +291,9 @@ extension Database {
                                   takes: [WizardSelectionTake], options: WizardStep1Options) throws -> WizardSelectionTake {
         try connection.transaction {
             guard !takes.isEmpty else { throw WizardSelectionError.missingTake }
-            let scenes = try fetchScenes(projectID: projectID, scope: .history, includeExcluded: true)
+            // The scenes the takes name, wherever they live now (as makeReel
+            // resolves them), not only those of videos still in the project.
+            let scenes = try scenesForSavedPlans(takes.map(\.plan), projectID: projectID)
             let resolved = try takes.map { take in
                 guard let selection = try wizardSelection(id: take.selectionID), selection.projectID == projectID else {
                     throw WizardSelectionError.wrongSelection
@@ -300,7 +341,7 @@ extension Database {
         guard original.plan.footage == nil,
               let selection = try wizardSelection(id: original.selectionID),
               let plan = WizardSelectionRules.resolvedPlan(original.plan,
-                  scenes: try fetchScenes(projectID: selection.projectID, scope: .history)) else { return original }
+                  scenes: try scenesForSavedPlan(original.plan, projectID: selection.projectID)) else { return original }
         var take = original
         take.plan = plan
         take.sceneIDs = Self.wizardSceneIDs(plan)

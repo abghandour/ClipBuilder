@@ -29,24 +29,70 @@ struct MiniGeneratePanel: View {
             }
             .padding(Theme.spaceM)
             .frame(maxWidth: .infinity, alignment: .leading)
+            if noProjectDubs {
+                NoProjectDubLanguagesNotice().padding([.horizontal, .bottom], Theme.spaceM)
+            }
+            ReviewedGenerateBar(panel: .express, videoIDs: flow.video.map { [$0.id] } ?? [])
+                .padding([.horizontal, .bottom], Theme.spaceM)
         }
         .disabled(store.isWizardRunning)
     }
 
-    private var generateButton: some View {
-        Button {
-            store.generateMiniReel(settings: settings, flow: flow)
-        } label: {
-            Text(flow.generateButtonTitle(keptCount: store.miniReelItems.count)).lineLimit(1).fixedSize()
+    /// The settings a run uses now: a dub that follows the project reads its languages.
+    private var runSettings: MiniWizardSettings {
+        store.resolvingProjectDubs(settings, flow: flow)
+    }
+
+    /// The dub languages Generate makes; empty with dub off.
+    private var dubLanguages: [String] {
+        let run = runSettings
+        return run.dub ? run.effectiveDubLanguages : []
+    }
+
+    /// Dub on, following the project, with no language to dub into. A
+    /// muted source (no speech to dub) is not the project's lack.
+    private var noProjectDubs: Bool {
+        settings.dub && LanguageTarget.followsProject(settings.dubLanguagesFrom) && !settings.mutesSource(for: flow)
+            && !runSettings.dub
+    }
+
+    /// Plain with dub off; split with dub on (every language, or one).
+    @ViewBuilder private var generateButton: some View {
+        let dubs = dubLanguages
+        if dubs.isEmpty {
+            Button {
+                generate(languages: nil)
+            } label: {
+                Text(flow.generateButtonTitle(keptCount: store.miniReelItems.count)).lineLimit(1).fixedSize()
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(store.miniReelItems.isEmpty || store.isWizardBatchJobRunning(projectID: projectID))
+        } else {
+            GenerateLanguagesButton(videoIDs: flow.video.map { [$0.id] } ?? [], dubLanguages: dubs) { languages in
+                generate(languages: languages)
+            }
+            .disabled(store.miniReelItems.isEmpty || store.isWizardBatchJobRunning(projectID: projectID))
         }
-        .buttonStyle(.borderedProminent)
-        .disabled(store.miniReelItems.isEmpty || store.isWizardBatchJobRunning(projectID: projectID))
+    }
+
+    /// Checks the transcript reviews of the source first.
+    private func generate(languages: [LanguageTarget]?) {
+        let settings = runSettings
+        let flow = flow
+        let all = dubLanguages
+        let dubs = languages.map { $0.compactMap(\.dubLanguage) } ?? all
+        // A dub checks voices first; the dubbing alert's Skip drops a language.
+        store.generateCheckingTranscripts(panel: .express, videos: flow.video.map { [$0] } ?? [],
+                                          captions: settings.captions, dubLanguages: dubs) { [store] skipped in
+            store.generateMiniReel(settings: settings, flow: flow,
+                                   languages: UnreviewedTranscriptNotice.targets(requested: languages, allDubs: all, skipping: skipped))
+        }
     }
 
     /// The same reel as an editable Builder timeline, every setting applied.
     private var openInEditorButton: some View {
         Button {
-            store.generateMiniReel(settings: settings, flow: flow, mode: .openInEditor)
+            store.generateMiniReel(settings: runSettings, flow: flow, mode: .openInEditor)
         } label: {
             Label("Edit", systemImage: "hammer").lineLimit(1).fixedSize()
         }
@@ -58,7 +104,7 @@ struct MiniGeneratePanel: View {
     /// framing and focus can be checked in motion before the final render.
     private var roughCutButton: some View {
         Button {
-            store.generateMiniReel(settings: settings, flow: flow, mode: .roughCut)
+            store.generateMiniReel(settings: runSettings, flow: flow, mode: .roughCut)
         } label: {
             Text("Render Preview").lineLimit(1).fixedSize()
         }
@@ -75,8 +121,9 @@ struct MiniGenerateSummary: View {
     let flow: MiniWizardFlow
     let run: MiniWizardRun
 
+    /// What Generate makes: a dub that follows the project reads its languages.
     private var effectiveSettings: MiniWizardSettings {
-        settings.effective(for: flow,
+        store.resolvingProjectDubs(settings, flow: flow).effective(for: flow,
             introAvailable: store.bumpers.contains { $0.placements.contains(.intro) },
             outroAvailable: store.bumpers.contains { $0.placements.contains(.outro) })
     }

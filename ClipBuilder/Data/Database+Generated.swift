@@ -12,7 +12,8 @@ extension Database {
                               planClipsJSON: String? = nil, settings: WizardRunSettings? = nil, roles: [AIRole] = [],
                               reviewFlagsJSON: String? = nil,
                               variantGroupID: String? = nil, hookLabel: String? = nil,
-                              planJSON: String? = nil) throws -> Int64 {
+                              planJSON: String? = nil,
+                              language: String? = nil, languageGroupID: String? = nil) throws -> Int64 {
         // The project may have been deleted while this render ran; the file
         // exists, so record it without an owner (Home shows it) rather than
         // fail the foreign key and lose it.
@@ -30,8 +31,9 @@ extension Database {
         try connection.execute("""
             INSERT INTO generated_videos (path, duration, timeline_json, wizard_provider, wizard_model,
                                           project_id, rationale, batch_id, quality_json, plan_clips_json, settings_json, models_json, selection_take_id,
-                                          review_flags_json, variant_group_id, hook_label, plan_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                          review_flags_json, variant_group_id, hook_label, plan_json,
+                                          language, language_group_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, [.text(path), .real(duration), .text(timelineJSON),
                   wizardProvider.map(SQLValue.text) ?? .null,
                   wizardModel.map(SQLValue.text) ?? .null,
@@ -46,18 +48,31 @@ extension Database {
                   reviewFlagsJSON.map(SQLValue.text) ?? .null,
                   variantGroupID.map(SQLValue.text) ?? .null,
                   hookLabel.map(SQLValue.text) ?? .null,
-                  planJSON.map(SQLValue.text) ?? .null])
+                  planJSON.map(SQLValue.text) ?? .null,
+                  language.map(SQLValue.text) ?? .null,
+                  languageGroupID.map(SQLValue.text) ?? .null])
         let recordID = connection.lastInsertRowID
         if wizardProvider != nil, let projectID {
             try ensureWizardTimeline(
                 projectID: projectID,
                 name: "Wizard · Run",
                 documentJSON: timelineJSON,
-                sourceRunID: selectionTakeID.map { "take:\($0)" } ?? batchID ?? "video-\(recordID)",
+                sourceRunID: Self.wizardTimelineSourceRunID(selectionTakeID: selectionTakeID, batchID: batchID,
+                                                            recordID: recordID, language: languageGroupID == nil ? nil : language),
                 thumbnailVideoID: nil
             )
         }
         return recordID
+    }
+
+    /// The saved timeline a wizard render updates: one per take or batch,
+    /// and one per language in a language group, so the versions of one
+    /// reel never overwrite each other's timeline.
+    nonisolated static func wizardTimelineSourceRunID(selectionTakeID: Int64?, batchID: String?, recordID: Int64,
+                                                      language: String?) -> String {
+        let base = selectionTakeID.map { "take:\($0)" } ?? batchID ?? "video-\(recordID)"
+        guard let language = language?.trimmingCharacters(in: .whitespacesAndNewlines), !language.isEmpty else { return base }
+        return "\(base)|lang:\(language)"
     }
 
     func saveGeneratedTraits(videoID: Int64, traits: PublishedEditTraits) throws {
@@ -168,7 +183,9 @@ extension Database {
                              reviewFlagsJSON: row["review_flags_json"]?.stringValue,
                              variantGroupID: row["variant_group_id"]?.stringValue,
                              hookLabel: row["hook_label"]?.stringValue,
-                             planJSON: row["plan_json"]?.stringValue)
+                             planJSON: row["plan_json"]?.stringValue,
+                             language: row["language"]?.stringValue,
+                             languageGroupID: row["language_group_id"]?.stringValue)
     }
 
     func setGeneratedVideoFavorite(_ id: Int64, favorite: Bool) throws {
@@ -193,6 +210,36 @@ extension Database {
     func updateGeneratedReviewFlags(id: Int64, json: String?) throws {
         try connection.execute("UPDATE generated_videos SET review_flags_json = ? WHERE id = ?",
                                [json.map(SQLValue.text) ?? .null, .integer(id)])
+    }
+
+    /// The language versions of one reel share the original's critique and
+    /// reel traits (docs/Talking-Head-Plan.md, phase 2b): copied, not
+    /// measured again.
+    func copyLanguageAnnotations(from source: Int64, to siblings: [Int64]) throws {
+        guard !siblings.isEmpty else { return }
+        let critique = try connection.query("SELECT critique_json FROM generated_videos WHERE id = ?", [.integer(source)])
+            .first?["critique_json"]?.stringValue
+        let traits = try connection.query("SELECT * FROM reel_traits WHERE video_kind = 'generated' AND video_id = ?",
+                                          [.text(String(source))]).first
+        try connection.transaction {
+            for id in siblings {
+                if let critique { try updateGeneratedCritique(id: id, critiqueJSON: critique) }
+                if let traits, let json = traits["traits_json"]?.stringValue {
+                    try connection.execute("""
+                        INSERT OR REPLACE INTO reel_traits (video_kind, video_id, version, traits_json, computed_at, reference)
+                        VALUES ('generated', ?, ?, ?, ?, 0)
+                        """, [.text(String(id)), .integer(traits["version"]?.intValue ?? Int64(ReelTraits.version)),
+                              .text(json), .text(traits["computed_at"]?.stringValue ?? ReportDates.iso(Date()))])
+                }
+            }
+        }
+    }
+
+    /// The other language versions of a generated video, original first.
+    func languageSiblings(of video: GeneratedVideoRecord) throws -> [GeneratedVideoRecord] {
+        guard let group = video.languageGroupID else { return [] }
+        return try connection.query("SELECT * FROM generated_videos WHERE language_group_id = ? AND id != ? AND COALESCE(deleted, 0) = 0 ORDER BY id",
+                                    [.text(group), .integer(video.id)]).map(Self.generatedVideoRecord)
     }
 
     /// Attach the AI critic's post-render review to a generated video.

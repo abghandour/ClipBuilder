@@ -413,7 +413,7 @@ struct MainWindowView: View {
         .sheet(item: $store.pendingComparison) { batch in
             ComparisonSheet(batch: batch)
         }
-        .sheet(item: $store.pendingAnalysisDuplicate) { prompt in
+        .sheet(item: $store.pendingAnalysisDuplicate, onDismiss: store.analysisDuplicateDidDismiss) { prompt in
             AnalysisDuplicateSheet(prompt: prompt)
         }
         .sheet(item: $store.pendingPeopleReview) { request in
@@ -508,6 +508,7 @@ struct MainWindowView: View {
 #if !PERFORMANCE_BASELINE
             store.checkForUpdatesAtLaunch()
             store.ensureToolsAtLaunch()
+            store.applyDubDefaultsAtLaunch()
             // Directory creation plus a recursive font-library walk and
             // CoreText registration: off the main thread at launch.
             await Task.detached(priority: .utility) {
@@ -515,6 +516,17 @@ struct MainWindowView: View {
                 AssetStore.registerFonts()
             }.value
 #endif
+        }
+        // The profile's recipes (migrated from presets when it has none),
+        // then the dub pass: every recipe dubs into the project's languages,
+        // once per profile (docs/Dub-All-Recipes-Plan.md). Whatever page is
+        // open, so Make Talking Head and a new profile get it too; a team
+        // profile waits for a completed sync.
+        .task(id: "\(store.activeProfile.profileName)|\(store.profileGeneration)|\(store.teamSync.syncing)") {
+            await store.ensureVideoRecipes()
+            // Translations into a video's own spoken language, left by
+            // older dub runs, are deleted (a team profile after its sync).
+            await store.removeSameLanguageTranslations()
         }
         .onDisappear {
             store.builder.flushPendingAutosave()

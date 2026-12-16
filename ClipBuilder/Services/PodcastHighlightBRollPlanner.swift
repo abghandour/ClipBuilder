@@ -2,6 +2,11 @@ import Foundation
 
 /// Source and timeline bounds are decided before touching a Builder document.
 nonisolated enum PodcastHighlightBRollPlanner {
+    /// No cutaway starts in a highlight's first seconds, so the speaker is seen first.
+    static let leadIn = 2.0
+    /// The longest one cutaway runs.
+    static let longestCut = 3.0
+
     struct Placement: Codable, Sendable {
         var firstSentence: Int
         var lastSentence: Int
@@ -194,9 +199,9 @@ nonisolated enum PodcastHighlightBRollPlanner {
             guard rows.allSatisfy({ $0.start.isFinite && $0.end.isFinite && $0.end > $0.start }),
                   zip(rows, rows.dropFirst()).allSatisfy({ $0.end <= $1.start }),
                   let first = rows.first, let last = rows.last,
-                  first.start >= candidate.sourceStart + 2, first.start < candidate.sourceEnd else { continue }
+                  first.start >= candidate.sourceStart + leadIn, first.start < candidate.sourceEnd else { continue }
             let start = first.start - candidate.sourceStart
-            var duration = min(3, remaining, min(last.end, candidate.sourceEnd) - first.start)
+            var duration = min(longestCut, remaining, min(last.end, candidate.sourceEnd) - first.start)
             let source: Cut.Source
             let sourceStart: Double
             if placement.source.hasPrefix("scene:"),
@@ -258,7 +263,7 @@ nonisolated enum PodcastHighlightBRollPlanner {
             return vipPlan(candidate: candidate, sources: sources, turns: turns, tiles: tiles,
                            scenes: scenes, threshold: threshold, instructions: instructions, windows: vipWindows)
         }
-        let lower = candidate.sourceStart + 2, upper = candidate.sourceEnd
+        let lower = candidate.sourceStart + leadIn, upper = candidate.sourceEnd
         guard upper > lower else { return [] }
         let hints = instructions.lowercased()
         let allowReactions = !hints.contains("no reaction")
@@ -283,7 +288,7 @@ nonisolated enum PodcastHighlightBRollPlanner {
         // the earliest cutaway is a reaction whenever that window has one.
         var selected: [(start: Double, end: Double, priority: Int, turn: SpeakerTurn?)] = []
         for window in windows {
-            let end = min(window.end, window.start + 3)
+            let end = min(window.end, window.start + longestCut)
             guard !selected.contains(where: { window.start < $0.end + 2 && $0.start < end + 2 }) else { continue }
             selected.append((window.start, end, window.priority, window.turn))
         }

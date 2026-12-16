@@ -27,6 +27,8 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
     case fightMoments
     /// Crops and saves every person's avatar, for files not on this Mac and for Asset Sync.
     case saveAvatars
+    /// Sources' one-click Talking Head reel: title, whole clip, render.
+    case talkingHead
 
     var postsNotice: Bool { self == .overlayTemplate || self == .criticBrief || self == .generateImage }
     /// Routine cycles finish quietly; the outcome goes to the activity log only.
@@ -82,6 +84,7 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
         case .voiceClone: "Voice Clone"
         case .wordTimingModel: "Word Timing Model"
         case .voiceOver: "Voice Over"
+        case .talkingHead: "Talking Head"
         }
     }
 
@@ -93,10 +96,22 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
         case .socialExport, .dub, .generateImage, .trackImage, .builderAssistant, .hookVariants, .fightStory: "builder"
         case .profileStarter, .overlayTemplate, .imageSearch, .resourceExport, .resourceImport,
              .evaluateReelModel, .publishLessons, .teamSync, .wordTimingModel: "app"
-        case .criticBrief, .evaluateCritic, .postText, .openInEditor, .roughCut, .voiceOver: "wizard"
+        case .criticBrief, .evaluateCritic, .postText, .openInEditor, .roughCut, .voiceOver, .talkingHead: "wizard"
         default: "analysis"
         }
     }
+}
+
+/// What Sources' Make Talking Head made: Open in Nano reopens the video
+/// with the same recipe and title.
+nonisolated struct TalkingHeadMade: Equatable, Sendable {
+    var projectID: Int64
+    var videoID: Int64
+    var generatedVideoID: Int64?
+    var videoPath: String?
+    /// The overlay's words joined; empty when the reel has no title.
+    var title: String
+    var recipe: VideoRecipe
 }
 
 nonisolated struct AppJobEmptyResult: Error {
@@ -152,6 +167,8 @@ nonisolated enum AppJobResult: Equatable, Sendable {
     case roughCut(RoughCutReview)
     /// Moments of a fight video as drawings with commentary; nothing saved yet.
     case techniqueAnalysis(TechniqueReview)
+    /// A rendered one-click Talking Head reel and the title it used.
+    case talkingHead(TalkingHeadMade)
 
     var committedOnCancellation: Bool {
         switch self {

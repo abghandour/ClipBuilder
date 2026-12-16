@@ -99,7 +99,7 @@ nonisolated enum SpeechPolish {
         let spokenRecipes: Set<String> = [ReelRecipe.podcast.id, ReelRecipe.podcastHighlights.id, ReelRecipe.interview.id]
         if let recipeID, spokenRecipes.contains(recipeID) { return SpeechPolishSettings(enabled: true, strength: .standard) }
         let typed = sourceTypes.compactMap { $0 }
-        guard !typed.isEmpty, typed.allSatisfy({ $0 == .podcast || $0 == .interview }) else { return nil }
+        guard !typed.isEmpty, typed.allSatisfy({ $0 == .podcast || $0 == .interview || $0 == .talkingHead }) else { return nil }
         return SpeechPolishSettings(enabled: true, strength: .standard)
     }
 }

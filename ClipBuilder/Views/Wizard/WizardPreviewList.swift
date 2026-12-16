@@ -58,6 +58,7 @@ struct WizardPreviewList: View {
     @State private var confirmRemoveAll = false
     /// The clips' sound, from a row's play button or Play All.
     @State private var audio = ReelClipAudioPlayer()
+    @Environment(\.workspacePageVisible) private var pageVisible
 
     private static let listSpace = "wizardPreview.list"
     private static let collapsedLines = 2
@@ -106,6 +107,8 @@ struct WizardPreviewList: View {
             audio.stop()
         }
         .onDisappear { audio.stop() }
+        // Another sidebar section keeps this page alive but hidden: no sound from it.
+        .onChange(of: pageVisible) { _, visible in if !visible { audio.stop() } }
     }
 
     private func audioItem(_ row: WizardPreviewRow) -> ReelClipAudioPlayer.Item {
@@ -386,11 +389,13 @@ struct WizardPreviewList: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 if grouped, canReorder {
-                    // The item's bar is the handle for the whole item; the
-                    // row's drag reads where it started (`reorderGesture`).
+                    // The item's bar is the handle for the whole item. It
+                    // carries its own drag: the text button's drag starts
+                    // right of the bar, so it can only move the passage.
                     Color.clear
                         .frame(width: Self.itemHandleWidth)
                         .contentShape(Rectangle())
+                        .highPriorityGesture(reorderGesture(row, movesItem: true))
                         .pointerStyle(draggingID == nil ? .grabIdle : .grabActive)
                         .help("Drag up or down to move this item with all its passages")
                         .accessibilityHidden(true)
@@ -534,14 +539,12 @@ struct WizardPreviewList: View {
         return boundaries.indices.contains(dropSlot) ? boundaries[dropSlot] : nil
     }
 
-    private func reorderGesture(_ row: WizardPreviewRow) -> some Gesture {
+    /// `movesItem` is the item bar's drag, which moves every passage of the item.
+    private func reorderGesture(_ row: WizardPreviewRow, movesItem: Bool = false) -> some Gesture {
         DragGesture(minimumDistance: 6, coordinateSpace: .named(Self.listSpace))
             .onChanged { value in
                 guard canReorder else { return }
-                if draggingID == nil {
-                    // Rows sit `spaceXS` in from the list's edge; the bar starts there.
-                    draggingItem = value.startLocation.x < Theme.spaceXS + Self.itemHandleWidth
-                }
+                if draggingID == nil { draggingItem = movesItem }
                 draggingID = row.id
                 dragTranslation = value.translation.height
                 let boundaries = dropBoundaries

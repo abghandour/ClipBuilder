@@ -744,6 +744,13 @@ extension AppStore {
             guard generation == profileGeneration, self.database === database else { throw CancellationError() }
             if let index = videos.firstIndex(where: { $0.id == id }) {
                 videos[index].videoType = type?.rawValue
+                // Re-typed to Talking Head: an interrupted run cannot resume.
+                if type?.transcriptOnly == true { dropTranscriptOnlyCheckpoints([videos[index]]) }
+            } else if type?.transcriptOnly == true {
+                // Not in this project's list (the project changed meanwhile):
+                // its checkpoint goes all the same.
+                analysisCheckpoints[id] = nil
+                try? await database.deleteAnalysisCheckpoint(videoID: id)
             }
         }
     }
@@ -871,15 +878,25 @@ extension AppStore {
 
     /// `engine` nil uses the default from Settings. Never asks: a
     /// control the user pressed goes through `requestTranscription`.
-    func transcribe(video: VideoRecord, force: Bool = false, engine: TranscriptionEngine? = nil) {
+    /// `languages` is a batch's captured project languages (Analyze's
+    /// snapshot); nil reads the active project's now. With a snapshot the
+    /// transcription carries on across a project switch.
+    func transcribe(video: VideoRecord, force: Bool = false, engine: TranscriptionEngine? = nil,
+                    languages snapshot: ProjectLanguages? = nil) {
         guard video.isPresent else { presentError(VideoRecord.notPresentReason); return }
         guard let database, !transcribingVideoIDs.contains(video.id) else { return }
+        // Make Talking Head and the Transcript chip transcribe here, not
+        // through `analyze`: a Talking Head file's old checkpoint goes too.
+        dropTranscriptOnlyCheckpoints([video])
         transcribingVideoIDs.insert(video.id)
-        let transcription = transcription(engine: engine)
+        // A batch's snapshot decides the recognizers and the locales the
+        // service may detect, as it decides the language below.
+        let transcription = transcription(engine: engine, spokenLocales: snapshot?.spoken)
         // Scribe runs in the cloud: no recognizer has to be on this Mac.
         let usesRecognizer = !(engine ?? defaultTranscriptionEngine).isCloud
-        let language = transcriptionLanguage(for: video)
-        let languages = projectLanguages
+        let language = snapshot.map { ProjectLanguageResolver.transcriptionLanguage(for: video, languages: $0) }
+            ?? transcriptionLanguage(for: video)
+        let pinnedToProject = snapshot == nil
         let generation = profileGeneration
         let projectID = activeProjectID
         transcriptionTasks[video.id] = Task {
@@ -892,18 +909,27 @@ extension AppStore {
                 }
             }
             do {
-                if usesRecognizer { try await requireRecognizers(for: video) }
-                guard generation == profileGeneration, activeProjectID == projectID, self.database === database else { throw CancellationError() }
-                _ = try await transcription.transcribeForVideo(video: video, database: database,
+                if usesRecognizer { try await requireRecognizers(for: video, languages: snapshot) }
+                guard generation == profileGeneration, !pinnedToProject || activeProjectID == projectID,
+                      self.database === database else { throw CancellationError() }
+                let result = try await transcription.transcribeForVideo(video: video, database: database,
                                                        languageCode: language, force: force,
                                                        log: logSink(\.analysisLog))
-                if force { try await database.setActiveTranscriptionKey(videoID: video.id, key: nil) }
+                // A pin on another set would keep showing the old transcript;
+                // the new set is pinned when another set sorts newer (a synced
+                // set stamped ahead of this Mac's clock).
+                try await database.activateUsedTranscription(videoID: video.id, key: result.transcriptionKey)
                 guard generation == profileGeneration, self.database === database else { return }
                 appendLog(\.analysisLog, ["\(video.filename): transcription saved"])
                 if projectID == activeProjectID { enqueueAutoTranslation(videoID: video.id) }
                 // A talking recording's lines carry speakers: a transcript
                 // made outside the podcast pass gets its speaker map here.
                 if video.type?.usesPodcastPass == true, projectID == activeProjectID { nameSpeakers(video: video) }
+                // A Talking Head has one speaker: the profile's default.
+                let type = videos.first { $0.id == video.id }?.type ?? video.type
+                if type?.transcriptOnly == true {
+                    await assignTalkingHeadSpeaker(video: video, transcriptionKey: result.transcriptionKey, database: database)
+                }
             } catch is CancellationError {
                 guard generation == profileGeneration else { return }
                 appendLog(\.analysisLog, ["\(video.filename): transcription stopped"])
@@ -911,6 +937,28 @@ extension AppStore {
                 guard generation == profileGeneration else { return }
                 presentError("Transcription failed", error)
             }
+        }
+    }
+
+    /// After a Talking Head transcript: when the video has no speaker turns
+    /// yet, the profile's default speaker (or its only non-hidden person)
+    /// goes on the roster as VIP with one whole-video turn. Otherwise the
+    /// video stays unassigned until someone is picked by hand.
+    func assignTalkingHeadSpeaker(video: VideoRecord, transcriptionKey: String, database: Database) async {
+        guard let pick = TalkingHeadSpeaker.resolve(defaultKey: activeProfile.defaultSpeakerKey, people: people) else { return }
+        let generation = profileGeneration
+        do {
+            guard try await database.fetchSpeakerTurns(videoID: video.id, transcriptionKey: transcriptionKey).isEmpty else { return }
+            guard generation == profileGeneration, self.database === database else { return }
+            try await database.assignWholeVideoSpeaker(
+                videoID: video.id, personID: pick.person.id, personKey: pick.person.key,
+                transcriptionKey: transcriptionKey, duration: video.duration,
+                source: TalkingHeadSpeaker.vipSource(chosen: pick.chosen))
+            guard generation == profileGeneration else { return }
+            appendLog(\.analysisLog, ["\(video.filename): speaker set to \(pick.person.name)"])
+        } catch {
+            guard generation == profileGeneration else { return }
+            appendLog(\.analysisLog, ["\(video.filename): could not set the speaker: \(error.localizedDescription)"])
         }
     }
 

@@ -24,8 +24,9 @@ extension Database {
     }
 
     private func adoptLegacyFightPicks(projectID: Int64, pickID: Int64) throws {
-        guard let videoID = try connection.query("SELECT video_id FROM fight_picks WHERE id = ?",
-                                                 [.integer(pickID)]).first?["video_id"]?.intValue else { return }
+        guard let videoID = try connection.query(
+            "SELECT video_id FROM fight_picks WHERE id = ? AND (project_id = ? OR project_id IS NULL)",
+            [.integer(pickID), .integer(projectID)]).first?["video_id"]?.intValue else { return }
         try adoptLegacyFightPicks(projectID: projectID, videoID: videoID)
     }
 

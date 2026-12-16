@@ -203,7 +203,7 @@ struct AssistantSettingTests {
     @Test func expressWhitelistCoversTheSettingsCard() {
         let keys = WizardAssistant.expressSettings(profile: BrandProfile(name: "T"), overlays: ["Lower third"]).map(\.key)
         #expect(keys == ["footageKind", "length", "quality", "canvas", "look", "transition", "framing",
-                         "captions", "captionPosition", "captionStyle", "captionLanguage",
+                         "captions", "captionPosition", "captionStyle",
                          "nameTags", "nameTagStyle", "safeAreaOnly",
                          "watermark", "watermarkDesign", "watermarkOpacity", "overlay", "overlayDesign",
                          "introVideo", "outroVideo", "muteSourceAudio", "music", "dub", "dubLanguage",

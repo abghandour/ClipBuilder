@@ -125,8 +125,12 @@ extension AppStore {
             do {
                 let count = try await wizard.distillLessons(database: database, emit: logSink(\.wizardLog))
                 await refreshLessons(from: database, generation: generation)
+                // A profile switch already cleared the flag; the new
+                // profile may have a distillation of its own running.
+                guard generation == profileGeneration else { return }
                 appendLog(\.wizardLog, ["Distilled \(count) lesson(s) from your reviews"])
             } catch {
+                guard generation == profileGeneration else { return }
                 presentError("Lesson distillation failed", error)
             }
             isDistillingLessons = false
@@ -147,12 +151,13 @@ extension AppStore {
                 let style = try await wizard.distillHouseStyle(database: database,
                                                                existing: existing, emit: logSink(\.wizardLog))
                 // The style belongs to the profile that asked for it.
-                guard generation == profileGeneration else { isDistillingHouseStyle = false; return }
+                guard generation == profileGeneration else { return }
                 activeProfile.houseStyle = style.value
                 activeProfile.houseStyleProvenance = style.provenance
                 saveActiveProfile()
                 appendLog(\.wizardLog, ["House style updated from the analyzed reels"])
             } catch {
+                guard generation == profileGeneration else { return }
                 presentError("House style distillation failed", error)
             }
             isDistillingHouseStyle = false
@@ -463,8 +468,11 @@ extension AppStore {
         pendingWizardPrompt = nil
     }
 
-    func runWizard(options: WizardOptions) {
-        guard let database, !isWizardRunning else { return }
+    /// `languages` picks the language versions the render makes (the split
+    /// Generate button's menu); nil makes every language the options ask for.
+    func runWizard(options: WizardOptions, languages: [LanguageTarget]? = nil) {
+        guard let database else { return }
+        if let refusal = wizardGenerateRefusal() { presentNotice("Generate", refusal); return }
         var options = options.neutralized(for: ReelRecipe.recipe(id: options.formatPreset) ?? .custom)
         options.projectID = options.projectID ?? activeProjectID
         guard let projectID = options.projectID else { return }
@@ -490,9 +498,13 @@ extension AppStore {
         wizardTask = Task {
             await AIRunCapture.context.withValue(AIRunCapture()) {
             defer {
-                isWizardRunning = false
-                wizardStatus = nil
-                wizardProjectID = nil
+                // After a profile switch these flags belong to the new
+                // profile, which may have started a run of its own.
+                if generation == profileGeneration {
+                    isWizardRunning = false
+                    wizardStatus = nil
+                    wizardProjectID = nil
+                }
             }
             let previousIDs = Set(((try? await database.fetchGeneratedVideos(projectID: projectID)) ?? []).map(\.id))
             if options.formatPreset == "podcast_highlights" {
@@ -513,7 +525,7 @@ extension AppStore {
                 } catch { presentError("Could not find podcast highlights", error) }
                 return
             }
-            await wizard.run(options: options, profile: profile, database: database) { message in
+            await wizard.run(options: options, profile: profile, database: database, languages: languages) { message in
                 Task { @MainActor in
                     self.appendLog(\.wizardLog, [message])
                     self.updateWizardStatus(from: message)
@@ -637,7 +649,9 @@ extension AppStore {
         let batchID = UUID().uuidString
         let renderer = multitrackRenderer
         wizardTask = Task {
-            defer { isWizardRunning = false; wizardStatus = nil; wizardProjectID = nil }
+            defer {
+                if generation == profileGeneration { isWizardRunning = false; wizardStatus = nil; wizardProjectID = nil }
+            }
             var timelineNames: [String: String] = [:]
             var reused: [GeneratedVideoRecord] = []
             let layouts = ScreenCropStore.all()
@@ -819,7 +833,10 @@ extension AppStore {
     /// each choice is preference data for future generations.
     func queueComparisons(previousIDs: Set<Int64>) {
         // Hook variants group by their comparison id; wizard variations by run.
-        let fresh = generatedVideos.filter { !previousIDs.contains($0.id) && ($0.variantGroupID ?? $0.batchID) != nil }
+        // The language versions of one reel are not alternatives: only the
+        // first of each language group is compared.
+        let fresh = WizardComparisonRules.droppingLanguageSiblings(
+            generatedVideos.filter { !previousIDs.contains($0.id) && ($0.variantGroupID ?? $0.batchID) != nil })
         let batches = Dictionary(grouping: fresh) { $0.variantGroupID ?? $0.batchID! }
             .filter { $0.value.count > 1 }
             .map { ComparisonBatch(id: $0.key, videos: $0.value.sorted { $0.id < $1.id }) }

@@ -51,7 +51,7 @@ nonisolated enum WizardOrdinaryTimeline {
     /// Recipe/role builders and reviewed B-roll use source seconds. Retime
     /// their completed cut once, leaving all source and transcript offsets intact.
     static func retimed(_ source: TimelineDocument, speed: Double) -> TimelineDocument {
-        guard speed > 0, speed != 1 else { return source }
+        guard speed.isFinite, speed > 0, speed != 1 else { return source }
         var document = source.expandingOverlayBlocks()
         for index in document.videoTrack.indices {
             let rate = document.videoTrack[index].effectiveSpeed * speed
@@ -66,6 +66,12 @@ nonisolated enum WizardOrdinaryTimeline {
         for index in document.imageOverlays.indices {
             document.imageOverlays[index].startTime /= speed
             document.imageOverlays[index].endTime /= speed
+            // Track keys are absolute timeline seconds too.
+            document.imageOverlays[index].track = document.imageOverlays[index].track?.map { key in
+                var key = key
+                key.time /= speed
+                return key
+            }
         }
         for index in document.cropBlocks.indices {
             document.cropBlocks[index].startTime /= speed

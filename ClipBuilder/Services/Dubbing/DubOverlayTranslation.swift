@@ -1,0 +1,141 @@
+import CryptoKit
+import Foundation
+
+/// The fixed overlay's words in a dub (docs/Talking-Head-Plan.md, phase 2b):
+/// one short model call per language, remembered beside the profile's
+/// database next to the accepted dub lines, and shown in Dub Review. A recipe
+/// with `overlayTextLanguage == "original"` keeps the original words.
+nonisolated enum DubOverlayTranslation {
+    /// Translate unless the recipe asks for the original words.
+    static func translates(_ options: WizardOptions) -> Bool {
+        options.overlayTextLanguage?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "original"
+    }
+
+    static func prompt(texts: [String], language: String) -> String {
+        let name = Locale(identifier: "en").localizedString(forIdentifier: language) ?? language
+        let numbered = texts.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+        return """
+        Translate these on-screen video titles into \(name) (\(language)). Keep each one about as short as \
+        the original, keep names and numbers, and keep ALL CAPS where the original uses it. Do not add quotes \
+        or explanations.
+
+        \(numbered)
+
+        Reply with JSON only: {"texts": ["…", …]} with exactly \(texts.count) entries, in the same order.
+        """
+    }
+
+    /// The translations, one per original; nil unless the reply has exactly
+    /// that many non-empty strings.
+    static func parse(_ reply: String, count: Int) -> [String]? {
+        guard let object = AIResponseParser.jsonObject(from: reply),
+              let texts = object["texts"] as? [Any] else { return nil }
+        let strings = texts.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard strings.count == count, !strings.contains(where: \.isEmpty) else { return nil }
+        return strings
+    }
+
+    /// The Instagram post text of a dub version: the original's, translated.
+    static func postTextPrompt(_ caption: String, language: String) -> String {
+        let name = Locale(identifier: "en").localizedString(forIdentifier: language) ?? language
+        return """
+        Translate this Instagram caption into \(name) (\(language)). Keep the line breaks, emojis, @handles and \
+        names as they are. Translate hashtag words only when a \(name) hashtag is common; otherwise keep them. \
+        Reply with the caption only, no quotes or notes.
+
+        \(caption)
+        """
+    }
+
+    // MARK: Remembered translations
+
+    static func key(text: String, language: String) -> String {
+        let data = Data("\(language.lowercased())|\(text.trimmingCharacters(in: .whitespacesAndNewlines))".utf8)
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Beside the profile's database, local to this Mac.
+    static func file(database: URL) -> URL {
+        database.deletingLastPathComponent().appendingPathComponent("dub_overlay_texts.json")
+    }
+
+    static func load(_ file: URL) -> [String: String] {
+        guard let data = try? Data(contentsOf: file),
+              let stored = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+        return stored
+    }
+
+    /// Every text's remembered translation, or nil when any is missing.
+    static func remembered(texts: [String], language: String, in stored: [String: String]) -> [String]? {
+        let found = texts.map { text in text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? text : stored[key(text: text, language: language)] }
+        guard found.allSatisfy({ $0 != nil }) else { return nil }
+        return found.compactMap { $0 }
+    }
+
+    static let limit = 5_000
+
+    static func remember(originals: [String], translations: [String], language: String, file: URL) throws {
+        guard originals.count == translations.count, !originals.isEmpty else { return }
+        var stored = load(file)
+        for (original, translation) in zip(originals, translations)
+        where !original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            stored[key(text: original, language: language)] = translation
+        }
+        if stored.count > limit { stored = Dictionary(uniqueKeysWithValues: stored.sorted { $0.key < $1.key }.suffix(limit).map { ($0.key, $0.value) }) }
+        try JSONEncoder().encode(stored).write(to: file, options: .atomic)
+    }
+
+    /// The words for one dub: remembered, else asked once. Blank slots stay
+    /// blank and are never sent. The original words come back when the call
+    /// fails, with a log line saying so. A fresh translation is not remembered
+    /// here: it is remembered once Dub Review commits it (AppStore+Dubbing).
+    static func translate(_ texts: [String], language: String, database: URL, ai: AIService,
+                          log: @escaping @Sendable (String) -> Void) async throws -> [String] {
+        let shownIndices = texts.indices.filter { !texts[$0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !shownIndices.isEmpty else { return texts }
+        let shown = shownIndices.map { texts[$0] }
+        if let known = remembered(texts: texts, language: language, in: load(file(database: database))) { return known }
+        let name = DubLanguageChoices.languageName(language)
+        log("Overlay text: translating to \(name)…")
+        do {
+            let reply = try await ai.call(prompt: prompt(texts: shown, language: language), task: .translate,
+                                          timeout: 60, maximumAttempts: 2, log: log)
+            guard let translated = parse(reply.text, count: shown.count) else {
+                log("Overlay text: the \(name) translation came back unusable — keeping the original words")
+                return texts
+            }
+            return merged(texts, shownIndices: shownIndices, translations: translated)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            log("Overlay text: could not translate to \(name) (\(error.userMessage)) — keeping the original words")
+            return texts
+        }
+    }
+
+    /// The originals with each non-blank slot replaced by its translation.
+    static func merged(_ texts: [String], shownIndices: [Int], translations: [String]) -> [String] {
+        var result = texts
+        for (index, translation) in zip(shownIndices, translations) { result[index] = translation }
+        return result
+    }
+
+    /// The slots Dub Review shows and asks for words in: those whose
+    /// original says something. A slot the design leaves blank stays blank.
+    static func shownSlots(originals: [String]) -> [Int] {
+        originals.indices.filter { !originals[$0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    /// The languages, in `order`, with a shown slot emptied in review.
+    static func languagesMissingText(originals: [String], byLanguage: [String: [String]], order: [String]) -> [String] {
+        let shown = shownSlots(originals: originals)
+        let codes = order + byLanguage.keys.filter { !order.contains($0) }.sorted()
+        return codes.filter { code in
+            guard let texts = byLanguage[code] else { return false }
+            return shown.contains { index in
+                (texts.indices.contains(index) ? texts[index] : "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }
+    }
+}

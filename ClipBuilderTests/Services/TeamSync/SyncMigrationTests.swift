@@ -36,6 +36,29 @@ struct SyncMigrationTests {
         if case .null? = legacyRow["vip"] {} else { Issue.record("a wire row without vip must map to NULL") }
     }
 
+    @Test("An unguarded transcript_picks update trigger left by an upgrade is rebuilt on open")
+    func unguardedTriggerRepaired() async throws {
+        let folder = try SyncTestFolder()
+        let path = folder.url.appendingPathComponent("profile.db").path
+        let raw = try SQLiteConnection(path: path)
+        // What a v45-v50 upgrade left: the trigger pass ran before `kept` and
+        // `transcription_key` existed, so the update trigger had no guard.
+        try raw.execute("DROP TRIGGER transcript_picks_sync_update")
+        try raw.execute("""
+            CREATE TRIGGER transcript_picks_sync_update AFTER UPDATE ON transcript_picks
+            WHEN OLD.sync_id IS NOT NULL AND (SELECT suspended FROM sync_control WHERE id = 1) = 0
+                AND EXISTS (SELECT 1 FROM sync_binding)
+            BEGIN
+                INSERT INTO sync_outbox("table", sync_id, op) VALUES ('transcript_picks', NEW.sync_id, 'upsert');
+            END
+            """)
+        _ = try Database(path: URL(fileURLWithPath: path))
+        let sql = try raw.query("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'transcript_picks_sync_update'")
+            .first?["sql"]?.stringValue ?? ""
+        #expect(sql.contains("OLD.\"kept\" IS NOT NEW.\"kept\""))
+        #expect(sql.contains("OLD.\"group_key\" IS NOT NEW.\"group_key\""))
+    }
+
     @Test("Binding seeds lessons in local order regardless of UUIDs or identity backfill", arguments: [false, true])
     func bindingQueueOrder(hasLearnedIDs: Bool) async throws {
         let folder = try SyncTestFolder()

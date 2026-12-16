@@ -213,6 +213,8 @@ nonisolated enum FramingMenu {
         case .podcast: [.auto, .speakerFocus, .centerStage, .layout, .original]
         case .interview: [.speakerFocus, .centerStage, .layout, .auto, .original]
         case .screen: [.layout, .original]
+        // Not .speakerFocus: FramingPlanner rejects it without speaker turns.
+        case .talkingHead: [.centerStage, .original]
         case .recap, .other: [.speakerFocus, .layout, .original]
         }
     }

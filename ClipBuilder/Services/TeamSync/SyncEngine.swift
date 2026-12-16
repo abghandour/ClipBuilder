@@ -3,7 +3,13 @@ import Foundation
 /// Cancellable, dependency-ordered multi-table cycle. Nothing instantiates this
 /// for unattached profiles. The coordinator owns scheduling and admission.
 actor SyncEngine {
-    static let understoodSchemaVersion = 18
+    static let understoodSchemaVersion = 19
+    /// The live server stays at 18 until the release that ships this gate,
+    /// because released 1.177 only syncs with exactly 18 (user decision,
+    /// December 15, 2026). Schema 19's only addition, `transcript_reviews`
+    /// (migration 20261215120000), is already applied there, so 18 has
+    /// everything this client syncs. Raise to 19 with the server's bump.
+    static let requiredServerSchemaVersion = 18
 
     enum Status: Sendable, Equatable {
         case idle, syncing, synced
@@ -53,9 +59,8 @@ actor SyncEngine {
         changedTables = []
         do {
             // Gate before binding, queue seeding, acknowledgements or applies.
-            let version = try await client.schemaVersion()
-            guard version <= Self.understoodSchemaVersion else { throw SyncError.needsUpdate(version) }
-            guard version >= Self.understoodSchemaVersion else { throw SyncError.serverNotReady }
+            try SyncSchemaGate.check(try await client.serverSchema(), client: Self.understoodSchemaVersion,
+                                      requiredServer: Self.requiredServerSchemaVersion)
             try Task.checkCancellation()
             try await database.bindSync(to: scope)
             try await database.canonicalizeSyncIdentities(scope: scope)

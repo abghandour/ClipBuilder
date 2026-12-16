@@ -7,6 +7,19 @@ import UniformTypeIdentifiers
 
 @Suite("Wizard preview composite")
 struct WizardPreviewCompositeTests {
+    @Test func staggeredOverlayItemsAreSampledWhenMostShow() {
+        // Item 0 from 0 s, item 1 from 0.5 s: the still waits for item 1.
+        #expect(WizardPreviewComposite.busiestMoment([0, 0.5], windows: [(0, 3), (0.5, 3)]) == 0.5)
+        // One item after another: the first moment wins a tie.
+        #expect(WizardPreviewComposite.busiestMoment([0, 1], windows: [(0, 1), (1, 2)]) == 0)
+        #expect(WizardPreviewComposite.busiestMoment([], windows: []) == nil)
+    }
+
+    @Test func coverRectOfAFrameWithNoSizeStaysFinite() {
+        let rect = WizardPreviewComposite.coverRect(source: .zero, canvas: CGSize(width: 1080, height: 1920), face: nil)
+        #expect(rect.width > 0 && rect.height > 0 && rect.minX.isFinite && rect.minY.isFinite)
+    }
+
     @Test func previewTrackingWindowStaysInsideTheActiveSpanAndRecord() {
         #expect(WizardPreviewFraming.trackingWindow(time: 150, range: 100...400) == 148...152)
         #expect(WizardPreviewFraming.trackingWindow(time: 100, range: 100...400) == 100...102)
@@ -277,6 +290,30 @@ struct WizardPreviewCompositeTests {
         #expect(!CameraFocusChooser.allowedSubjects(type: .podcast, hasTurns: true, hasVIP: false).contains(.vipFocus))
     }
 
+    /// Review 12 #5: Express sets `manualBRoll` for every run; with no
+    /// manual cutaways on the clip the preview keeps the VIP on screen, as
+    /// the render does (`WizardPodcastTimeline.cutDocuments`).
+    @Test func vipPreviewKeepsTheVIPWithoutManualCutaways() throws {
+        var video = Fixtures.video()
+        video.podcastLayout = PodcastLayout.splitHorizontal.rawValue
+        let guest = VideoPersonRecord(videoID: video.id, personID: 1, key: "guest", name: "Guest",
+            descriptor: "", portraitAt: 0, portraitBox: .init(x: 0.7, y: 0.2, w: 0.1, h: 0.3), vip: true)
+        let turn = SpeakerTurn(videoID: video.id, start: 0, end: 10, cluster: 0, confidence: 1,
+            personKey: "host", tile: 0)
+        var scene = Fixtures.scene()
+        scene.startTime = 0
+        scene.endTime = 10
+        var options = WizardOptions()
+        options.framing = Framing(subject: .vipFocus)
+        options.useBRoll = true
+        options.manualBRoll = true
+        let result = WizardPreviewFraming.resolve(options: options, record: scene, video: video, face: nil,
+            turns: [turn], roster: [guest], people: [], layouts: ScreenCropStore.builtIn, manualCuts: false)
+        guard case .cells(let cells) = result.framing else { Issue.record("Expected VIP cell"); return }
+        #expect(cells.count == 1)
+        #expect(cells[0].source.midX > 0.5)
+    }
+
     /// The same speaker shots can glide or cut without changing the subject.
     /// A kept range narrower than the scene keeps the saved Center Stage path on the scene's clock.
     @Test func keptRangeKeepsTheSavedPathOnTheSceneClock() throws {
@@ -303,16 +340,19 @@ struct WizardPreviewCompositeTests {
         if case .path(let shifted) = wrong.framing { #expect(shifted.t != fixed.t || shifted.x != fixed.x) }
     }
 
-    @Test func previewKeyFollowsTheDubLanguageLikeTheRender() {
+    /// Previews show the original reel, captioned in the spoken language:
+    /// neither a stored caption language nor a dub changes them.
+    @Test func previewKeyShowsTheOriginalReelsCaptions() {
         var options = WizardOptions()
-        options.captionLanguage = "en"
         let scene = Fixtures.scene()
         let profile = Fixtures.brand()
+        let plain = PreviewKey(options: options, scene: scene, profile: profile, contentRevision: 0, overlayTexts: [])
+        options.captionLanguage = "en"
         let english = PreviewKey(options: options, scene: scene, profile: profile, contentRevision: 0, overlayTexts: [])
         options.dubLanguage = "pt-BR"
         let dubbed = PreviewKey(options: options, scene: scene, profile: profile, contentRevision: 0, overlayTexts: [])
-        #expect(english != dubbed)
-        #expect(dubbed.captionLanguage == "pt-BR")
+        #expect(plain.captionLanguage == nil && english.captionLanguage == nil && dubbed.captionLanguage == nil)
+        #expect(plain == english && english == dubbed)
     }
 
     /// The render samples faces in the clip before planning VIP focus;
@@ -1104,4 +1144,64 @@ extension WizardPreviewCompositeTests {
     }
 
     private enum TestError: Error { case expectedCells }
+}
+
+/// Recipe step previews (docs/Recipe-Preview-Steps-Plan.md): a step draws
+/// only the elements its window says, at its own reel time.
+extension WizardPreviewCompositeTests {
+    private func stepInput(title: Bool, captions: Bool, shows: Set<RecipePreviewSteps.Element>,
+                           at reelTime: Double = 1) throws -> WizardPreviewComposite.Input {
+        var input = try input()
+        var text = TextOverlayItem()
+        text.text = "Every strong moment"
+        text.startTime = 0
+        text.endTime = 3
+        text.unbounded = false
+        if title {
+            input.templates = [OverlayTemplate(name: "Title", composition: OverlayComposition(texts: [text]))]
+            input.options.fixedOverlayTemplate = "Title"
+        }
+        input.options.addCaptions = captions
+        input.options.nameTags = false
+        input.step = .init(reelTime: reelTime, reelLength: 30, shows: shows)
+        return input
+    }
+
+    @Test func stepDrawsOnlyTheElementsItsWindowSays() async throws {
+        let frame = CGRect(x: 0, y: 0, width: 640, height: 360)
+        let plain = try await WizardPreviewComposite.render(stepInput(title: false, captions: false, shows: []))
+        // Both elements on in the options, neither in the step: the bare frame.
+        let neither = try await WizardPreviewComposite.render(stepInput(title: true, captions: true, shows: []))
+        #expect(try changedPixels(plain, neither, in: frame) == 0)
+        // The title step matches a composite with the title alone.
+        let titleAlone = try await WizardPreviewComposite.render(stepInput(title: true, captions: false, shows: [.title(0)]))
+        let titleStep = try await WizardPreviewComposite.render(stepInput(title: true, captions: true, shows: [.title(0)]))
+        #expect(try changedPixels(plain, titleAlone, in: frame) > 0)
+        #expect(try changedPixels(titleAlone, titleStep, in: frame) == 0)
+        // The captions step matches a composite with the captions alone.
+        let captionsAlone = try await WizardPreviewComposite.render(stepInput(title: false, captions: true, shows: [.captions]))
+        let captionsStep = try await WizardPreviewComposite.render(stepInput(title: true, captions: true, shows: [.captions]))
+        #expect(try changedPixels(plain, captionsAlone, in: frame) > 0)
+        #expect(try changedPixels(captionsAlone, captionsStep, in: frame) == 0)
+    }
+
+    @Test func stepDrawsTheTitleAtItsReelTimeNotItsBusiestMoment() async throws {
+        let frame = CGRect(x: 0, y: 0, width: 640, height: 360)
+        let plain = try await WizardPreviewComposite.render(stepInput(title: false, captions: false, shows: []))
+        // The title's only item ended at 3 s: a step at 10 s draws nothing,
+        // where the busiest-moment still would have found it.
+        let late = try await WizardPreviewComposite.render(stepInput(title: true, captions: false, shows: [.title(0)], at: 10))
+        #expect(try changedPixels(plain, late, in: frame) == 0)
+        var still = try stepInput(title: true, captions: false, shows: [])
+        still.step = nil
+        let busiest = try await WizardPreviewComposite.render(still)
+        #expect(try changedPixels(plain, busiest, in: frame) > 0)
+    }
+
+    @Test func bRollStepWithoutAStillDimsTheFrame() async throws {
+        let frame = CGRect(x: 0, y: 0, width: 640, height: 360)
+        let plain = try await WizardPreviewComposite.render(stepInput(title: false, captions: false, shows: []))
+        let broll = try await WizardPreviewComposite.render(stepInput(title: false, captions: false, shows: [.bRoll]))
+        #expect(try changedPixels(plain, broll, in: frame) > 0)
+    }
 }

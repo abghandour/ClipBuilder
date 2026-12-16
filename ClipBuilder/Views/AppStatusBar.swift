@@ -189,6 +189,13 @@ struct AppStatusBar: View {
     }
 
     @ViewBuilder private func jobRecovery(_ job: AppJob) -> some View {
+        if job.status == .done, case .talkingHead(let made) = job.result {
+            Button("Open in Nano") {
+                store.jobs.markReviewed(job.id)
+                store.openTalkingHeadInNeo(made)
+            }
+            .help(made.title.isEmpty ? "Open the video in Nano" : "Open the video in Nano with the title “\(made.title)”")
+        }
         if job.status == .done {
             Button(job.projectID == nil || job.projectID == store.activeProjectID
                    ? "Review \(job.kind.shortTitle)" : "Review in \(job.projectName)") {

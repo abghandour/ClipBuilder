@@ -22,6 +22,10 @@ struct TranscriptSheet: View {
     @Environment(\.dismiss) private var dismiss
     let video: VideoRecord
     var focusSetsPicker = false
+    /// Languages to check (codes, e.g. from Generate's unreviewed-transcript
+    /// alert): offered for translation when missing, and on open the list
+    /// shows only them when present.
+    var focusLanguages: [String] = []
 
     private var currentVideo: VideoRecord {
         store.videos.first { $0.id == video.id } ?? video
@@ -29,7 +33,7 @@ struct TranscriptSheet: View {
 
     private var coverage: AnalysisCoverage.Report {
         AnalysisCoverage.report(video: currentVideo, activeRun: store.activeLayer(videoID: video.id).run,
-                                scenes: currentVideoScenes, transcriptCount: rows.count)
+                                scenes: currentVideoScenes, transcriptCount: rows.count, passes: store.analysisPasses)
     }
 
     @State private var rows: [TranscriptRow] = []
@@ -48,8 +52,13 @@ struct TranscriptSheet: View {
     @State private var hiddenLanguages: Set<TranscriptTranslationRows.Language> = []
     private var languages: [TranscriptTranslationRows.Language] { TranscriptTranslationRows.languages(rows) }
     private var missingLanguages: [String] {
-        TranscriptTranslationRows.missing(captions: store.projectLanguages.captions, rows: rows)
+        let languages = store.projectLanguages
+        return TranscriptTranslationRows.missing(captions: languages.captions + languages.dub + focusLanguages, rows: rows)
     }
+    /// Review state per language of the set on show (TranscriptReview).
+    @State private var reviewStates: [TranscriptTranslationRows.Language: TranscriptReview.State] = [:]
+    /// `focusLanguages` filtered the list once; later loads leave the pills alone.
+    @State private var appliedFocus = false
     private func shows(_ row: TranscriptRow) -> Bool {
         !hiddenLanguages.contains(.init(code: row.language, isTranslation: row.isTranslation))
     }
@@ -792,7 +801,8 @@ struct TranscriptSheet: View {
             Menu(languageMenuTitle) {
                 if all.count > 1 {
                     ForEach(all, id: \.self) { language in
-                        Toggle(DubLanguageChoices.name(language.code) + (language.isTranslation ? "" : " (spoken)"), isOn: Binding(
+                        Toggle(DubLanguageChoices.name(language.code) + (language.isTranslation ? "" : " (spoken)")
+                               + " — " + TranscriptReview.phrase(reviewStates[language] ?? .notReviewed), isOn: Binding(
                             get: { !hiddenLanguages.contains(language) },
                             set: { _ in hiddenLanguages = TranscriptTranslationRows.toggling(language, hidden: hiddenLanguages, all: all) }))
                     }
@@ -840,6 +850,7 @@ struct TranscriptSheet: View {
                                 Text(TranscriptTranslationRows.shortLabel(language, among: all))
                                     .foregroundStyle(shown ? .primary : .secondary)
                                 if !language.isTranslation { Text("spoken").foregroundStyle(.secondary) }
+                                reviewBadge(language)
                             }
                             .font(.callout).lineLimit(1).fixedSize()
                             .padding(.horizontal, 10).padding(.vertical, 3)
@@ -850,7 +861,8 @@ struct TranscriptSheet: View {
                         .buttonStyle(.plain)
                         .help(shown ? "Hide the \(name) \(language.isTranslation ? "translation" : "text")"
                               : "Show the \(name) \(language.isTranslation ? "translation" : "text")")
-                        .accessibilityLabel(name + (language.isTranslation ? "" : ", spoken"))
+                        .accessibilityLabel(name + (language.isTranslation ? "" : ", spoken")
+                                            + ", " + TranscriptReview.phrase(reviewStates[language] ?? .notReviewed))
                         .accessibilityAddTraits(shown ? .isSelected : [])
                     }
                 }
@@ -1029,6 +1041,8 @@ struct TranscriptSheet: View {
         }
         }
         .task(id: selectedTranscriptionKey) { await load() }
+        // Edits, AI rewrites, marks and Team Sync pulls all bump the version.
+        .task(id: "\(selectedTranscriptionKey)|\(store.transcriptReviewsVersion)") { await loadReviewStates() }
         .speakerColors(for: Set(speakerLabels.values))
         // The version menu's dialogs: here, because the read-only body shows the menu too.
         .onChange(of: store.transcribingVideoIDs.contains(video.id)) { _, transcribing in
@@ -1190,6 +1204,72 @@ struct TranscriptSheet: View {
         TranscriptQASections.sections(scenes: videoScenes, rows: rows, labels: qaLabels)
     }
 
+    // MARK: Review
+
+    private func loadReviewStates() async {
+        let key = editedSetKey
+        let states = await store.transcriptReviewStates(videoID: video.id, transcriptionKey: key)
+        guard !Task.isCancelled, key == editedSetKey else { return }
+        reviewStates = states
+    }
+
+    /// The review mark after a language pill's name, apart from the
+    /// visibility checkmark.
+    @ViewBuilder
+    private func reviewBadge(_ language: TranscriptTranslationRows.Language) -> some View {
+        switch reviewStates[language] ?? .notReviewed {
+        case .reviewed:
+            Image(systemName: "checkmark.seal.fill").font(.caption2).foregroundStyle(.green)
+                .help("Reviewed")
+                .accessibilityHidden(true)
+        case .changedSinceReview:
+            Image(systemName: "exclamationmark").font(.caption2.weight(.bold)).foregroundStyle(.orange)
+                .help("Changed since it was reviewed")
+                .accessibilityHidden(true)
+        case .notReviewed, .missing:
+            Image(systemName: "circle.fill").font(.system(size: 5)).foregroundStyle(.secondary)
+                .help("Not reviewed")
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// Mark Reviewed or Unmark per language of the set on show. Outside
+    /// the edit bar, so it shows on a clean transcript; waits for Apply.
+    @ViewBuilder
+    private var reviewMenu: some View {
+        let all = languages
+        if !rows.isEmpty, !all.isEmpty {
+            let shown = all.reduce(into: [TranscriptTranslationRows.Language: TranscriptReview.State]()) {
+                $0[$1] = reviewStates[$1] ?? .notReviewed
+            }
+            let allReviewed = shown.values.allSatisfy { $0 == .reviewed }
+            Menu {
+                ForEach(all, id: \.self) { language in
+                    let name = DubLanguageChoices.name(language.code) + (language.isTranslation ? "" : " (spoken)")
+                    let state = shown[language] ?? .notReviewed
+                    if state == .reviewed {
+                        Button("Unmark \(name)") { setReviewed(false, language) }
+                    } else {
+                        Button("Mark \(name) Reviewed" + (state == .changedSinceReview ? " Again" : "")) { setReviewed(true, language) }
+                    }
+                }
+            } label: {
+                Label(TranscriptReview.menuTitle(shown), systemImage: allReviewed ? "checkmark.seal.fill" : "checkmark.seal")
+            }
+            .lineLimit(1).fixedSize()
+            .disabled(hasChanges || isSaving || isLoading)
+            .help(hasChanges ? "Apply your edits first"
+                  : "Review: mark each language reviewed once you have read it. Captions and dubs use the AI's wording as is otherwise. An AI rewrite clears the mark; your own edits keep it. Shared with your team.")
+        }
+    }
+
+    private func setReviewed(_ reviewed: Bool, _ language: TranscriptTranslationRows.Language) {
+        let key = editedSetKey
+        Task {
+            await store.setTranscriptReviewed(reviewed, videoID: video.id, transcriptionKey: key, language: language)
+        }
+    }
+
     /// What this is, which version, and the way out.
     private var titleBar: some View {
         HStack(spacing: 12) {
@@ -1202,6 +1282,7 @@ struct TranscriptSheet: View {
             .layoutPriority(-1)
             AIInfoButton(video: video)
             versionMenu
+            reviewMenu
             // The Version menu has New Transcript…; with no version yet there
             // is no menu, so the button shows. Otherwise only progress shows
             // and this anchors the chooser.
@@ -2634,6 +2715,12 @@ struct TranscriptSheet: View {
         let loadedLanguages = TranscriptTranslationRows.languages(loadedRows)
         hiddenLanguages.formIntersection(loadedLanguages)
         if hiddenLanguages.count >= loadedLanguages.count { hiddenLanguages = [] }
+        // Opened to check given languages: only those on show, once.
+        if !appliedFocus, !focusLanguages.isEmpty, !loadedRows.isEmpty {
+            appliedFocus = true
+            let focused = Set(focusLanguages.compactMap { TranscriptReview.resolve($0, among: loadedLanguages) })
+            if !focused.isEmpty { hiddenLanguages = Set(loadedLanguages).subtracting(focused) }
+        }
         turns = loadedTurns
         roster = loadedRoster
         let people = store.people
@@ -2685,6 +2772,7 @@ struct TranscriptSheet: View {
         }
         let emphasis = emphasisDrafts
         let confirming = confirmedWords
+        let editedLanguages = Set(changes.compactMap { rowsByID[$0.id] }.map { TranscriptReview.language(of: $0, in: rows) })
         // Lines whose change is still a list of word fixes: the save can
         // then tell a repeated word's occurrences apart.
         var fixes: [Int64: [Int: String]] = [:]
@@ -2697,7 +2785,11 @@ struct TranscriptSheet: View {
             do {
                 if !changes.isEmpty || !confirming.isEmpty || !emphasis.isEmpty {
                     // Marked-right words are written first, in the same transaction.
-                    try await database.updateTranscriptTexts(changes, confirming: confirming, fixes: fixes, emphasis: emphasis)
+                    // A reviewed language the user corrected stays reviewed.
+                    try await store.restampingTranscriptReviews(videoID: video.id, transcriptionKey: editedSetKey,
+                                                                languages: editedLanguages) {
+                        try await database.updateTranscriptTexts(changes, confirming: confirming, fixes: fixes, emphasis: emphasis)
+                    }
                 }
                 if !changes.isEmpty {
                     await store.transcriptTextsChanged(videoID: video.id, transcriptionKey: editedSetKey,
@@ -2726,7 +2818,10 @@ struct TranscriptSheet: View {
         Task {
             defer { isSaving = false }
             do {
-                try await database.revertTranscriptText(id: row.id)
+                try await store.restampingTranscriptReviews(videoID: video.id, transcriptionKey: editedSetKey,
+                                                            languages: [TranscriptReview.language(of: row, in: rows)]) {
+                    try await database.revertTranscriptText(id: row.id)
+                }
                 drafts[row.id] = nil
                 await store.transcriptTextsChanged(videoID: video.id, transcriptionKey: editedSetKey, rowIDs: [row.id])
                 await load()
@@ -2744,7 +2839,12 @@ struct TranscriptSheet: View {
         Task {
             defer { isSaving = false }
             do {
-                try await database.revertTranscriptTexts(videoID: video.id, transcriptionKey: editedSetKey)
+                // Revert All puts back the spoken lines only.
+                let spoken = rows.first { !$0.isTranslation }.map { TranscriptReview.language(of: $0, in: rows) }
+                try await store.restampingTranscriptReviews(videoID: video.id, transcriptionKey: editedSetKey,
+                                                            languages: spoken.map { [$0] } ?? []) {
+                    try await database.revertTranscriptTexts(videoID: video.id, transcriptionKey: editedSetKey)
+                }
                 await store.transcriptTextsChanged(videoID: video.id, transcriptionKey: editedSetKey, rowIDs: ids)
                 await load()
             } catch { store.presentError("Could not revert transcript edits", error) }

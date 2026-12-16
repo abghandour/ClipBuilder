@@ -1,0 +1,352 @@
+import Foundation
+
+/// Nano's four steps (docs/Nano-Steps-Plan.md): Video › Recipe ›
+/// Transcript › Preview. Pure rules: which step can open, which videos and
+/// recipes Nano lists, what a recipe sets, and how the AI's passages are
+/// fitted to the recipe's length.
+nonisolated enum NanoStep: Int, CaseIterable, Comparable, Sendable {
+    case video, recipe, transcript, preview
+
+    var title: String {
+        switch self {
+        case .video: "Video"
+        case .recipe: "Recipe"
+        case .transcript: "Transcript"
+        case .preview: "Preview"
+        }
+    }
+
+    var number: Int { rawValue + 1 }
+
+    static func < (a: NanoStep, b: NanoStep) -> Bool { a.rawValue < b.rawValue }
+
+    var next: NanoStep? { NanoStep(rawValue: rawValue + 1) }
+    var previous: NanoStep? { NanoStep(rawValue: rawValue - 1) }
+
+    /// What a step needs before it can open.
+    struct Facts: Equatable, Sendable {
+        var hasVideo = false
+        /// The video's type is one Nano makes.
+        var typed = false
+        var hasTranscript = false
+        var hasRecipe = false
+        var hasPassages = false
+        /// The saved reel was read; until then `hasPassages` only guesses.
+        var passagesRead = true
+    }
+
+    /// The furthest step the facts allow.
+    static func reachable(_ facts: Facts) -> NanoStep {
+        guard facts.hasVideo, facts.typed else { return .video }
+        guard facts.hasRecipe, facts.hasTranscript else { return .recipe }
+        guard facts.hasPassages else { return .transcript }
+        return .preview
+    }
+
+    /// Why Continue is off on `step`; nil when it can go on.
+    static func blocker(at step: NanoStep, _ facts: Facts) -> String? {
+        switch step {
+        case .video:
+            if !facts.hasVideo { return "Pick a video" }
+            if !facts.typed { return "Set the video's type first" }
+        case .recipe:
+            if !facts.hasRecipe { return "Pick a recipe" }
+            if !facts.hasTranscript { return "The video needs a transcript first" }
+        case .transcript:
+            if !facts.passagesRead { return "Reading the reel…" }
+            if !facts.hasPassages { return "Keep at least one passage" }
+        case .preview:
+            return nil
+        }
+        return nil
+    }
+
+    /// A step bar item opens only a step already reached: finished steps go back.
+    static func canOpen(_ step: NanoStep, from current: NanoStep, _ facts: Facts) -> Bool {
+        step <= current && step <= reachable(facts)
+    }
+
+    /// The step to show after the facts changed under it (the video lost its
+    /// transcript, the reel lost its clips): the step itself when it still can.
+    static func clamped(_ step: NanoStep, _ facts: Facts) -> NanoStep {
+        min(step, reachable(facts))
+    }
+}
+
+/// Step 1: which videos Nano lists.
+nonisolated enum NanoVideoFilter {
+    /// The types Nano makes reels of.
+    static let types: [VideoType] = [.interview, .podcast, .talkingHead]
+
+    static func isNanoType(_ type: VideoType?) -> Bool {
+        type.map { types.contains($0) } ?? false
+    }
+
+    struct Split: Equatable, Sendable {
+        /// Interviews, podcasts, talking heads and videos with no type yet, in the given order.
+        var listed: [VideoRecord]
+        /// The other types and how many of each, most first.
+        var others: [(type: VideoType, count: Int)]
+
+        static func == (a: Split, b: Split) -> Bool {
+            a.listed == b.listed && a.others.map(\.type) == b.others.map(\.type) && a.others.map(\.count) == b.others.map(\.count)
+        }
+    }
+
+    /// A video with no type is listed (with Set Type); every other type is
+    /// counted for the "made in Express or Full" line.
+    static func split(_ videos: [VideoRecord]) -> Split {
+        var listed: [VideoRecord] = []
+        var counts: [VideoType: Int] = [:]
+        for video in videos {
+            if let type = video.type, !types.contains(type) {
+                counts[type, default: 0] += 1
+            } else {
+                listed.append(video)
+            }
+        }
+        let others = counts.map { (type: $0.key, count: $0.value) }
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.type.rawValue < $1.type.rawValue }
+        return Split(listed: listed, others: others)
+    }
+
+    /// "3 other videos in this project (2 fights, 1 training) are made in
+    /// Express or Full."; nil when there are none.
+    static func othersLine(_ others: [(type: VideoType, count: Int)]) -> String? {
+        let total = others.reduce(0) { $0 + $1.count }
+        guard total > 0 else { return nil }
+        let parts = others.map { "\($0.count) \(noun($0.type, count: $0.count))" }
+        let subject = total == 1 ? "1 other video in this project" : "\(total) other videos in this project"
+        return "\(subject) (\(parts.joined(separator: ", "))) \(total == 1 ? "is" : "are") made in Express or Full."
+    }
+
+    static func noun(_ type: VideoType, count: Int) -> String {
+        let one: String = switch type {
+        case .fight: "fight"
+        case .training: "training"
+        case .recap: "fight recap"
+        case .screen: "screen recording"
+        case .other: "other"
+        case .interview: "interview"
+        case .podcast: "podcast"
+        case .talkingHead: "talking head"
+        }
+        // "1 training, 2 training": the word has no plural here.
+        guard count != 1, type != .training, type != .other else { return one }
+        return one + "s"
+    }
+
+    /// The search field and the All / Ready switch. Ready: has a transcript.
+    static func filtered(_ videos: [VideoRecord], search: String, readyOnly: Bool,
+                         transcribed: Set<Int64>) -> [VideoRecord] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return videos.filter { video in
+            (!readyOnly || transcribed.contains(video.id))
+                && (query.isEmpty || video.filename.localizedCaseInsensitiveContains(query))
+        }
+    }
+}
+
+/// Step 2: which recipes Nano offers, in which sections.
+nonisolated enum NanoRecipeFilter {
+    struct Section: Equatable, Sendable {
+        var title: String
+        var recipes: [VideoRecipe]
+    }
+
+    /// The recipes for the video's type only, newest change first, in one
+    /// section (docs/Recipe-Kinds-Plan.md: picking shows only recipes for
+    /// the video's type). A recipe with several kinds shows for each of them.
+    /// No type lists every recipe; a type with no recipe gives no section.
+    static func sections(_ recipes: [VideoRecipe], type: VideoType?) -> [Section] {
+        let list = VideoRecipes.picking(recipes, type: type)
+        guard !list.isEmpty else { return [] }
+        return [Section(title: type.map(title(for:)) ?? "All recipes", recipes: list)]
+    }
+
+    static func title(for type: VideoType) -> String {
+        switch type {
+        case .interview: "For interviews"
+        case .podcast: "For podcasts"
+        case .talkingHead: "For talking heads"
+        default: "For \(type.label.lowercased())"
+        }
+    }
+
+    /// Every recipe Nano offers, in section order.
+    static func offered(_ recipes: [VideoRecipe], type: VideoType?) -> [VideoRecipe] {
+        sections(recipes, type: type).flatMap(\.recipes)
+    }
+
+    /// The recipe step 2 starts on: the one in use when Nano offers it,
+    /// else the first for the video's type.
+    static func initial(_ recipes: [VideoRecipe], type: VideoType?, inUse: String?) -> VideoRecipe? {
+        let offered = offered(recipes, type: type)
+        return offered.first { $0.id == inUse } ?? offered.first
+    }
+}
+
+/// What a recipe sets, as the step 2 inspector and step 4's summary list it.
+nonisolated enum NanoRecipeSummary {
+    struct Row: Equatable, Sendable, Identifiable {
+        var label: String
+        var value: String
+        var id: String { label }
+    }
+
+    /// - Parameters:
+    ///   - captionStyles: caption style id to its name, from the profile.
+    ///   - speakers: the people who speak in the video, for Name tags.
+    ///   - projectDubs: the project's dub languages, for a recipe set to Project's languages.
+    static func rows(_ settings: [String: JSONSetting], captionStyles: [String: String] = [:],
+                     speakers: [String] = [], spokenLanguage: String? = nil, projectDubs: [String] = []) -> [Row] {
+        var rows: [Row] = []
+        let format = RecipeDescription.aspectWord(settings)
+        let framing = RecipeDescription.framingWord(settings).map { $0.capitalizedFirstLetter + " framing" }
+        rows.append(Row(label: "Layout", value: [format, framing].compactMap { $0 }.joined(separator: ", ")))
+        if let seconds = settings["targetDurationSeconds"]?.number, seconds > 0 {
+            rows.append(Row(label: "Length", value: "About \(Int(seconds.rounded())) s"))
+        } else {
+            rows.append(Row(label: "Length", value: "As long as the passages"))
+        }
+        if settings["addCaptions"]?.bool == true {
+            let style = settings["captionStyleID"]?.string.flatMap { captionStyles[$0] }
+            rows.append(Row(label: "Captions", value: style ?? "On"))
+        } else {
+            rows.append(Row(label: "Captions", value: "None"))
+        }
+        rows.append(Row(label: "Title", value: titleValue(settings)))
+        if settings["nameTags"]?.bool == true {
+            rows.append(Row(label: "Name tags", value: speakers.isEmpty ? "On" : speakers.joined(separator: ", ")))
+        } else {
+            rows.append(Row(label: "Name tags", value: "None"))
+        }
+        if settings["useMusic"]?.bool == true {
+            rows.append(Row(label: "Music", value: settings["musicTrack"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? "Any track"))
+        } else {
+            rows.append(Row(label: "Music", value: "None"))
+        }
+        rows.append(Row(label: "Logo", value: settings["includeWatermark"]?.bool == true ? "On" : "None"))
+        if settings["includeOutroBumper"]?.bool == true {
+            rows.append(Row(label: "End", value: "Outro video"))
+        } else if settings["includeOutro"]?.bool == true {
+            rows.append(Row(label: "End", value: "End card"))
+        }
+        rows.append(Row(label: "Languages", value: languagesValue(settings, spokenLanguage: spokenLanguage, projectDubs: projectDubs)))
+        return rows
+    }
+
+    static func titleValue(_ settings: [String: JSONSetting]) -> String {
+        if settings["fixedOverlayEnabled"]?.bool == true {
+            let template = settings["fixedOverlayTemplate"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+            return template.map { "AI writes it in \($0), you can edit it" } ?? "AI writes it, you can edit it"
+        }
+        if settings["includeHeadline"]?.bool == true { return "A headline you can edit" }
+        return "None"
+    }
+
+    /// "English, Spanish dub"; "Original" when the spoken language is unknown.
+    /// A recipe set to Project's languages: "English. Dubs into this
+    /// project's languages: Spanish, Portuguese".
+    /// What Generate makes: a recipe that mutes its source dubs nothing, and
+    /// a fixed list leaves out the spoken language, as the run does.
+    static func languagesValue(_ settings: [String: JSONSetting], spokenLanguage: String?, projectDubs: [String] = []) -> String {
+        let spoken = spokenLanguage.flatMap { $0.isEmpty ? nil : DubLanguageChoices.languageName($0) } ?? "Original"
+        if RecipeDescription.dubLanguage(settings) != nil, RecipeDubAll.mutesSource(settings) {
+            return "\(spoken). The source sound is muted, so nothing is dubbed."
+        }
+        if RecipeDescription.followsProject(settings) {
+            return "\(spoken). " + RecipeDescription.projectDubsLine(projectDubs.map(DubLanguageChoices.languageName))
+        }
+        let fixed = RecipeDescription.dubLanguages(settings)
+        let kept = LanguageTarget.runDubLanguages(from: nil, fixed: fixed, project: ProjectLanguages(),
+                                                  spoken: spokenLanguage.map { [$0] } ?? [])
+        let dubs = kept.map { DubLanguageChoices.languageName($0) + " dub" }
+        return ([spoken] + dubs).joined(separator: ", ")
+    }
+
+    /// The recipe dubs into these languages.
+    static func dubLanguages(_ settings: [String: JSONSetting]) -> [String] {
+        LanguageTarget.cleaned(RecipeDescription.dubLanguages(settings))
+    }
+
+    /// The tile's second line: "30 s · captions, AI title".
+    static func tileLine(_ settings: [String: JSONSetting]) -> String {
+        var parts: [String] = []
+        if settings["addCaptions"]?.bool == true { parts.append("captions") }
+        if settings["fixedOverlayEnabled"]?.bool == true || settings["includeHeadline"]?.bool == true { parts.append("title") }
+        if settings["nameTags"]?.bool == true { parts.append("name tags") }
+        if settings["useMusic"]?.bool == true { parts.append("music") }
+        let dubs = dubLanguages(settings)
+        // A muted recipe dubs nothing (`languagesValue`).
+        if RecipeDescription.dubLanguage(settings) != nil, RecipeDubAll.mutesSource(settings) {
+        } else if RecipeDescription.followsProject(settings) {
+            parts.append("project's languages")
+        } else if !dubs.isEmpty {
+            parts.append(dubs.map { ProjectLanguageResolver.languageCode($0).uppercased() }.joined(separator: " · ") + " dub")
+        }
+        let length = settings["targetDurationSeconds"]?.number.flatMap { $0 > 0 ? "\(Int($0.rounded())) s" : nil } ?? "Any length"
+        return parts.isEmpty ? length : "\(length) · " + parts.joined(separator: ", ")
+    }
+}
+
+/// Step 3: the AI's passages fitted to the recipe's length.
+nonisolated enum NanoPassagePick {
+    /// The length a recipe with no target aims for.
+    static let defaultTarget = 30.0
+    /// A reel may run this much over its target before a passage is left out.
+    static let overrun = 1.25
+
+    /// The passages to keep: the AI's ranked suggestions taken best first
+    /// while the reel stays within `target × overrun`, always at least one,
+    /// then put back in the order they are said. Suggestions overlapping
+    /// `avoiding` (the reel just made) go last, so Another from This Video
+    /// starts on something new when there is something new.
+    static func fit(_ ranked: [ClosedRange<Double>], target: Double?,
+                    avoiding: [ClosedRange<Double>] = []) -> [ClosedRange<Double>] {
+        let target = (target ?? 0) > 0 ? target! : defaultTarget
+        let usable = ranked.filter { $0.upperBound > $0.lowerBound }
+        let fresh = usable.filter { range in !avoiding.contains { $0.overlaps(range) } }
+        let used = usable.filter { range in avoiding.contains { $0.overlaps(range) } }
+        var picked: [ClosedRange<Double>] = []
+        var total = 0.0
+        for range in fresh + used {
+            let length = range.upperBound - range.lowerBound
+            guard !picked.contains(where: { $0.overlaps(range) }) else { continue }
+            if picked.isEmpty || total + length <= target * overrun {
+                picked.append(range)
+                total += length
+            }
+            if total >= target { break }
+        }
+        return picked.sorted { $0.lowerBound < $1.lowerBound }
+    }
+
+    /// The length meter: how full the reel is against the recipe's target,
+    /// 0...1 for the bar, and whether it is over.
+    struct Meter: Equatable, Sendable {
+        var fraction: Double
+        var isOver: Bool
+        var caption: String
+    }
+
+    static func meter(seconds: Double, target: Double?, recorded: Double, wholeClip: Bool) -> Meter {
+        if wholeClip || (target ?? 0) <= 0 {
+            let whole = max(recorded, 0.1)
+            return Meter(fraction: min(1, seconds / whole), isOver: false,
+                         caption: wholeClip ? "Of \(clock(recorded)) recorded" : "No set length · \(clock(recorded)) recorded")
+        }
+        let target = target!
+        // The bar's end is the most the recipe allows.
+        let most = target * overrun
+        return Meter(fraction: min(1, seconds / most), isOver: seconds > most,
+                     caption: "Recipe aims for \(clock(target))–\(clock(most))")
+    }
+
+    /// "0:33", "1:04:10".
+    static func clock(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let hours = total / 3600, minutes = (total % 3600) / 60, rest = total % 60
+        return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, rest) : String(format: "%d:%02d", minutes, rest)
+    }
+}

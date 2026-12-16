@@ -92,6 +92,26 @@ extension Database {
         try db.execute("DELETE FROM sync_outbox WHERE sequence NOT IN (SELECT MAX(sequence) FROM sync_outbox GROUP BY \"table\", sync_id)")
     }
 
+    /// Rebuilds the sync triggers of tables whose update trigger lacks the
+    /// changed-column guard although every synced column now exists (the
+    /// trigger pass ran before a later migration added one). Such a trigger
+    /// queues no-op updates and pushes them over teammates' edits.
+    nonisolated static func repairUnguardedSyncTriggers(_ db: SQLiteConnection) throws {
+        // One read of the trigger texts; column lists only for unguarded ones.
+        var triggers: [String: String] = [:]
+        for row in try db.query("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE '%_sync_update'") {
+            if let name = row["name"]?.stringValue, let sql = row["sql"]?.stringValue { triggers[name] = sql }
+        }
+        let stale = try SyncTable.all.filter { table in
+            guard let first = table.columns.first, let sql = triggers["\(table.name)_sync_update"],
+                  !sql.contains("OLD.\"\(first)\" IS NOT NEW.\"\(first)\"") else { return false }
+            let present = try db.columnNames(of: table.name)
+            return table.columns.allSatisfy(present.contains)
+        }
+        guard !stale.isEmpty else { return }
+        try db.transaction { try migrateBrandSync(db, tables: stale) }
+    }
+
     func initialSyncPending() throws -> Bool {
         try connection.query("SELECT complete FROM sync_bootstrap WHERE id = 1").first?["complete"]?.intValue != 1
     }
@@ -122,7 +142,8 @@ extension Database {
             let wasAttached = try !db.query("SELECT 1 FROM sync_binding").isEmpty
             try db.execute("DELETE FROM sync_binding")
             for name in ["sync_outbox", "sync_cursors", "sync_wire_rows", "sync_join_boundary",
-                         "sync_profile_adoption", "sync_pending_parents", "profile_documents"] where tables.contains(name) {
+                         "sync_profile_adoption", "sync_pending_parents", "profile_documents",
+                         "sync_profile_flags"] where tables.contains(name) {
                 try db.execute("DELETE FROM \(name)")
             }
             if tables.contains("sync_bootstrap") { try db.execute("UPDATE sync_bootstrap SET complete = 0 WHERE id = 1") }
@@ -493,7 +514,11 @@ extension Database {
         // measures this Mac's changes against. Left at the copy from before,
         // an edit made after this upload that returns a column to its old
         // value would look like no change and lose to the upload's own echo.
-        guard Self.mergedOnPull.contains(change.table.name), !SyncMapping.isDeleted(change.wire) else { return }
+        // The profile document too: its next upload waits until the server
+        // still holds this copy, so an upload not recorded here would read
+        // as a teammate's change and drop this Mac's next edit.
+        guard Self.mergedOnPull.contains(change.table.name) || change.table.name == "profile_documents",
+              !SyncMapping.isDeleted(change.wire) else { return }
         var seen = change.wire
         if let cached = try connection.query("SELECT wire_json FROM sync_wire_rows WHERE \"table\" = ? AND sync_id = ?",
                                              [.text(change.table.name), .text(change.syncID)]).first?["wire_json"]?.stringValue,
@@ -628,11 +653,19 @@ extension Database {
                 if let serverWinsThrough {
                     // The initial shared copy wins both UUID and natural-key matches.
                     if table.name == "profile_documents" {
-                        // The profile seed is created after binding. Its edits
-                        // are replayed field by field during adoption, unlike
-                        // ordinary rows whose newer outbox entry must survive.
-                        try connection.execute("DELETE FROM sync_outbox WHERE \"table\" = ? AND sync_id = ?",
-                                               [.text(table.name), .text(id)])
+                        // A bootstrap reopened on a member (`seedFootageSync`)
+                        // is not a join: its document goes through the
+                        // ordinary pull below, so a waiting change is pushed
+                        // or replaced with the notice, never dropped silently.
+                        if try !profileSyncFlag(Self.memberProfileFlag) {
+                            // The profile seed is created after binding. The
+                            // team's document is taken as it is during adoption
+                            // (`joining`), unlike ordinary rows whose newer
+                            // outbox entry must survive.
+                            try connection.execute("DELETE FROM sync_outbox WHERE \"table\" = ? AND sync_id = ?",
+                                                   [.text(table.name), .text(id)])
+                            if !SyncMapping.isDeleted(wire) { try setProfileSyncFlag(Self.joinedProfileFlag, true) }
+                        }
                     } else {
                         try connection.execute("DELETE FROM sync_outbox WHERE \"table\" = ? AND sync_id = ? AND sequence <= ?",
                                                [.text(table.name), .text(id), .integer(serverWinsThrough)])
@@ -658,7 +691,37 @@ extension Database {
                             try connection.execute("DELETE FROM sync_outbox WHERE \"table\" = ? AND sync_id = ?",
                                                    [.text(table.name), .text(id)])
                         }
+                    } else if table.name == "profile_documents", !SyncMapping.isDeleted(wire),
+                              let remote = local["document_json"]?.stringValue {
+                        // The shared profile is one document, never mixed
+                        // field by field (docs/Dub-All-Recipes-Plan.md,
+                        // Profile sync rule). The server still holds the
+                        // copy this Mac last saw: the waiting change is
+                        // kept and uploaded, and the copy last seen stays
+                        // the baseline.
+                        if let seen = Self.profileDocument(inWire: base),
+                           SyncMapping.sameWireValue(.string(seen), .string(remote), json: true) {
+                            try restoreWireRow(base, table: table.name, id: id)
+                            continue
+                        }
+                        // A teammate's newer document (or none was seen
+                        // here): it is taken whole and this Mac's waiting
+                        // change is dropped, never uploaded over it. The
+                        // user is told unless the two were the same.
+                        let mine = try connection.query("SELECT document_json FROM profile_documents WHERE sync_id = ?",
+                                                        [.text(id)]).first?["document_json"]?.stringValue
+                        if mine.map({ !SyncMapping.sameWireValue(.string($0), .string(remote), json: true) }) ?? true {
+                            // Told only once the adoption has replaced it
+                            // in the profile (`completeSyncProfileAdoption`).
+                            try setProfileSyncFlag(Self.pulledOverProfileFlag, true)
+                            NSLog("Team Sync: a teammate's newer profile document replaced this Mac's unsent change")
+                        }
+                        try connection.execute("DELETE FROM sync_outbox WHERE \"table\" = ? AND sync_id = ?",
+                                               [.text(table.name), .text(id)])
                     } else {
+                        // Not applied: the copy last seen stays the
+                        // baseline, not a document this Mac never took.
+                        if table.name == "profile_documents" { try restoreWireRow(base, table: table.name, id: id) }
                         continue
                     }
                 }
@@ -805,6 +868,26 @@ extension Database {
         }
         try deleteDubTakeAudioFiles(dubFilesToRemove)
         return changed
+    }
+
+    /// The profile document inside a `sync_wire_rows` copy; nil for none
+    /// or a tombstone.
+    private nonisolated static func profileDocument(inWire wire: String?) -> String? {
+        guard let wire, let row = try? JSONDecoder().decode(SyncMapping.WireRow.self, from: Data(wire.utf8)),
+              !SyncMapping.isDeleted(row) else { return nil }
+        return row["document_json"]?.string
+    }
+
+    /// Puts back the copy last seen of a row a pull did not apply (the
+    /// pull wrote the remote's first).
+    private func restoreWireRow(_ base: String?, table: String, id: String) throws {
+        if let base {
+            try connection.execute("UPDATE sync_wire_rows SET wire_json = ? WHERE \"table\" = ? AND sync_id = ?",
+                                   [.text(base), .text(table), .text(id)])
+        } else {
+            try connection.execute("DELETE FROM sync_wire_rows WHERE \"table\" = ? AND sync_id = ?",
+                                   [.text(table), .text(id)])
+        }
     }
 
     /// Rows of these tables are edited a field at a time on several Macs

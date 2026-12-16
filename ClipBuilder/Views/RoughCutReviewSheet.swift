@@ -243,7 +243,14 @@ struct RoughCutReviewSheet: View {
             isVisible = false
             stopPlayers()
         }
-        .onChange(of: stale) { _, stale in if stale { stopPlayers() } }
+        .onChange(of: stale) { _, stale in
+            if stale { stopPlayers() }
+            // Reverting the change makes the rendered cuts current again;
+            // adopt and onAppear start their own load.
+            else if isVisible, players.isEmpty, loadingTask == nil {
+                loadingTask = Task { await loadPlayers() }
+            }
+        }
         .onChange(of: store.profileGeneration) { _, _ in finish() }
     }
 
@@ -382,6 +389,9 @@ struct RoughCutReviewSheet: View {
     private func adopt(_ next: RoughCutReview, from newJobID: UUID) {
         stopPlayers()
         store.jobs.markReviewed(jobID)
+        // This sheet shows the new result itself: it must not queue a
+        // second presentation that closes and reopens the sheet.
+        store.jobs.adoptReviewInPlace(newJobID)
         jobID = newJobID
         review = next
         let playTakeID = framingChanged ? nil : playAfterRender
@@ -514,7 +524,6 @@ struct RoughCutReviewSheet: View {
                             if let overlays = extras.overlays {
                                 MiniOverlayRows(settings: overlaySettings, videoIDs: review.videoIDs,
                                                 showsNameTags: overlays.showsNameTags,
-                                                showsCaptionLanguage: overlays.showsCaptionLanguage,
                                                 showsStrikeActions: overlays.showsStrikeActions)
                             }
                         case .voiceOver:
@@ -614,7 +623,7 @@ struct RoughCutReviewSheet: View {
         _ = store.selectProject(review.projectID)
         store.isShowingProjectsHome = false
         store.selectedSection = .wizard
-        store.wizardMode = review.namespace == NeoBatch.namespace ? .neo
+        store.wizardMode = review.namespace == NanoBatch.namespace ? .nano
             : review.namespace == WizardAssistant.expressNamespace ? .express : .full
         store.assistant.sendCommand(actionID, text: framing.joined, expressOverlays: hasOverlays ? extras.overlays : nil,
                                     namespace: review.namespace)

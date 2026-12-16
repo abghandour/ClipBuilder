@@ -179,8 +179,10 @@ extension AppStore {
         let projectID = activeProjectID
         jobs.start(.fightScore, title: "Score fight — \(video.filename)", project: activeProject,
                    profileGeneration: generation, subjectID: String(video.id), cleanup: { [weak self] in
-            self?.fightScoringJobsInFlight.remove(video.id)
-            self?.continueAnalysisStepBatch()
+            // Row ids belong to the profile that started the job.
+            guard let self, self.profileGeneration == generation else { return }
+            self.fightScoringJobsInFlight.remove(video.id)
+            self.continueAnalysisStepBatch()
         }) { [self] jobLog in
             // The job row keeps lines in memory only; the analysis log persists them to app.log.
             let fileLog = logSink(\.analysisLog)

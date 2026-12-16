@@ -9,6 +9,40 @@ extension AppStore {
 
     var projectLanguages: ProjectLanguages { resolvedLanguages(for: activeProject) }
 
+    /// The language a run on `videos` is spoken in, which its dubs leave
+    /// out: known from the user, the transcript, detection or the active
+    /// transcript's language (`LanguageTarget.runSpokenLanguages`).
+    func runSpokenLanguages(videos: [VideoRecord], languages: ProjectLanguages? = nil) -> [String] {
+        LanguageTarget.runSpokenLanguages(videos: videos, project: languages ?? projectLanguages,
+                                          transcriptLanguages: transcriptLanguages(videos))
+    }
+
+    /// The active transcripts' languages of `videos`, by video id.
+    func transcriptLanguages(_ videos: [VideoRecord]) -> [Int64: String] {
+        var result: [Int64: String] = [:]
+        for video in videos {
+            if let language = transcriptFacts[video.id]?.language, !language.isEmpty { result[video.id] = language }
+        }
+        return result
+    }
+
+    /// Express settings as a run on `flow`'s video makes them: a dub that
+    /// follows the project reads the project's languages now. Only a mute
+    /// the footage shows counts (`MiniWizardSettings.mutesSource(for:)`).
+    func resolvingProjectDubs(_ settings: MiniWizardSettings, flow: MiniWizardFlow) -> MiniWizardSettings {
+        let languages = projectLanguages
+        return settings.resolvingProjectDubs(project: languages,
+                                             spoken: runSpokenLanguages(videos: flow.video.map { [$0] } ?? [], languages: languages),
+                                             mutesSource: settings.mutesSource(for: flow))
+    }
+
+    /// Run options with a dub that follows the project resolved for `videos`.
+    func resolvingProjectDubs(_ options: WizardOptions, videos: [VideoRecord], languages: ProjectLanguages? = nil) -> WizardOptions {
+        let languages = languages ?? projectLanguages
+        return LanguageTarget.resolvingProjectDubs(options, project: languages,
+                                                   spoken: runSpokenLanguages(videos: videos, languages: languages))
+    }
+
     /// False when the video's active transcript is in another language than
     /// the one the user chose, or too thin to be its transcript.
     func transcriptUsable(_ video: VideoRecord) -> Bool {
@@ -63,15 +97,16 @@ extension AppStore {
     /// The languages a transcription of this video may run in: the
     /// project's spoken languages plus the language chosen for the video,
     /// which the recognizer is forced to.
-    func transcriptionLanguages(for video: VideoRecord?) -> ProjectLanguages {
-        ProjectLanguages(spoken: ProjectLanguageResolver.recognizerLanguages(for: video, languages: projectLanguages))
+    /// `languages`: a batch's captured project languages; nil reads the open project's.
+    func transcriptionLanguages(for video: VideoRecord?, languages: ProjectLanguages? = nil) -> ProjectLanguages {
+        ProjectLanguages(spoken: ProjectLanguageResolver.recognizerLanguages(for: video, languages: languages ?? projectLanguages))
     }
 
     /// Refuses a transcription of this video whose recognizer is not
     /// installed, the video's own language included: an uninstalled locale
     /// never reaches a background pass, where its download would hang.
-    func requireRecognizers(for video: VideoRecord?) async throws {
-        try await requireProjectRecognizers(languages: transcriptionLanguages(for: video))
+    func requireRecognizers(for video: VideoRecord?, languages: ProjectLanguages? = nil) async throws {
+        try await requireProjectRecognizers(languages: transcriptionLanguages(for: video, languages: languages))
     }
 
     /// Recognizer state per offered video language, for the picker.

@@ -3,13 +3,42 @@ import Testing
 @testable import Clip_Builder
 
 struct WizardDubTests {
+    /// User rule 2026-12-15: captions are in the language heard in each
+    /// version. `captionLanguage` is stored for older settings only.
+    @Test func effectiveCaptionLanguageIgnoresCaptionLanguage() {
+        var options = WizardOptions()
+        options.captionLanguage = "en"
+        #expect(options.effectiveCaptionLanguage == nil)
+        #expect(options.previewCaptionLanguage == nil)
+        options.dubLanguage = "  "
+        #expect(options.effectiveCaptionLanguage == nil)
+        options.captionLanguage = "fr"
+        options.dubLanguage = "es"
+        #expect(options.effectiveCaptionLanguage == "es")
+        #expect(options.previewCaptionLanguage == nil, "previews show the original reel")
+    }
+
+    @Test func expressEnglishCaptionsDoNotTranslate() {
+        var settings = MiniWizardSettings()
+        settings.captions = true
+        settings.englishCaptions = true
+        var base = WizardOptions()
+        base.captionLanguage = "en"
+        let step2 = settings.step2Options(base: base.step2)
+        #expect(step2.addCaptions == true && step2.captionLanguage == nil)
+        let options = settings.previewOptions(profile: BrandProfile(name: "T"), base: base)
+        #expect(options.addCaptions && options.captionLanguage == nil)
+        #expect(options.effectiveCaptionLanguage == nil && options.previewCaptionLanguage == nil)
+        #expect(settings.voiceCaptionLanguage == nil)
+    }
+
     @Test func captionsAlwaysFollowTheDubLanguage() throws {
         var options = WizardOptions()
         #expect(options.effectiveCaptionLanguage == nil)
         options.captionLanguage = "en"
-        #expect(options.effectiveCaptionLanguage == "en")
+        #expect(options.effectiveCaptionLanguage == nil, "a stored caption language never translates the original")
         options.dubLanguage = ""
-        #expect(options.effectiveCaptionLanguage == "en")
+        #expect(options.effectiveCaptionLanguage == nil)
         options.dubLanguage = "pt-BR"
         #expect(options.effectiveCaptionLanguage == "pt-BR")
         let step = try JSONDecoder().decode(WizardStep2Options.self, from: JSONEncoder().encode(options.step2))
@@ -26,6 +55,30 @@ struct WizardDubTests {
         let prepared = WizardEngine.preparedDocument(from: document,
             clipURLs: [URL(fileURLWithPath: "/tmp/extracted.mp4")], transitions: [])
         #expect(prepared.dub == document.dub && prepared.dubLines == document.dubLines)
+    }
+
+    @Test func dubLinesBelongToTheirCutNotTheirFile() throws {
+        // Cut 0: two pieces of one origin on different feed files.
+        var feedA = Fixtures.timelineClip(duration: 3, startTime: 0)
+        feedA.videoFile = "/feed-a.mp4"
+        feedA.originKey = "cut-0"
+        var feedB = Fixtures.timelineClip(duration: 2, startTime: 3)
+        feedB.videoFile = "/feed-b.mp4"
+        feedB.originKey = "cut-0"
+        // Cut 1: a slow replay of the same range of feed A.
+        var replay = Fixtures.timelineClip(duration: 6, startTime: 5)
+        replay.videoFile = "/feed-a.mp4"
+        replay.originKey = "cut-1"
+        var document = Fixtures.timelineDocument(clips: [feedA, feedB, replay])
+        func line(_ clip: TimelineClip, _ text: String) -> DubLine {
+            DubLine(clipUID: clip.uid, speakerKey: "unknown", voice: "stub", text: text,
+                    sourceStart: 10, sourceEnd: 11, start: clip.startTime, duration: 1)
+        }
+        document.dubLines = [line(feedA, "a"), line(feedB, "b"), line(replay, "slow")]
+        let byCut = try #require(WizardEngine.dubLinesByCut(document: document, cutCount: 2))
+        #expect(byCut[0].map(\.text) == ["a", "b"])
+        #expect(byCut[1].map(\.text) == ["slow"])
+        #expect(WizardEngine.dubLinesByCut(document: document, cutCount: 3) == nil)
     }
 
     @Test func languageChoicesPutBrazilianPortugueseAndEnglishFirst() {

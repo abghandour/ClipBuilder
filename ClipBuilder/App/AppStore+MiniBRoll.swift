@@ -35,14 +35,7 @@ extension AppStore {
                                                   videoID: video.id, length: length, setKey: setKey)
         }
         let generation = profileGeneration
-        var options = WizardOptions()
-        options.projectID = projectID
-        options.formatPreset = flow.isPodcastOrInterview ? ReelRecipe.podcastHighlights.id : "custom"
-        options.sourceVideoPaths = [video.path ?? ""]
-        options.sourcesRestricted = true
-        options.manualBRoll = true
-        options.targetDurationSeconds = flow.length.seconds
-        options.critiqueLoop = false
+        let options = miniHighlightsOptions(flow: flow, projectID: projectID, video: video)
         let loadID = beginMiniFootageLoad(stage: "Restoring Express footage")
         miniFootageTask = Task {
             defer { finishMiniFootageLoad(loadID) }
@@ -72,5 +65,32 @@ extension AppStore {
                 presentError("Could not restore Express footage", error)
             }
         }
+    }
+}
+
+extension AppStore {
+    /// The options a restored Highlights section starts from.
+    func miniHighlightsOptions(flow: MiniWizardFlow, projectID: Int64, video: VideoRecord) -> WizardOptions {
+        var options = WizardOptions()
+        options.projectID = projectID
+        options.formatPreset = flow.isPodcastOrInterview ? ReelRecipe.podcastHighlights.id : "custom"
+        options.sourceVideoPaths = [video.path ?? ""]
+        options.sourcesRestricted = true
+        options.manualBRoll = true
+        options.targetDurationSeconds = flow.length.seconds
+        options.critiqueLoop = false
+        return options
+    }
+
+    /// A stand-in for the section on screen when it has nothing loaded but
+    /// the reel holds items (Highlights kept at another Length, say): the
+    /// Settings card and Generate read the source, project and base options
+    /// from it. It names no candidates.
+    func miniStandInRun(flow: MiniWizardFlow, kind: MiniWizardFlow.FootageKind? = nil,
+                        batchID: String = "") -> MiniWizardRun? {
+        guard !miniReelItems.isEmpty, let projectID = activeProjectID, let video = flow.video else { return nil }
+        return MiniWizardRun(projectID: projectID, video: video, footageKind: kind ?? flow.effectiveFootageKind,
+                             length: flow.length, batchID: batchID, candidates: [],
+                             options: miniHighlightsOptions(flow: flow, projectID: projectID, video: video))
     }
 }

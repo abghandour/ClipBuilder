@@ -131,6 +131,14 @@ nonisolated struct BrandProfile: Codable, Sendable, Hashable, Identifiable {
     /// The starter set (`RecipeStarters.version`) this profile was given;
     /// a newer set adds only its missing starters, once, on any Mac.
     var startersVersion: Int?
+    /// The one-time "every recipe dubs and lip-syncs" pass this profile had
+    /// (`RecipeDubAll.version`, docs/Dub-All-Recipes-Plan.md); part of the
+    /// shared team profile document, so it runs once for the team.
+    var recipeDubsVersion: Int?
+    /// Person key a Talking Head video's speaker defaults to; part of the
+    /// shared team profile document. Cleared as "" (not nil) so the clear
+    /// travels through Team Sync as an edit. Read through `defaultSpeaker`.
+    var defaultSpeakerKey: String?
 
     static let knownBuzzSources: [(key: String, label: String)] = [
         ("reddit", "Reddit (r/MMA and other MMA subreddits)"),
@@ -189,6 +197,8 @@ nonisolated struct BrandProfile: Codable, Sendable, Hashable, Identifiable {
         case wizardPresets = "wizard_presets"
         case videoRecipes = "video_recipes"
         case startersVersion = "starters_version"
+        case recipeDubsVersion = "recipe_dubs_version"
+        case defaultSpeakerKey = "default_speaker_key"
     }
 
     init(from decoder: Decoder) throws {
@@ -207,6 +217,8 @@ nonisolated struct BrandProfile: Codable, Sendable, Hashable, Identifiable {
         wizardPresets = try container.decodeIfPresent([WizardPreset].self, forKey: .wizardPresets)
         videoRecipes = try container.decodeIfPresent([VideoRecipe].self, forKey: .videoRecipes)
         startersVersion = try container.decodeIfPresent(Int.self, forKey: .startersVersion)
+        recipeDubsVersion = try container.decodeIfPresent(Int.self, forKey: .recipeDubsVersion)
+        defaultSpeakerKey = try container.decodeIfPresent(String.self, forKey: .defaultSpeakerKey)
         profileName = try container.decodeIfPresent(String.self, forKey: .profileName) ?? "Default"
         brandName = try container.decodeIfPresent(String.self, forKey: .brandName) ?? profileName
         contentDomain = try container.decodeIfPresent(String.self, forKey: .contentDomain) ?? ""
@@ -407,6 +419,12 @@ nonisolated struct CaptionStyle: Codable, Sendable, Hashable {
     /// Seconds a page stays up after its last word, or until the next page;
     /// nil ends it with the words.
     var pageHold: Double?
+    /// Size of small connecting words ("and", "of", "is") as a share of
+    /// the others, 0.4...1; nil keeps every word the same size.
+    var minorWordScale: Double?
+    /// "varied" moves each page to its own alignment and height; nil or
+    /// "steady" keeps every page where `position` puts it.
+    var phraseLayout: String?
     /// Nil retains historical device RGB; sRGB preserves sampled video colours.
     var colorSpace: String?
     var emoji: Bool?
@@ -510,6 +528,12 @@ nonisolated struct CaptionStyle: Codable, Sendable, Hashable {
         guard let value = pageHold, value.isFinite else { return 0 }
         return min(5, max(0, value))
     }
+    /// Nil when every word keeps its size.
+    var resolvedMinorWordScale: Double? {
+        guard let value = minorWordScale, value.isFinite, value < 0.999 else { return nil }
+        return min(1, max(0.4, value))
+    }
+    var resolvedVariedPhrases: Bool { phraseLayout == "varied" }
     var resolvedEmoji: Bool { emoji ?? false }
     var resolvedSpeakerColors: Bool { speakerColors ?? false }
     var resolvedHighlightFont: String { highlightFont?.isEmpty == false ? highlightFont! : fontOverride ?? font }
@@ -532,6 +556,8 @@ nonisolated struct CaptionStyle: Codable, Sendable, Hashable {
         case wordSpacing = "word_spacing"
         case rowFit = "row_fit"
         case pageHold = "page_hold"
+        case minorWordScale = "minor_word_scale"
+        case phraseLayout = "phrase_layout"
         case colorSpace = "color_space"
         case highlightColor = "highlight_color"
         case highlightColors = "highlight_colors"
@@ -592,6 +618,8 @@ nonisolated struct CaptionStyle: Codable, Sendable, Hashable {
         wordSpacing = try container.decodeIfPresent(Double.self, forKey: .wordSpacing)
         rowFit = try container.decodeIfPresent(Double.self, forKey: .rowFit)
         pageHold = try container.decodeIfPresent(Double.self, forKey: .pageHold)
+        minorWordScale = try container.decodeIfPresent(Double.self, forKey: .minorWordScale)
+        phraseLayout = try container.decodeIfPresent(String.self, forKey: .phraseLayout)
         colorSpace = try container.decodeIfPresent(String.self, forKey: .colorSpace)
         emoji = try container.decodeIfPresent(Bool.self, forKey: .emoji)
         speakerColors = try container.decodeIfPresent(Bool.self, forKey: .speakerColors)

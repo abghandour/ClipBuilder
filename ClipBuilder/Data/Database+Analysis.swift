@@ -376,10 +376,13 @@ extension Database {
     }
 
     /// Record that this batch's analyze run produced (or kept) a transcript.
-    func markAnalysisRunTranscribed(id: Int64) throws {
+    /// `transcriptionKey` names the set the run just made, so Express can
+    /// find this batch again when that set is switched back to.
+    func markAnalysisRunTranscribed(id: Int64, transcriptionKey: String? = nil) throws {
         let row = try connection.query("SELECT settings_json FROM analysis_runs WHERE id = ?", [.integer(id)]).first
         if var settings = AISettingsJSON.decode(AnalysisRunSettings.self, row?["settings_json"]?.stringValue) {
             settings.includeTranscript = true
+            if let transcriptionKey { settings.transcriptionKey = transcriptionKey }
             try saveAnalysisSettings(id: id, settings: settings)
         }
         try updateAnalysisModels(id: id)

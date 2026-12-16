@@ -1,4 +1,5 @@
 build-debug/
+build-debug-*/
 build-beta/
 # macOS
 .DS_Store
@@ -7,6 +8,10 @@ build-beta/
 ## User settings
 xcuserdata/
 *.xcuserstate
+
+## Coverage output
+*.profraw
+*.profdata
 
 ## Build products
 build/

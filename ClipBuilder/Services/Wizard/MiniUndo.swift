@@ -180,6 +180,17 @@ nonisolated struct MiniUndoStack: Sendable {
         partial = partial?.remappingReel(pickIDs: pickIDs)
     }
 
+    /// Every Transcript pick id a state of this history names, in its list
+    /// or its reel order: ids a restored pick must not be given.
+    var transcriptPickIDs: Set<Int64> {
+        var ids: Set<Int64> = []
+        for state in states + (partial.map { [$0] } ?? []) {
+            if case .transcript(let picks, _) = state { ids.formUnion(picks.map(\.id)) }
+            ids.formUnion(state.reelOrder.filter { $0.kind == .transcript }.map(\.itemID))
+        }
+        return ids
+    }
+
     mutating func remap(pickIDs: [Int64: Int64]) {
         guard !pickIDs.isEmpty else { return }
         states = states.map { $0.remapping(pickIDs: pickIDs) }

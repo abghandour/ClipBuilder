@@ -13,7 +13,11 @@ nonisolated enum AnalysisDuplicates {
     }
 
     static func duplicate(videoID: Int64, request: AnalysisRequest, runs: [AnalysisRun], passes: [AnalysisPassRecord]) -> AnalysisRun? {
-        successfulRuns(videoID: videoID, runs: runs, passes: passes).first { $0.requestHash == request.fingerprint }
+        duplicate(videoID: videoID, fingerprint: request.fingerprint, runs: runs, passes: passes)
+    }
+
+    static func duplicate(videoID: Int64, fingerprint: String, runs: [AnalysisRun], passes: [AnalysisPassRecord]) -> AnalysisRun? {
+        successfulRuns(videoID: videoID, runs: runs, passes: passes).first { $0.requestHash == fingerprint }
     }
 
     /// Receipts take precedence over output counts: empty success is complete,
@@ -25,6 +29,9 @@ nonisolated enum AnalysisDuplicates {
             let rows = passes.filter {
                 $0.videoID == run.videoID && $0.pass.rawValue == name && ($0.runKey == run.runKey || $0.runKey == nil)
             }
+            // A usable transcript made later (Transcribe again writes no
+            // receipt) supersedes a failed or cancelled transcript attempt.
+            if name == "transcript", hasTranscript, let last = rows.last, last.status != .completed { return false }
             if let last = rows.last { return last.status != .completed || last.version < (request.passVersions[name] ?? 1) }
             switch name {
             case "exchanges": return qaCount == 0

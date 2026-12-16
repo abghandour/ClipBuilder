@@ -25,7 +25,7 @@ struct MiniSettingsCard: View {
                 case .audio: audioRows
                 case .overlays:
                     MiniOverlayRows(settings: $settings, videoIDs: [run.video.id],
-                                    showsNameTags: flow.showsNameTags, showsCaptionLanguage: flow.showsCaptionLanguage,
+                                    showsNameTags: flow.showsNameTags,
                                     showsStrikeActions: flow.showsStrikeActions)
                 case .package: packageRows
                 case .voiceOver:
@@ -181,11 +181,24 @@ struct MiniSettingsCard: View {
             }
         }
         MiniRow("Dub") {
-            Toggle("Dub", isOn: $settings.dub)
+            Toggle("Dub", isOn: Binding(get: { settings.dub }, set: { on in
+                if on, settings.dubLanguages == nil {
+                    let list = LanguageTarget.defaultDubLanguages(project: store.projectLanguages,
+                                                                  profileDubLanguages: settings.dubLanguage.map { [$0] }
+                                                                      ?? store.editingDefaults.footage.profileDubLanguages)
+                    settings.dubLanguages = list
+                    settings.dubLanguage = list.first
+                }
+                settings.dub = on
+            }))
         }
         if settings.dub {
             MiniDependents {
-                DubLanguagePicker(language: $settings.dubLanguage)
+                DubLanguagesPicker(languages: Binding(get: { settings.effectiveDubLanguages }, set: { list in
+                    settings.dubLanguages = list
+                    settings.dubLanguage = list.first
+                }), from: $settings.dubLanguagesFrom,
+                   spoken: store.runSpokenLanguages(videos: flow.video.map { [$0] } ?? []))
                 dubReviewRow
                 LipSyncToggleRows(isOn: $settings.lipSync)
             }
@@ -196,6 +209,14 @@ struct MiniSettingsCard: View {
     private var dubReviewRow: some View {
         let preparing = store.isPreparingDubReview(projectID: run.projectID)
         let empty = store.miniReelItems.isEmpty
+        // Following a project with no dub languages, or a muted source: there is no dub to review.
+        let noDubs = !store.resolvingProjectDubs(settings, flow: flow).dub
+        let muted = settings.mutesSource(for: flow)
+        // A list left empty because every language in it is the one spoken:
+        // a fixed list, or the project's when it has dub languages.
+        let spokenOnly = noDubs && (!LanguageTarget.followsProject(settings.dubLanguagesFrom)
+            || !store.projectLanguages.dub.isEmpty)
+        let spoken = store.runSpokenLanguages(videos: flow.video.map { [$0] } ?? []).first.map(DubLanguageChoices.languageName)
         return VStack(alignment: .leading, spacing: Theme.spaceXS) {
             SettingsRow("Lines") {
                 Button {
@@ -204,10 +225,13 @@ struct MiniSettingsCard: View {
                     Label(preparing ? "Preparing…" : "Review dub…", systemImage: "text.bubble")
                         .lineLimit(1).fixedSize()
                 }
-                .disabled(preparing || empty || store.isWizardRunning || store.isWizardBatchJobRunning(projectID: run.projectID))
+                .disabled(preparing || empty || noDubs || store.isWizardRunning || store.isWizardBatchJobRunning(projectID: run.projectID))
                 .help("Hear and edit the dubbed lines and choose each speaker's voice, before generating the reel")
             }
             FormCaption(empty ? "Keep footage for the reel first."
+                        : muted ? "Mute source audio is on, so there is no speech to dub."
+                        : spokenOnly ? "The video is already spoken in \(spoken ?? "the dub language"), so there is nothing to dub."
+                        : noDubs ? "This project has no dub languages to review."
                         : "Generate asks for a review only when the transcript has text you have not accepted yet.")
         }
     }

@@ -330,6 +330,7 @@ extension AppStore {
         do {
             try await database.addVideoNote(videoID: videoID, at: atTime, note: text,
                                             provenance: provenance)
+            noteAnalysisInputsChanged()
         } catch {
             presentError("Could not save the note", error)
         }
@@ -340,6 +341,7 @@ extension AppStore {
         guard let database else { return [] }
         do {
             try await database.deleteVideoNote(id: note.id)
+            noteAnalysisInputsChanged()
         } catch {
             presentError("Could not delete the note", error)
         }
@@ -360,6 +362,7 @@ extension AppStore {
         do {
             try await database.addPersonMarker(videoID: videoID, at: atTime,
                                                x: x, y: y, width: width, height: height)
+            noteAnalysisInputsChanged()
         } catch {
             presentError("Could not save the person marker", error)
         }
@@ -370,6 +373,7 @@ extension AppStore {
         guard let database else { return [] }
         do {
             try await database.updatePersonMarker(marker)
+            noteAnalysisInputsChanged()
         } catch {
             presentError("Could not update the person marker", error)
         }
@@ -380,6 +384,7 @@ extension AppStore {
         guard let database else { return [] }
         do {
             try await database.deletePersonMarker(id: marker.id)
+            noteAnalysisInputsChanged()
         } catch {
             presentError("Could not delete the person marker", error)
         }

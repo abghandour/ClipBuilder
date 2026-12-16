@@ -268,6 +268,13 @@ nonisolated struct AIConfig: Codable, Sendable {
     /// What finds fighters' bodies in fight footage: a `FighterPose.Backend`
     /// raw value. Nil is the bundled fighter model.
     var bodyDetector: String?
+    /// The dub defaults this Mac was given once (`DubDefaults.version`,
+    /// docs/Dub-All-Recipes-Plan.md); nil before. Settings can change them after.
+    var dubDefaultsVersion: Int?
+    /// The same for the ElevenLabs model alone (`DubDefaults.elevenLabsVersion`):
+    /// stamped only once the account's answer is known, so a launch with
+    /// no key, offline or with a keychain error tries again later.
+    var elevenLabsDefaultsVersion: Int?
 
     init() {}
 
@@ -284,6 +291,8 @@ nonisolated struct AIConfig: Codable, Sendable {
         elevenLabs = try container.decodeIfPresent(ElevenLabsSettings.self, forKey: .elevenLabs)
         lipSync = try container.decodeIfPresent(LipSyncSettings.self, forKey: .lipSync)
         bodyDetector = try container.decodeIfPresent(String.self, forKey: .bodyDetector)
+        dubDefaultsVersion = try container.decodeIfPresent(Int.self, forKey: .dubDefaultsVersion)
+        elevenLabsDefaultsVersion = try container.decodeIfPresent(Int.self, forKey: .elevenLabsDefaultsVersion)
     }
 
     enum CodingKeys: String, CodingKey {
@@ -297,6 +306,8 @@ nonisolated struct AIConfig: Codable, Sendable {
         case elevenLabs = "eleven_labs"
         case lipSync = "lip_sync"
         case bodyDetector = "body_detector"
+        case dubDefaultsVersion = "dub_defaults_version"
+        case elevenLabsDefaultsVersion = "eleven_labs_defaults_version"
     }
 }
 
@@ -343,6 +354,7 @@ nonisolated enum AICatalog {
         "hooks": "Hook alternatives",
         "tag_text": "Name tag text",
         "overlay_text": "Overlay text",
+        "overlay_fill": "Overlay fill",
         "story_card": "Fight story card",
         "distill": "Lesson distillation",
         "fight_lessons": "Fight scoring lessons",
@@ -384,6 +396,7 @@ nonisolated enum AICatalog {
         "hooks": "claude",
         "tag_text": "claude",
         "overlay_text": "claude",
+        "overlay_fill": "claude",
         "story_card": "claude",
         "distill": "claude",
         "fight_lessons": "claude",
@@ -525,6 +538,12 @@ nonisolated enum AICatalog {
                      ("kimi", "kimi-code/kimi-for-coding"),
                      ("gemini", "gemini-3.8-flash")],
         "overlay_text": [("claude", "claude-haiku-4-5-20251001"),
+                         ("antigravity", "gemini-3.8-flash-medium"),
+                         ("codex", "gpt-5.6-luna"),
+                         ("qwen", "qwen3-coder-flash"),
+                         ("kimi", "kimi-code/kimi-for-coding"),
+                         ("gemini", "gemini-3.8-flash")],
+        "overlay_fill": [("claude", "claude-haiku-4-5-20251001"),
                          ("antigravity", "gemini-3.8-flash-medium"),
                          ("codex", "gpt-5.6-luna"),
                          ("qwen", "qwen3-coder-flash"),

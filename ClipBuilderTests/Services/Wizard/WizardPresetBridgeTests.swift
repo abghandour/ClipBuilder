@@ -47,7 +47,6 @@ struct WizardPresetBridgeTests {
         settings.captions = true
         settings.captionPosition = "bottom"
         settings.captionStyleID = "bold"
-        settings.englishCaptions = true
         settings.introVideo = true
         settings.introBumper = "bumpers/intro.mp4"
         settings.nameTags = true
@@ -70,7 +69,7 @@ struct WizardPresetBridgeTests {
 
     @Test func expressSettingsRoundTripThroughTheWizardShape() {
         let fields = WizardPresetBridge.wizardFields(from: express)
-        #expect(fields["addCaptions"] == .bool(true) && fields["captionLanguage"] == .string("en"))
+        #expect(fields["addCaptions"] == .bool(true) && fields["captionLanguage"] == nil)
         #expect(fields["podcastFraming"] == nil && fields["highlightFraming"] == nil)
         #expect(fields["transitionChoice"] == .string("fadeblack") && fields["lookPreset"] == .string("vintage"))
         #expect(fields["fixedOverlayTextsJoined"] == .string("Hook\u{1E}Second"))
@@ -78,12 +77,18 @@ struct WizardPresetBridgeTests {
         #expect(Framing.split(fields["framing"]?.string) == express.framing)
         let back = WizardPresetBridge.miniSettings(from: fields)
         #expect(back == express)
+        // A stored English captions choice is neither written nor read back:
+        // captions follow the spoken language.
+        var english = express
+        english.englishCaptions = true
+        #expect(WizardPresetBridge.wizardFields(from: english)["captionLanguage"] == nil)
+        #expect(WizardPresetBridge.miniSettings(from: WizardPresetBridge.wizardFields(from: english)) == express)
     }
 
     @Test func wizardFieldsFillExpressAndMissingKeysKeepDefaults() {
         var settings = WizardPresetBridge.miniSettings(from: [
             "highlightFraming": .string("grid"), "podcastFraming": .string("followSpeaker"),
-            "addCaptions": .bool(true), "captionLanguage": .null, "includeWatermark": .bool(false),
+            "addCaptions": .bool(true), "captionLanguage": .string("en"), "includeWatermark": .bool(false),
             "lookPreset": .string("bw"), "transitionChoice": .string("random"),
         ])
         #expect(settings.framing.subject == .layout && settings.captions && !settings.englishCaptions)

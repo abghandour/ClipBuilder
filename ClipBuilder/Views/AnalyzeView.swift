@@ -253,6 +253,8 @@ struct AnalyzeView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(isPresented: $showingDriveBrowser) { GoogleDriveBrowserSheet() }
         .sheet(isPresented: $showingDriveUpload) { GoogleDriveBrowserSheet(uploadMedia: pendingDriveUploads) }
+        // Make Talking Head's transcript warning, at the top level (never inside a split child).
+        .unreviewedTranscriptAlert([.sources])
         .confirmationDialog(
             resumePrompt.map { $0.unfinished.count == 1 ? "Resume the analysis of \($0.unfinished[0].filename)?"
                                                         : "Resume \($0.unfinished.count) unfinished analyses?" } ?? "",
@@ -497,6 +499,8 @@ struct AnalyzeView: View {
         .onChange(of: store.restoredAnalysisRequests) { comparisonRevision += 1 }
         .onChange(of: store.transcriptCountsVersion) { comparisonRevision += 1 }
         .onChange(of: store.videoPeopleVersion) { comparisonRevision += 1 }
+        .onChange(of: store.analysisInputsVersion) { comparisonRevision += 1 }
+        .onChange(of: store.analysisComparisonContextKey) { comparisonRevision += 1 }
         .task(id: projectNamesKey) { await loadProjectNames() }
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
             refreshComparisonPlanKey()
@@ -560,7 +564,7 @@ struct AnalyzeView: View {
         var speakerNamingVersion: Int
         var passes: [AnalysisPassRecord]
         var hasCheckpoint: Bool
-        var previewed: Bool
+        var previewsVersion: Int
     }
     @State private var stepsMemo = MemoBox<StepsKey, [AnalysisSteps.Step]>()
 
@@ -573,7 +577,7 @@ struct AnalyzeView: View {
         var speakerNamingVersion: Int
         var passes: [AnalysisPassRecord]
         var checkpoints: Set<Int64>
-        var previews: Set<Int64>
+        var previewsVersion: Int
     }
     @State private var allStepsMemo = MemoBox<AllStepsKey, [Int64: [AnalysisSteps.Step]]>()
 
@@ -588,7 +592,7 @@ struct AnalyzeView: View {
                               transcriptCountsVersion: store.transcriptCountsVersion, peopleVersion: store.videoPeopleVersion,
                               speakerNamingVersion: store.speakerNamingVersion,
                               passes: store.analysisPasses, checkpoints: Set(store.analysisCheckpoints.keys),
-                              previews: Set(store.analysisRequestPreviews.keys))
+                              previewsVersion: store.analysisPreviewsVersion)
         return allStepsMemo(key) {
             var result: [Int64: [AnalysisSteps.Step]] = [:]
             for video in present {
@@ -672,7 +676,7 @@ struct AnalyzeView: View {
                            speakerNamingVersion: store.speakerNamingVersion,
                            passes: store.analysisPasses,
                            hasCheckpoint: store.analysisCheckpoints[video.id] != nil,
-                           previewed: store.analysisRequestPreviews[video.id] != nil)
+                           previewsVersion: store.analysisPreviewsVersion)
         return stepsMemo(key) {
             let report = AnalysisCoverage.report(
                 video: video, activeRun: store.activeLayer(videoID: video.id).run,
@@ -844,7 +848,13 @@ struct AnalyzeView: View {
             }
             return
         }
-        let unfinished = videos.filter { store.analysisCheckpoints[$0.id] != nil }
+        // Talking Head videos are only transcribed: no model plan to confirm.
+        if videos.allSatisfy({ $0.type?.transcriptOnly == true }) {
+            store.analyze(videos: videos)
+            return
+        }
+        // Talking Head is transcript-only: its old checkpoint is never resumed.
+        let unfinished = videos.filter { $0.type?.transcriptOnly != true && store.analysisCheckpoints[$0.id] != nil }
         if unfinished.isEmpty {
             if videos.count == 1, let video = videos.first,
                store.analysisRuns.contains(where: { $0.videoID == video.id && $0.requestHash != nil }) {
@@ -856,9 +866,8 @@ struct AnalyzeView: View {
                         let plan = AnalysisRequest.capturePlan(defaults: .standard, singleVideo: true,
                             provider: nil, model: nil, includeFightScoring: true)
                         let request = try await store.captureAnalysisRequest(video: video, plan: plan, profile: store.activeProfile,
-                            config: store.effectiveAIConfig, podcast: store.podcastEditingSettings, language: store.transcriptionLanguage())
-                        guard generation == store.profileGeneration else { return }
-                        store.analysisRequestPreviews[video.id] = request
+                            config: store.effectiveAIConfig, podcast: store.podcastEditingSettings, language: store.transcriptionLanguage(for: video))
+                        guard await store.publishAnalysisPreviews([video.id: request], generation: generation) else { return }
                         if store.duplicateAnalysis(for: video) != nil {
                             store.analyze(videos: videos, capturedRequests: [video.id: request])
                         } else { presentPlan(for: videos) }
@@ -969,6 +978,7 @@ struct AnalyzeView: View {
         var sortOrder: [KeyPathComparator<SourceRow>]
         var projectNamesVersion: Int
         var isHomeProject: Bool
+        var previewsVersion: Int
     }
 
     private struct TableSummary {
@@ -979,6 +989,8 @@ struct AnalyzeView: View {
         var peopleCounts: [Int64: Int]
         var qaCounts: [Int64: Int]
         var coverage: [Int64: AnalysisCoverage.Report]
+        /// "Up to date, same settings" per file, so rows do not compare requests.
+        var duplicates: [Int64: AnalysisRun]
     }
 
     @State private var tableMemo = MemoBox<TableKey, TableSummary>()
@@ -989,7 +1001,8 @@ struct AnalyzeView: View {
                            scenesVersion: store.scenesVersion, peopleVersion: store.videoPeopleVersion,
                            transcriptCountsVersion: store.transcriptCountsVersion,
                            passes: store.analysisPasses, unfinishedVideoIDs: Set(store.analysisCheckpoints.keys),
-                           sortOrder: sortOrder, projectNamesVersion: projectNamesVersion, isHomeProject: store.isHomeProject)
+                           sortOrder: sortOrder, projectNamesVersion: projectNamesVersion, isHomeProject: store.isHomeProject,
+                           previewsVersion: store.analysisPreviewsVersion)
         return tableMemo(key) { computeTableSummary() }
     }
 
@@ -999,6 +1012,9 @@ struct AnalyzeView: View {
         let batchCounts = store.analysisRuns.reduce(into: [Int64: Int]()) { $0[$1.videoID, default: 0] += 1 }
         let transcriptCounts = store.transcriptCounts
         let scenesByVideo = Dictionary(grouping: store.scenes, by: \.videoID)
+        let duplicates = Dictionary(uniqueKeysWithValues: store.videos.compactMap { video in
+            store.duplicateAnalysis(for: video).map { (video.id, $0) }
+        })
         let coverage = Dictionary(uniqueKeysWithValues: store.videos.map { video in
             (video.id, AnalysisCoverage.report(video: video, activeRun: store.activeLayer(videoID: video.id).run,
                                                scenes: scenesByVideo[video.id] ?? [],
@@ -1006,7 +1022,7 @@ struct AnalyzeView: View {
                                                transcriptUsable: store.transcriptUsable(video),
                                                transcriptKey: store.transcriptFacts[video.id]?.transcriptionKey,
                                                passes: store.analysisPasses, hasCheckpoint: store.analysisCheckpoints[video.id] != nil,
-                                               duplicateOf: store.duplicateAnalysis(for: video)))
+                                               duplicateOf: duplicates[video.id]))
         })
         // Distinct people tagged across a video's batches, or the roster the
         // people pass built when that is all there is yet.
@@ -1023,7 +1039,7 @@ struct AnalyzeView: View {
         return TableSummary(videos: rows.sorted(using: sortOrder), sceneCounts: sceneCounts,
                             batchCounts: batchCounts, transcriptCounts: transcriptCounts,
                             peopleCounts: peopleCounts, qaCounts: store.sceneIndex.qaCountsByVideo,
-                            coverage: coverage)
+                            coverage: coverage, duplicates: duplicates)
     }
 
     /// Steps in flight for a file, from the store's per-pass sets.
@@ -1092,15 +1108,30 @@ struct AnalyzeView: View {
 
     @ViewBuilder
     private func coverageControl(video: VideoRecord, report: AnalysisCoverage.Report?) -> some View {
-        if store.duplicateAnalysis(for: video) != nil {
-            Label("Up to date, same settings", systemImage: "checkmark.circle")
-                .lineLimit(1).fixedSize().foregroundStyle(.secondary)
+        // An interrupted run and the fight cell (scoring state, Re-score)
+        // come before the same-settings label, which checks only the scenes
+        // batch and would hide them.
+        // A transcript-only file (Talking Head) never resumes a run.
+        if store.analysisCheckpoints[video.id] != nil, video.type?.transcriptOnly != true, !stepsInFlight(video) {
+            Button {
+                startAnalysis(of: [video])
+            } label: {
+                Label("Unfinished", systemImage: "pause.circle")
+                    .foregroundStyle(.orange)
+            }
+            .buttonStyle(.plain)
+            .lineLimit(1).fixedSize()
+            .help("An analysis of this file stopped before it finished. Click to resume it or start over.")
         } else if video.type?.supportsFightFeatures == true {
             FightStatsCoverageCell(store: store, video: video) {
                 selection = [video.id]
                 fightStatsFocusVideoID = video.id
                 fightStatsFocusRequest = UUID()
             }
+        } else if video.type == .talkingHead {
+            // A table cell: carry the store, the AppKit host may drop it (see the File column).
+            MakeTalkingHeadButton(video: video)
+                .environment(store)
         } else if let report, report.state == .untyped {
             // The step chips cover missing and outdated work; a run with no
             // type is the one state they cannot act on.
@@ -1115,16 +1146,9 @@ struct AnalyzeView: View {
                     .fixedSize()
             }
             .help(AnalysisCoverage.message(for: report, type: video.type))
-        } else if store.analysisCheckpoints[video.id] != nil, !stepsInFlight(video) {
-            Button {
-                startAnalysis(of: [video])
-            } label: {
-                Label("Unfinished", systemImage: "pause.circle")
-                    .foregroundStyle(.orange)
-            }
-            .buttonStyle(.plain)
-            .lineLimit(1).fixedSize()
-            .help("An analysis of this file stopped before it finished. Click to resume it or start over.")
+        } else if tableSummary.duplicates[video.id] != nil, (allMissingSteps[video.id] ?? []).isEmpty {
+            Label("Up to date, same settings", systemImage: "checkmark.circle")
+                .lineLimit(1).fixedSize().foregroundStyle(.secondary)
         } else {
             Color.clear
         }
@@ -1137,11 +1161,18 @@ struct AnalyzeView: View {
         case .analyze:
             selection = [video.id]
             startAnalysis(of: [video])
+        case .transcribe:
+            store.runMissingAnalysisSteps([.transcript], video: video)
         case .setType:
             selection = [video.id]
             typeFocusVideoID = video.id
             typeFocusRequest = UUID()
         }
+    }
+
+    private func dropAbsurdColumnLayout() {
+        let sanitized = SourcesTableColumns.sanitized(columnCustomization)
+        if sanitized != columnCustomization { columnCustomization = sanitized }
     }
 
     private var table: some View {
@@ -1245,7 +1276,13 @@ struct AnalyzeView: View {
         // Headers sort (click, click again to flip) and the sort is kept
         // across launches; columns reorder by dragging their headers and
         // show or hide from the header's context menu.
-        .onAppear { if sortOrder.isEmpty { sortOrder = SourcesTableSort.decode(storedSort) } }
+        .onAppear {
+            if sortOrder.isEmpty { sortOrder = SourcesTableSort.decode(storedSort) }
+            dropAbsurdColumnLayout()
+        }
+        // A layout saved with absurd column widths (about 35,000 pt each on
+        // 2026-12-15) left only File on screen: drop it, on load and on write.
+        .onChange(of: columnCustomization) { _, _ in dropAbsurdColumnLayout() }
         .onChange(of: sortOrder) { _, order in storedSort = SourcesTableSort.encode(order) }
         // The empty-row stripes render as detached gray bars on this macOS,
         // reading as debris under a short table — rows separate fine without
@@ -1850,6 +1887,15 @@ private struct VideoPreviewPane: View {
                 Spacer()
                 VideoTypePicker(video: video, focusRequest: typeFocusRequest)
             }
+            if video.type == .talkingHead {
+                HStack {
+                    Text("Reel")
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1).fixedSize()
+                    Spacer()
+                    MakeTalkingHeadButton(video: video)
+                }
+            }
             if let coverage, coverage.state == .outdated(stage: AnalysisCoverage.typeChangedStage) {
                 reasonLine(AnalysisCoverage.typeChangedMessage(ran: coverage.ranAs, now: video.type),
                            actionTitle: "Analyze", help: "Redoes the analysis with the passes this type uses") { onAnalyze() }
@@ -1869,8 +1915,8 @@ private struct VideoPreviewPane: View {
                 VideoLanguagePicker(video: video)
             }
             if let coverage, coverage.hasTranscript, !coverage.transcriptUsable {
-                let transcriptLanguage = store.transcriptFacts[video.id]?.language
-                reasonLine("The transcript is in \(transcriptLanguage.map(VideoLanguage.name) ?? "another language"); this video is \(video.language.map(VideoLanguage.name) ?? "set to another language"). Transcribe again to match.",
+                reasonLine(TranscriptionLanguageRules.unusableReason(
+                               transcriptLanguage: store.transcriptFacts[video.id]?.language, video: video),
                            actionTitle: "Transcribe again", help: "Transcribes the video again in its language") {
                     onRunSteps([.transcript])
                 }
@@ -1910,12 +1956,13 @@ private struct VideoPreviewPane: View {
                 // what the step does; a second "Run exchanges" here said less.
                 if let coverage, coverage.state != .upToDate, coverage.state != .needsAnalysis,
                    coverage.state != .outdated(stage: AnalysisCoverage.typeChangedStage), coverage.sameAsActive != true,
-                   AnalysisCoverage.action(for: coverage.state) != .runExchanges {
+                   AnalysisCoverage.action(for: coverage.state, type: video.type) != .runExchanges {
                     reasonLine(AnalysisCoverage.message(for: coverage, type: video.type),
-                               action: AnalysisCoverage.action(for: coverage.state)) { action in
+                               action: AnalysisCoverage.action(for: coverage.state, type: video.type)) { action in
                         switch action {
                         case .analyze: onAnalyze()
                         case .runExchanges: onRunSteps([.exchanges])
+                        case .transcribe: onRunSteps([.transcript])
                         case .setType: break
                         }
                     }
@@ -1965,7 +2012,7 @@ private struct VideoPreviewPane: View {
                                                                 toleranceBefore: .zero, toleranceAfter: .zero)
                                                },
                                                markerTime: fightListPick?.videoID == video.id ? fightMarkerTime : nil)
-                            } else if let pass = store.analysisPasses.last(where: { $0.videoID == video.id && $0.pass == .fightScore && $0.status != .running }) {
+                            } else if let pass = store.analysisPasses.last(where: { $0.videoID == video.id && $0.pass == .fightScore && $0.status != .running && !AnalysisCoverage.isTypeSkip($0) }) {
                                 Text(pass.status == .completed
                                      ? "Scored v\(pass.version): no scoring actions found (\(FightSampling.noteSummary(pass) ?? "no detail")). Check the Fight Scoring job log in the status bar."
                                      : "Scoring \(pass.status.rawValue): \(FightSampling.noteSummary(pass) ?? "no detail"). Check the Fight Scoring job log in the status bar.")
@@ -2060,14 +2107,13 @@ private struct VideoPreviewPane: View {
             player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
             availability = .ready
             UITiming.responseReady(screen: "Sources", what: "preview player")
-            roster = await store.videoPeople(for: video.id)
+            let people = await store.videoPeople(for: video.id)
+            guard !Task.isCancelled else { return }
+            roster = people
         }
-        // A detect run that started elsewhere (the analysis sheet) finished:
-        // show the roster it built.
-        .onChange(of: store.isDetectingPeople) { _, running in
-            if !running { Task { roster = await store.videoPeople(for: video.id) } }
-        }
-        .task(id: "\(video.id)|\(store.videoPeopleVersion)") {
+        // Also reloads when a detect run that started elsewhere (the analysis
+        // sheet) finishes; a newer selection cancels the stale read.
+        .task(id: "\(video.id)|\(store.videoPeopleVersion)|\(store.isDetectingPeople)") {
             let refreshed = await store.videoPeople(for: video.id)
             guard !Task.isCancelled else { return }
             roster = refreshed

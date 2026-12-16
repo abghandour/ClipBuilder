@@ -20,6 +20,7 @@ nonisolated final class SyncTestFolder: Sendable {
 actor StubSyncServer {
     var rows: [String: SyncMapping.WireRow] = [:]
     var version = SyncEngine.understoodSchemaVersion
+    var minClientVersion: Int?
     var offline = false
     var clock = 0
     var requests: [URLRequest] = []
@@ -27,7 +28,7 @@ actor StubSyncServer {
     var beforePull: (@Sendable () async throws -> Void)?
     var beforePullTable = "wizard_lessons"
 
-    func setVersion(_ value: Int) { version = value }
+    func setVersion(_ value: Int, minClient: Int? = nil) { version = value; minClientVersion = minClient }
     func setOffline(_ value: Bool) { offline = value }
     func onNextPush(_ body: @escaping @Sendable () async throws -> Void) { afterPush = body }
     func onNextPull(table: String = "wizard_lessons", _ body: @escaping @Sendable () async throws -> Void) {
@@ -57,7 +58,9 @@ actor StubSyncServer {
             return (Data(#"{"access_token":"test-session","refresh_token":"test-refresh","expires_in":3600}"#.utf8), response)
         }
         if url.path.hasSuffix("/schema_version") {
-            return (try JSONEncoder().encode([["version": version]]), response)
+            var row: [String: Int] = ["version": version]
+            if let minClientVersion { row["min_client_version"] = minClientVersion }
+            return (try JSONEncoder().encode([row]), response)
         }
         let table = url.lastPathComponent
         guard SyncTable.all.contains(where: { $0.name == table }) else { throw SyncError.invalidRow("stub route") }

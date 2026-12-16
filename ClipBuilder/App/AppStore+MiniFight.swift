@@ -30,8 +30,12 @@ extension AppStore {
                 let actions = MiniWizardFightRules.actions(events: events, duration: video.duration)
                 let names = Dictionary(uniqueKeysWithValues: people.map { ($0.key, $0.displayName) })
                 guard !Task.isCancelled, miniFootageLoadID == loadID else { return }
+                // A stable batch per video, so moving to Settings replaces the
+                // selections an earlier session made instead of adding more.
+                let batch = MiniWizardMemory.batchID(profileName: activeProfile.profileName,
+                    projectID: projectID, videoID: video.id, kind: .fightMetrics)
                 miniRuns[.fightMetrics] = MiniWizardRun(projectID: projectID, video: video, footageKind: .fightMetrics,
-                    length: .automatic, batchID: UUID().uuidString, candidates: [], options: options,
+                    length: .automatic, batchID: batch, candidates: [], options: options,
                     fight: MiniWizardFight(actions: actions, picks: picks, names: names))
                 appendLog(\.wizardLog, ["Express: \(actions.count) fight actions, \(picks.count) saved picks."])
             } catch is CancellationError {

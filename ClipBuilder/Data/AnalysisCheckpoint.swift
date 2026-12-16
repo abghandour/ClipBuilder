@@ -110,6 +110,9 @@ nonisolated struct AnalysisCheckpoint: Codable, Sendable, Equatable {
         /// The provider and model that actually answered.
         var provider: String?
         var model: String?
+        /// The answer came from the video file, not stills. Nil in
+        /// checkpoints saved before it was recorded.
+        var usedNativeVideo: Bool?
     }
 
     /// One Smart Sampling window's answer (coarse map or dense breakdown).
@@ -179,6 +182,9 @@ nonisolated extension AnalysisCheckpoint.Moment {
 nonisolated struct AnalysisCheckpointing: Sendable {
     var resume: AnalysisCheckpoint.VisualState?
     var save: @Sendable (AnalysisCheckpoint.VisualState) async -> Void
+    /// Called once the batch is in the database, before the local post-passes:
+    /// a stop during those must not leave a resume that saves it again.
+    var saved: (@Sendable (_ runID: Int64, _ newPeople: [DetectedNewPerson], _ suggestedFilename: String?) async -> Void)? = nil
 }
 
 /// The podcast pass's counterpart.

@@ -29,7 +29,6 @@ actor PodcastAnalysisService {
                  log: @escaping @Sendable (String) -> Void,
                  progress: @escaping @Sendable (Double, String) -> Void, useLocal: Bool = false,
                  capturedSettings: PodcastSettings? = nil,
-                 remapSpeakers: (@MainActor @Sendable () async throws -> Void)? = nil,
                  checkpointing: PodcastCheckpointing? = nil,
                  reusePeople: Bool = false) async throws -> Result {
         try video.requirePresent()
@@ -43,6 +42,9 @@ actor PodcastAnalysisService {
 
         let segments = transcript.segments
         let transcriptionKey = transcript.transcriptionKey
+        // A pin on another set would keep showing that transcript and hide
+        // the layout this pass stores for this one.
+        try await database.activateUsedTranscription(videoID: video.id, key: transcriptionKey)
         if state.transcriptionKey != transcriptionKey {
             state.exchanges = nil
             state.exchangesProvider = nil
@@ -79,11 +81,13 @@ actor PodcastAnalysisService {
                 video: video, profile: profile, database: database,
                 provider: provider, model: model,
                 sampleTimes: Self.identitySampleTimes(turns: turns, duration: video.duration), speakerTurns: turns,
-                speakerHoldSeconds: holdSeconds, remapSpeakers: remapSpeakers, log: log)
+                // The speaker tracking below maps this roster onto the
+                // turns; a remap inside the People pass would be overwritten.
+                speakerHoldSeconds: holdSeconds, remapIfNeeded: false, log: log)
             roster = peopleResult.roster
             newPeople = roster.filter { !peopleBefore.contains($0.key) }.map {
                 DetectedNewPerson(key: $0.key, descriptor: $0.descriptor,
-                                  suggestedName: $0.name.isEmpty ? nil : $0.name,
+                                  suggestedName: $0.name.isEmpty ? peopleResult.suggestedNames[$0.key] : $0.name,
                                   videoURL: video.url, videoFilename: video.filename,
                                   sampleTime: $0.portraitAt)
             }
@@ -180,6 +184,22 @@ actor PodcastAnalysisService {
             model: outcome.provenance?.model, mode: "speech", settings: Self.runSettings(transcriptionKey: transcriptionKey))
         try await database.markAnalysisRunTranscribed(id: runID)
 
+        try await Self.saveExchangeScenes(runID: runID, video: video, database: database,
+                                          exchanges: outcome.exchanges, chapters: chapters, turns: resolved,
+                                          layout: visual.layout, tiles: visual.tiles, roster: roster,
+                                          holdSeconds: holdSeconds, highlightThreshold: highlightThreshold)
+        progress(1, "podcast ready")
+        return Result(runID: runID, newPeople: newPeople, suggestedFilename: suggestedFilename)
+    }
+
+    /// What the exchange and chapter scenes of a saved batch carry besides
+    /// their ranges: titles and summaries, scores, favorites, chapter beats
+    /// and the speaker-follow camera path. Shared by the full pass and by
+    /// "Run missing passes only".
+    static func saveExchangeScenes(runID: Int64, video: VideoRecord, database: Database,
+                                   exchanges: [PodcastExchange], chapters: [Chapter], turns: [SpeakerTurn],
+                                   layout: PodcastLayout, tiles: [PodcastTile], roster: [VideoPersonRecord],
+                                   holdSeconds: Double, highlightThreshold: Double) async throws {
         let sceneRows = try await database.sceneRanges(runID: runID)
         let encoder = JSONEncoder()
         // Chapters: their story is their exchanges' titles; the exchanges
@@ -195,7 +215,7 @@ actor PodcastAnalysisService {
             }
         }
         for scene in sceneRows {
-            guard let exchange = outcome.exchanges.first(where: {
+            guard let exchange = exchanges.first(where: {
                 abs($0.start - scene.start) < 0.02 && abs($0.end - scene.end) < 0.02
             }) else { continue }
             try await database.setSceneNarrative(scene.id,
@@ -208,16 +228,14 @@ actor PodcastAnalysisService {
                                                     score: exchange.score,
                                                     threshold: highlightThreshold))
             let path = PodcastSpeakerTimelineResolver.cameraPath(
-                for: scene.start...scene.end, turns: resolved,
-                layout: visual.layout, videoSize: CGSize(width: video.width, height: video.height),
-                roster: roster, minimumHold: holdSeconds, tiles: visual.tiles)
+                for: scene.start...scene.end, turns: turns,
+                layout: layout, videoSize: CGSize(width: video.width, height: video.height),
+                roster: roster, minimumHold: holdSeconds, tiles: tiles)
             if !path.keyframes.isEmpty, let data = try? encoder.encode(path) {
                 try await database.setSceneCenterStagePath(
                     scene.id, json: String(data: data, encoding: .utf8))
             }
         }
-        progress(1, "podcast ready")
-        return Result(runID: runID, newPeople: newPeople, suggestedFilename: suggestedFilename)
     }
 
     /// The tracked turns with mid-sentence hops folded back into the
@@ -324,6 +342,7 @@ actor PodcastAnalysisService {
     /// split at the word gap so every row has one speaker (captions and the
     /// transcript editor both read better). A failure only logs: the turns
     /// are already saved and the rows still work unsplit.
+    @concurrent
     static func recutTranscriptBySpeaker(video: VideoRecord, database: Database, transcriptionKey: String, turns: [SpeakerTurn],
                                          log: @Sendable (String) -> Void) async {
         guard !turns.isEmpty, let rows = try? await database.transcriptRecutBase(videoID: video.id, transcriptionKey: transcriptionKey) else { return }
@@ -342,7 +361,8 @@ actor PodcastAnalysisService {
     /// tiles from the picture, each turn placed and named, all persisted so
     /// the Wizard's speakers query and the speaker-follow camera can use
     /// them. Needs transcript rows; returns the turns it stored.
-    @discardableResult
+    /// Off the main actor: the visual pass decodes and scans frames.
+    @discardableResult @concurrent
     static func mapSpeakers(video: VideoRecord, database: Database, holdSeconds: Double,
                             transcriptionKey sourceKey: String? = nil,
                             outcomeSink: (@Sendable (SpeakerTracker.Outcome) -> Void)? = nil,
@@ -597,12 +617,15 @@ nonisolated enum PodcastSpeakerSeparator {
             try Task.checkCancellation()
             let start = max(0, segment.start)
             let duration = min(4, max(0.12, segment.end - start))
-            file.framePosition = AVAudioFramePosition(start * rate)
-            let count = AVAudioFrameCount(duration * rate)
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat,
-                                                frameCapacity: count) else {
+            // Transcript times can overrun the audio by a few frames: read
+            // only what the file holds (a window past the end stays silent).
+            let position = AVAudioFramePosition(start * rate)
+            let count = AVAudioFrameCount(max(0, min(AVAudioFramePosition(duration * rate), file.length - position)))
+            guard count > 0, let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat,
+                                                           frameCapacity: count) else {
                 vectors.append(Array(repeating: 0, count: 24)); continue
             }
+            file.framePosition = position
             try file.read(into: buffer, frameCount: count)
             vectors.append(embedding(buffer))
         }
@@ -916,6 +939,7 @@ actor PodcastVisualAnalyzer {
         var centerY: Double { box.midY }
     }
 
+    @concurrent
     static func analyze(video: VideoRecord, turns: [SpeakerTurn]) async -> Result {
         let layoutTimes = stride(from: 0.1, through: max(0.1, video.duration - 0.1),
                                  by: max(1, video.duration / 5)).prefix(5).map { $0 }
@@ -1202,6 +1226,7 @@ actor PodcastVisualAnalyzer {
     /// Every face in the frame with its mouth opening. Vision's boxes have a
     /// bottom-left origin; these are flipped to the top-left frame the rest
     /// of the app uses.
+    @concurrent
     static func faceSamples(_ jpeg: Data) async -> [FaceSample] {
         guard let permit = try? await MediaWorkScheduler.current.acquire(.vision) else { return [] }
         defer { withExtendedLifetime(permit) {} }
@@ -1235,25 +1260,7 @@ actor PodcastExchangeSegmenter {
     func segment(segments: [TranscriptSegment], turns: [SpeakerTurn],
                  provider: String?, model: String?,
                  log: @escaping @Sendable (String) -> Void, useLocal: Bool = false) async throws -> Outcome {
-        let sentences = Self.sentenceSegments(segments, turns: turns)
-        let candidates = Self.candidateExchanges(segments: sentences, turns: turns)
-        var chunks: [[TranscriptSegment]] = []
-        var current: [TranscriptSegment] = []
-        var characters = 0
-        for candidate in candidates {
-            let rows = sentences.filter { $0.end > candidate.start && $0.start < candidate.end }
-            let count = rows.reduce(0) { $0 + $1.text.count }
-            // Keep each bounded candidate together within the request budget
-            // so the model can assess its question and answer in context.
-            if !current.isEmpty, characters + count > 12_000 {
-                chunks.append(current)
-                current = []
-                characters = 0
-            }
-            current += rows
-            characters += count
-        }
-        if !current.isEmpty { chunks.append(current) }
+        let chunks = Self.requestChunks(sentences: Self.sentenceSegments(segments, turns: turns), turns: turns)
         var result = Outcome(exchanges: [], provenance: nil)
         // Keep serial: AI calls append to the run's shared provenance capture;
         // concurrent completion would reorder it and change failure ordering.
@@ -1413,9 +1420,42 @@ actor PodcastExchangeSegmenter {
         }
     }
 
+    /// Splits sentences into request-sized chunks, keeping each bounded
+    /// candidate together within the budget so the model can assess its
+    /// question and answer in context. Slices by candidate index range, so
+    /// overlapping or zero-length sentences land in exactly one chunk.
+    static func requestChunks(sentences: [TranscriptSegment], turns: [SpeakerTurn],
+                              budget: Int = 12_000) -> [[TranscriptSegment]] {
+        var chunks: [[TranscriptSegment]] = []
+        var current: [TranscriptSegment] = []
+        var characters = 0
+        for range in candidateRanges(sentences: sentences, turns: turns) {
+            let rows = Array(sentences[range])
+            let count = rows.reduce(0) { $0 + $1.text.count }
+            if !current.isEmpty, characters + count > budget {
+                chunks.append(current)
+                current = []
+                characters = 0
+            }
+            current += rows
+            characters += count
+        }
+        if !current.isEmpty { chunks.append(current) }
+        return chunks
+    }
+
     static func candidateExchanges(segments: [TranscriptSegment], turns: [SpeakerTurn])
         -> [(start: Double, end: Double, speakerKeys: [String])] {
         let segments = sentenceSegments(segments, turns: turns)
+        return candidateRanges(sentences: segments, turns: turns).map { range in
+            let start = segments[range.lowerBound].start, end = segments[range.upperBound].end
+            return (start, end, speakerKeys(start: start, end: end, turns: turns))
+        }
+    }
+
+    /// Index ranges over already sentence-split rows, one per candidate exchange.
+    static func candidateRanges(sentences segments: [TranscriptSegment], turns: [SpeakerTurn])
+        -> [ClosedRange<Int>] {
         guard !segments.isEmpty else { return [] }
         let questions = questionFlags(segments, turns: turns)
         var ranges: [ClosedRange<Int>] = []
@@ -1436,10 +1476,7 @@ actor PodcastExchangeSegmenter {
             if !questions[index] { sawAnswer = true }
         }
         ranges += boundedRanges(segments: segments, first: first, last: segments.count - 1, turns: turns)
-        return ranges.map { range in
-            let start = segments[range.lowerBound].start, end = segments[range.upperBound].end
-            return (start, end, speakerKeys(start: start, end: end, turns: turns))
-        }
+        return ranges
     }
 
     /// Prefer the longest pause at a turn boundary, then at a sentence boundary,

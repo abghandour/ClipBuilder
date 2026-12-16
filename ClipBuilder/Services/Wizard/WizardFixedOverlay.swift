@@ -156,6 +156,14 @@ nonisolated enum WizardFixedOverlay {
         dynamicTextItems(in: composition).map(\.text)
     }
 
+    /// What each replaceable text should say, in template order (nil where
+    /// the design gives no hint).
+    static func dynamicHints(in composition: OverlayComposition) -> [String?] {
+        dynamicTextItems(in: composition).map { item in
+            item.hint.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        }
+    }
+
     /// The replaceable text items themselves, in template order.
     static func dynamicTextItems(in composition: OverlayComposition) -> [TextOverlayItem] {
         composition.texts.filter(\.isDynamic)
@@ -174,9 +182,12 @@ nonisolated enum WizardFixedOverlay {
         return CGRect(x: (text.xFrac ?? 0.5) - w / 2, y: (text.yFrac ?? 0.2) - h / 2, width: w, height: h)
     }
 
-    /// An image's box as canvas fractions for `aspect` = height / width.
-    static func designBox(of image: ImageOverlayItem, aspect: Double) -> CGRect {
-        let w = image.wFrac, h = image.wFrac * max(0.01, aspect)
+    /// An image's box as canvas fractions for `aspect` = the image's
+    /// height / width and `canvasAspect` = the canvas's width / height: the
+    /// renderer sizes the image to `wFrac` of the canvas width, so its height
+    /// in canvas-height fractions also scales by the canvas aspect.
+    static func designBox(of image: ImageOverlayItem, aspect: Double, canvasAspect: Double) -> CGRect {
+        let w = image.wFrac, h = image.wFrac * max(0.01, aspect) * max(0.01, canvasAspect)
         return CGRect(x: image.xFrac - w / 2, y: image.yFrac - h / 2, width: w, height: h)
     }
 

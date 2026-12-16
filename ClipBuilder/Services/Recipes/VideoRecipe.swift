@@ -9,7 +9,11 @@ nonisolated struct VideoRecipe: Codable, Identifiable, Sendable, Hashable {
     var id: String
     var name: String
     /// "Interview", "Fight", "Training" or free text; nil when unsorted.
+    /// With several kinds, the first of `kinds`, for older builds.
     var kind: String?
+    /// Every video type the recipe is for (docs/Recipe-Kinds-Plan.md); nil
+    /// reads `kind` alone. Read through `kindList`.
+    var kinds: [String]?
     /// +1 on Update Recipe.
     var version: Int
     /// nil: the card shows a sentence written from the settings.
@@ -25,13 +29,14 @@ nonisolated struct VideoRecipe: Codable, Identifiable, Sendable, Hashable {
     var createdAt: Date
     var updatedAt: Date?
 
-    init(id: String = UUID().uuidString.lowercased(), name: String, kind: String? = nil, version: Int = 1,
+    init(id: String = UUID().uuidString.lowercased(), name: String, kind: String? = nil, kinds: [String]? = nil, version: Int = 1,
          description: String? = nil, settings: [String: JSONSetting], asks: [String]? = nil,
          moments: [RecipeMoment]? = nil, sourceReel: RecipeSourceReel? = nil,
          createdAt: Date = Date(), updatedAt: Date? = nil) {
         self.id = id
         self.name = name
         self.kind = kind
+        self.kinds = kinds
         self.version = version
         self.description = description
         self.settings = settings
@@ -43,6 +48,30 @@ nonisolated struct VideoRecipe: Codable, Identifiable, Sendable, Hashable {
     }
 
     var askedKeys: Set<String> { Set(asks ?? []) }
+
+    /// The kinds the recipe is for: `kinds`, else `kind`; trimmed, blanks
+    /// and repeats (any case) dropped. Empty: not sorted by type.
+    var kindList: [String] { VideoRecipes.cleanedKinds(kinds ?? [kind ?? ""]) }
+
+    /// Whether any of its kinds is `kind`, in any case.
+    func matches(kind: String) -> Bool {
+        let wanted = kind.trimmingCharacters(in: .whitespacesAndNewlines)
+        return kindList.contains { $0.caseInsensitiveCompare(wanted) == .orderedSame }
+    }
+
+    /// Stores `list` as the kinds: `kinds` only when there are several, and
+    /// `kind` as the first, so older builds still see one.
+    mutating func setKinds(_ list: [String]) {
+        let cleaned = VideoRecipes.cleanedKinds(list)
+        kinds = cleaned.count > 1 ? cleaned : nil
+        kind = cleaned.first
+    }
+
+    /// "Interview · Podcast"; nil when unsorted.
+    var kindsLabel: String? {
+        let list = kindList
+        return list.isEmpty ? nil : list.joined(separator: " · ")
+    }
 
     /// The user's sentence, else one written from the settings.
     var shownDescription: String {
@@ -57,6 +86,14 @@ nonisolated struct VideoRecipe: Codable, Identifiable, Sendable, Hashable {
     }
 
     var lastChanged: Date { updatedAt ?? createdAt }
+
+    /// Its posters and step previews look as `other`'s do: what they are
+    /// keyed on is the same. A save of the name, description or kinds alone
+    /// keeps the rendered snapshots (the views showing them do not ask again).
+    func drawsLike(_ other: VideoRecipe) -> Bool {
+        id == other.id && version == other.version && settings == other.settings
+            && moments == other.moments && sourceReel == other.sourceReel
+    }
 }
 
 /// A published reel a recipe recreates. Its frames are JPEG files under
@@ -98,6 +135,70 @@ nonisolated struct RecipeMoment: Codable, Sendable, Hashable {
 
 /// Pure list rules for recipes.
 nonisolated enum VideoRecipes {
+    static let talkingHeadKind = "Talking head"
+
+    /// The recipe kind made for a video type: Talking Head videos take
+    /// "Talking head" recipes, the others recipes of their own kind.
+    static func kind(for type: VideoType) -> String {
+        switch type {
+        case .talkingHead: talkingHeadKind
+        case .fight, .recap: "Fight"
+        case .training: "Training"
+        case .interview: "Interview"
+        case .podcast: "Podcast"
+        case .screen: "Screen recording"
+        case .other: "Other"
+        }
+    }
+
+    /// Recipes split for a video of `type`: those of its kind first ("For
+    /// this video"), newest change first, then the rest in their order. No
+    /// type, or no recipe of its kind, puts everything in `others`.
+    static func forVideo(_ recipes: [VideoRecipe], type: VideoType?) -> (matching: [VideoRecipe], others: [VideoRecipe]) {
+        guard let type else { return ([], recipes) }
+        let kind = kind(for: type)
+        let matching = recipes.filter { $0.matches(kind: kind) }
+            .sorted { $0.lastChanged > $1.lastChanged }
+        let ids = Set(matching.map(\.id))
+        return (matching, recipes.filter { !ids.contains($0.id) })
+    }
+
+    /// Kinds trimmed, blanks dropped, repeats (any case) dropped, in order.
+    static func cleanedKinds(_ kinds: [String]) -> [String] {
+        var seen = Set<String>()
+        return kinds.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+    }
+
+    /// The recipes a picker for a run lists (docs/Recipe-Kinds-Plan.md,
+    /// "Picking shows only recipes for the video's type"): with a type, only
+    /// recipes of its kind, newest change first (possibly none); with no
+    /// type, or mixed types, every recipe.
+    static func picking(_ recipes: [VideoRecipe], type: VideoType?) -> [VideoRecipe] {
+        guard let type else { return recipes }
+        return forVideo(recipes, type: type).matching
+    }
+
+    /// Whether `recipe` may be picked (or re-applied) for a run of `type`.
+    static func pickable(_ recipe: VideoRecipe, type: VideoType?) -> Bool {
+        guard let type else { return true }
+        return recipe.matches(kind: kind(for: type))
+    }
+
+    /// The video type the recipe controls are working on: the one every
+    /// run video shares, else nil.
+    static func contextType(_ videos: [VideoRecord]) -> VideoType? {
+        let types = Set(videos.map(\.type))
+        guard types.count == 1, let type = types.first else { return nil }
+        return type
+    }
+
+    /// Whether to offer Add Talking Head Recipe: a Talking Head video and
+    /// no Talking head recipe in the profile.
+    static func offersTalkingHeadStarter(type: VideoType?, recipes: [VideoRecipe]) -> Bool {
+        type == .talkingHead && forVideo(recipes, type: .talkingHead).matching.isEmpty
+    }
+
     static func sorted(_ recipes: [VideoRecipe]) -> [VideoRecipe] {
         recipes.sorted {
             let order = $0.name.localizedCaseInsensitiveCompare($1.name)
@@ -129,7 +230,7 @@ nonisolated enum VideoRecipes {
     }
 
     static func duplicate(_ recipe: VideoRecipe, in recipes: [VideoRecipe], now: Date = Date()) -> VideoRecipe {
-        VideoRecipe(name: uniqueName(recipe.name + " copy", in: recipes), kind: recipe.kind, version: 1,
+        VideoRecipe(name: uniqueName(recipe.name + " copy", in: recipes), kind: recipe.kind, kinds: recipe.kinds, version: 1,
                     description: recipe.description, settings: recipe.settings, asks: recipe.asks,
                     moments: recipe.moments, sourceReel: recipe.sourceReel, createdAt: now)
     }
@@ -138,7 +239,10 @@ nonisolated enum VideoRecipes {
     /// instructions, which a recipe owns (decision 2).
     /// Allowed transitions are left out too: the Full wizard reads them but
     /// never writes them back, so a recipe could not apply them.
-    static let excludedFields: Set<String> = WizardPresetStore.excludedFields.subtracting(["aiInstructions"]).union(["allowedTransitions"])
+    /// Retired keys (`RecipeFields.retiredKeys`) are never saved into a
+    /// recipe, so an older teammate never applies them.
+    static let excludedFields: Set<String> = WizardPresetStore.excludedFields.subtracting(["aiInstructions"])
+        .union(["allowedTransitions"]).union(RecipeFields.retiredKeys)
 
     /// The recipe shape of a settings dictionary.
     /// Null is an answer for these too: an Automatic length is kept, not dropped.

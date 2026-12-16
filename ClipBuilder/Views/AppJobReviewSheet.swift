@@ -74,12 +74,27 @@ struct AppJobReviewSheet: View {
                 Text(summary.message)
                     .font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
+            case .talkingHead(let made):
+                Text(made.title.isEmpty ? "The reel is made, without a title." : "The reel is made with the title “\(made.title)”.")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Open it in Nano to change the title or the clip and generate it again.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             default:
                 Text(job.statusLine.isEmpty ? "Finished." : job.statusLine)
                     .font(.callout)
             }
             HStack {
                 Spacer()
+                if case .talkingHead(let made) = job.result {
+                    Button("Open in Nano") {
+                        store.jobs.markReviewed(job.id)
+                        dismiss()
+                        store.openTalkingHeadInNeo(made)
+                    }
+                    .help("Open the video in Nano with the same recipe and title")
+                }
                 Button("Done") { store.jobs.markReviewed(job.id); dismiss() }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)

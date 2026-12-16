@@ -59,14 +59,29 @@ nonisolated struct SupabaseClient: Sendable {
     }
 
     func schemaVersion() async throws -> Int {
-        let data = try await request(path: "rest/v1/schema_version", query: [
-            .init(name: "select", value: "version"), .init(name: "id", value: "eq.1")
-        ])
-        let rows = try JSONDecoder().decode([[String: Int]].self, from: data)
-        guard rows.count == 1, let version = rows.first?["version"], version > 0 else {
+        try await serverSchema().version
+    }
+
+    /// The server's schema and the oldest client schema it still accepts.
+    /// A server without `min_client_version` (before 2026-12-14) answers 400 to
+    /// that column and is read as accepting only its own version.
+    func serverSchema() async throws -> SyncSchemaGate.Server {
+        struct Row: Decodable { let version: Int; let min_client_version: Int? }
+        let data: Data
+        do {
+            data = try await request(path: "rest/v1/schema_version", query: [
+                .init(name: "select", value: "version,min_client_version"), .init(name: "id", value: "eq.1")
+            ])
+        } catch SyncError.http(400) {
+            data = try await request(path: "rest/v1/schema_version", query: [
+                .init(name: "select", value: "version"), .init(name: "id", value: "eq.1")
+            ])
+        }
+        let rows = try JSONDecoder().decode([Row].self, from: data)
+        guard rows.count == 1, let row = rows.first, row.version > 0 else {
             throw SyncError.invalidRow("schema_version")
         }
-        return version
+        return .init(version: row.version, minClientVersion: row.min_client_version)
     }
 
     func push(_ wire: SyncMapping.WireRow, table: SyncTable = .lessons) async throws {

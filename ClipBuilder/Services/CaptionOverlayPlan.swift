@@ -18,6 +18,8 @@ nonisolated enum CaptionOverlayPlan {
         var windowStart: Double?
         var windowEnd: Double?
         var styleID: String?
+        /// Row alignment for this page alone ("Move each phrase"); nil keeps the style's.
+        var alignment: String?
     }
 
     struct Raster: Hashable, Sendable {
@@ -29,6 +31,10 @@ nonisolated enum CaptionOverlayPlan {
         var highlightColor: String?
         var frame = CaptionAnimation.Frame()
         var styleID: String?
+        /// Small connecting words drawn at the style's minor word scale.
+        var minorWords: [Int] = []
+        /// The page's own row alignment; nil keeps the style's.
+        var alignment: String?
     }
 
     struct Overlay: Sendable {
@@ -100,12 +106,15 @@ nonisolated enum CaptionOverlayPlan {
         }
     }
 
-    static func plan(pages: [Page], style: CaptionStyle, styles: [String: CaptionStyle] = [:], limit: Int = inputLimit) throws -> Plan {
+    /// `bands` are where fixed overlays (a title) sit while on screen, on
+    /// the pages' clock: "Move each phrase" keeps its pages clear of them.
+    static func plan(pages: [Page], style: CaptionStyle, styles: [String: CaptionStyle] = [:], limit: Int = inputLimit,
+                     bands: [CaptionPhraseLayout.Band] = []) throws -> Plan {
         // Number pages within each independent caption stream, never per word/frame.
         // Carry the resolved colour in the raster key so repeated text cannot reuse
         // the previous page's PNG. Static fallback retains its first page's colour.
         var pageCounts: [String: Int] = [:]
-        let pages = pages.map { item in
+        let numbered = pages.map { item in
             var item = item
             let index = pageCounts[item.streamID, default: 0]
             pageCounts[item.streamID] = index + 1
@@ -115,13 +124,18 @@ nonisolated enum CaptionOverlayPlan {
             }
             return item
         }
+        let pages = phrased(numbered, style: style, styles: styles, bands: bands)
         func raster(for item: Page, activeIndex: Int? = nil) -> Raster {
             let style = item.styleID.flatMap { styles[$0] } ?? style
             let selection = style.resolvedEmphasis == "none" ? CaptionEmphasis.Selection()
                 : CaptionEmphasis.selection(for: item.caption, language: item.language)
             let emoji = style.resolvedEmoji ? CaptionEmphasis.emoji(for: item.caption, language: item.language) : nil
+            // Emphasis wins: a marked word keeps its own size.
+            let minor = CaptionMinorWords.scaled(in: item.caption.text, language: item.language, style: style,
+                                                 emphasis: selection.indices)
             return Raster(text: item.caption.text + (emoji.map { " " + $0 } ?? ""),
-                          activeIndex: activeIndex, emphasis: selection.indices, alternateEmphasis: selection.alternate, textColor: item.textColor, highlightColor: item.highlightColor, styleID: item.styleID)
+                          activeIndex: activeIndex, emphasis: selection.indices, alternateEmphasis: selection.alternate, textColor: item.textColor, highlightColor: item.highlightColor, styleID: item.styleID,
+                          minorWords: minor, alignment: item.alignment)
         }
         func clipped(_ overlay: Overlay, to item: Page) -> Overlay? {
             var overlay = overlay
@@ -163,7 +177,10 @@ nonisolated enum CaptionOverlayPlan {
                             raster.frame.visibleWords = visible == tokens.count
                                 ? baseRaster.text.split(whereSeparator: \.isWhitespace).count : visible
                         }
-                        else { raster.text = prefix + suffix }
+                        else {
+                            raster.text = prefix + suffix
+                            raster.minorWords = baseRaster.minorWords.filter { $0 < visible }
+                        }
                         if !fixedReveal || (style.resolvedRowFit == nil && style.emphasisDecor?.resolvedFitLineMinimumScale == nil && baseRaster.alternateEmphasis.isEmpty) {
                             raster.emphasis = baseRaster.emphasis.filter { $0 < visible }
                             raster.alternateEmphasis = baseRaster.alternateEmphasis.filter { $0 < visible }
@@ -237,6 +254,32 @@ nonisolated enum CaptionOverlayPlan {
         }, usedPageFallback: true, usedRevealFallback: usedRevealFallback)
     }
 
+    /// "Move each phrase": each page of a varied style gets its own place,
+    /// stream by stream, in page order.
+    static func phrased(_ pages: [Page], style: CaptionStyle, styles: [String: CaptionStyle],
+                        bands: [CaptionPhraseLayout.Band]) -> [Page] {
+        let varied = pages.indices.filter { (pages[$0].styleID.flatMap { styles[$0] } ?? style).resolvedVariedPhrases }
+        guard !varied.isEmpty else { return pages }
+        var result = pages
+        var streams: [String: [Int]] = [:]
+        var order: [String] = []
+        for index in varied {
+            if streams[pages[index].streamID] == nil { order.append(pages[index].streamID) }
+            streams[pages[index].streamID, default: []].append(index)
+        }
+        for stream in order {
+            let indices = streams[stream] ?? []
+            let slots = CaptionPhraseLayout.schedule(
+                pages: indices.map { (pages[$0].caption.start, pages[$0].caption.end) }, bands: bands,
+                seed: CaptionPhraseLayout.seed(indices.map { pages[$0].caption.text }))
+            for (index, slot) in zip(indices, slots) {
+                result[index].position = slot.position.string
+                result[index].alignment = slot.alignment
+            }
+        }
+        return result
+    }
+
     private enum PlanningError: LocalizedError {
         case tooManyStreams
         var errorDescription: String? { "Too many simultaneous caption tracks. Reduce the number of captioned tracks and render again." }
@@ -247,26 +290,34 @@ nonisolated enum CaptionOverlayPlan {
     /// each independent clip's placement. A merged page uses its first colour.
     private static func staticPages(_ pages: [Page], limit: Int) throws -> [Page] {
         guard pages.count > limit else { return pages }
-        var groups: [[Page]] = []
+        var streams: [[Page]] = []
         var keys: [String] = []
         for page in pages {
-            let key = page.streamID + "|" + page.position
-            if let index = keys.firstIndex(of: key) { groups[index].append(page) }
-            else { keys.append(key); groups.append([page]) }
+            if let index = keys.firstIndex(of: page.streamID) { streams[index].append(page) }
+            else { keys.append(page.streamID); streams.append([page]) }
         }
-        // Never merge across a speaker-style boundary, including A → B → A:
-        // that would show A's merged caption over B's words and placement.
-        groups = groups.flatMap { group -> [[Page]] in
-            var runs: [[Page]] = []
-            for page in group {
-                if let last = runs.last, last.last?.styleID == page.styleID {
-                    runs[runs.count - 1].append(page)
-                } else {
-                    runs.append([page])
+        // Only adjacent pages of one stream merge, and only while they keep
+        // one place, alignment and speaker style. A → B → A never joins the
+        // two A pages: that would show A's merged caption over B's words
+        // and placement, or bring a moved phrase back to an earlier place.
+        func runs(keepingPlace: Bool) -> [[Page]] {
+            streams.flatMap { stream -> [[Page]] in
+                var runs: [[Page]] = []
+                for page in stream {
+                    if let last = runs.last?.last, last.styleID == page.styleID,
+                       !keepingPlace || (last.position == page.position && last.alignment == page.alignment) {
+                        runs[runs.count - 1].append(page)
+                    } else {
+                        runs.append([page])
+                    }
                 }
+                return runs
             }
-            return runs
         }
+        var groups = runs(keepingPlace: true)
+        // Pages that each moved can outnumber the inputs: they then merge
+        // where the first of them stands.
+        if groups.count > limit { groups = runs(keepingPlace: false) }
         guard limit > 0, groups.count <= limit else { throw PlanningError.tooManyStreams }
         var result: [Page] = []
         var remaining = limit

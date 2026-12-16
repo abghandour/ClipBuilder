@@ -108,11 +108,16 @@ nonisolated enum OverlayWords {
     }
 
     /// The words for a design, from the videos. Nil when nothing usable comes back.
-    static func infer(template: String, design: [String], hints: [String] = [], videos: [VideoRecord],
-                      ranges: [Int64: [ClosedRange<Double>]] = [:], database: Database, ai: AIService) async -> [String]? {
+    /// `slotHints` are what the design says each slot should hold; nil reads
+    /// them from the saved or built-in template of that name.
+    static func infer(template: String, design: [String], hints: [String] = [], slotHints: [String?]? = nil,
+                      videos: [VideoRecord], ranges: [Int64: [ClosedRange<Double>]] = [:],
+                      database: Database, ai: AIService) async -> [String]? {
         guard !videos.isEmpty, !design.isEmpty,
               let footage = try? await footage(videos: videos, ranges: ranges, database: database), !Task.isCancelled else { return nil }
-        let prompt = OverlayTextFill.prompt(template: template, design: design, hints: hints, footage: footage)
+        let slotHints = slotHints ?? OverlayTemplateStore.composition(named: template).map(WizardFixedOverlay.dynamicHints) ?? []
+        let prompt = OverlayTextFill.prompt(template: template, design: design, hints: hints, slotHints: slotHints,
+                                            footage: footage)
         guard let reply = try? await ai.call(prompt: prompt, task: .overlayText, timeout: 30, maximumAttempts: 2) else { return nil }
         return OverlayTextFill.parse(reply.text, design: design)
     }
@@ -129,7 +134,9 @@ nonisolated enum OverlayWords {
         case .use(let texts): return texts
         case .infer:
             guard let videos = try? await database.fetchVideos().filter({ sources[$0.id] != nil }) else { return nil }
-            return await infer(template: chosen.name, design: key.design, videos: videos, ranges: sources, database: database, ai: ai)
+            return await infer(template: chosen.name, design: key.design,
+                               slotHints: WizardFixedOverlay.dynamicHints(in: chosen.composition),
+                               videos: videos, ranges: sources, database: database, ai: ai)
         }
     }
 }

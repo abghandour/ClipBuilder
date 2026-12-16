@@ -24,6 +24,8 @@ struct LibraryView: View {
     @State private var coverTarget: GeneratedVideoRecord?
     @State private var formatExportTarget: GeneratedVideoRecord?
     @State private var hookTarget: GeneratedVideoRecord?
+    /// The chip chosen on each language group's card (group id to video id).
+    @State private var chosenVersion: [String: Int64] = [:]
 
     private var sorted: [GeneratedVideoRecord] {
         let membership = OutputFolders.membership(for: selectedFolder, in: folders)
@@ -43,7 +45,10 @@ struct LibraryView: View {
             outputGrid
                 .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onChange(of: store.generatedVideos) { rebuildFolders() }
+        .onChange(of: store.generatedVideos) {
+            rebuildFolders()
+            chosenVersion = OutputLanguageGroups.pruned(chosenVersion, cards: OutputLanguageGroups.cards(store.generatedVideos))
+        }
         .onChange(of: store.scenesVersion) { rebuildFolders() }
         .onChange(of: store.timelines) { rebuildFolders() }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in rebuildFolders() }
@@ -127,15 +132,38 @@ struct LibraryView: View {
             "Delete \(deleting?.filename ?? "video")?",
             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })
         ) {
-            Button("Remove from Library and Delete File", role: .destructive) {
-                if let deleting { store.deleteGeneratedVideo(deleting, removeFile: true) }
-                deleting = nil
-            }
-            Button("Remove from Library Only") {
-                if let deleting { store.deleteGeneratedVideo(deleting, removeFile: false) }
-                deleting = nil
+            let versions = deleting.map(languageVersions) ?? []
+            if let deleting, versions.count > 1 {
+                // A language group: this language, or every language.
+                let name = OutputLanguageGroups.languageName(deleting) ?? OutputLanguageGroups.chip(deleting)
+                Button("Delete \(name) Only", role: .destructive) {
+                    store.deleteGeneratedVideo(deleting, removeFile: true)
+                    self.deleting = nil
+                }
+                Button("Delete All \(versions.count) Languages", role: .destructive) {
+                    for version in versions { store.deleteGeneratedVideo(version, removeFile: true) }
+                    self.deleting = nil
+                }
+                Button("Remove \(name) from Library Only") {
+                    store.deleteGeneratedVideo(deleting, removeFile: false)
+                    self.deleting = nil
+                }
+            } else {
+                Button("Remove from Library and Delete File", role: .destructive) {
+                    if let deleting { store.deleteGeneratedVideo(deleting, removeFile: true) }
+                    deleting = nil
+                }
+                Button("Remove from Library Only") {
+                    if let deleting { store.deleteGeneratedVideo(deleting, removeFile: false) }
+                    deleting = nil
+                }
             }
             Button("Cancel", role: .cancel) { deleting = nil }
+        } message: {
+            let versions = deleting.map(languageVersions) ?? []
+            if versions.count > 1 {
+                Text("This reel has \(versions.count) language versions (\(versions.map(OutputLanguageGroups.chip).joined(separator: " · "))). Delete only the one shown on the card, or all of them with their files.")
+            }
         }
         .confirmationDialog(
             "Replace the current timeline?",
@@ -277,7 +305,12 @@ struct LibraryView: View {
         } else {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: Theme.spaceM, alignment: .top)], spacing: Theme.spaceM) {
-                    ForEach(sorted) { video in card(for: video).id(video.id) }
+                    // Language versions of one reel share a card.
+                    ForEach(OutputLanguageGroups.cards(sorted)) { card in
+                        self.card(for: OutputLanguageGroups.selected(in: card, chosen: card.groupID.flatMap { chosenVersion[$0] }),
+                                  versions: card.isGroup ? card.members : [])
+                            .id(card.id)
+                    }
                 }
                 .padding(Theme.spaceM)
                 .scrollTargetLayout()
@@ -346,8 +379,41 @@ struct LibraryView: View {
         }
     }
 
+    /// Every version in `video`'s language group in the library (itself
+    /// alone outside a group), for Delete's "all languages".
+    private func languageVersions(_ video: GeneratedVideoRecord) -> [GeneratedVideoRecord] {
+        guard let group = video.languageGroupID else { return [video] }
+        return OutputLanguageGroups.ordered(store.generatedVideos.filter { $0.languageGroupID == group })
+    }
+
+    /// EN · ES · AR: a chip per language version; the chosen one is what
+    /// Play, Share, Publish, Review and the More menu act on.
+    private func languageChips(_ versions: [GeneratedVideoRecord], selected: GeneratedVideoRecord) -> some View {
+        HStack(spacing: Theme.spaceXS) {
+            ForEach(versions) { version in
+                let isSelected = version.id == selected.id
+                let name = OutputLanguageGroups.languageName(version)
+                Button {
+                    if let group = version.languageGroupID { chosenVersion[group] = version.id }
+                } label: {
+                    Text(OutputLanguageGroups.chip(version))
+                        .font(.caption.weight(.semibold)).monospaced()
+                        .lineLimit(1).fixedSize()
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .foregroundStyle(isSelected ? Color.white : Color.primary)
+                        .background(isSelected ? Color.accentColor : Color.primary.opacity(0.1), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(name.map { "Show the \($0) version; the card's buttons act on it" } ?? "Show this version")
+                .accessibilityLabel(name ?? OutputLanguageGroups.chip(version))
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+    }
+
     @ViewBuilder
-    private func card(for video: GeneratedVideoRecord) -> some View {
+    private func card(for video: GeneratedVideoRecord, versions: [GeneratedVideoRecord] = []) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Button {
                 playing = video
@@ -383,6 +449,10 @@ struct LibraryView: View {
                 .foregroundStyle(video.favorite ? Color.accentColor : Color.secondary)
                 .help(video.favorite ? "Remove from Favorites" : "Add to Favorites")
                 AIInfoButton(output: video)
+            }
+
+            if versions.count > 1 {
+                languageChips(versions, selected: video)
             }
 
             if let generatedAt = video.generatedAt {

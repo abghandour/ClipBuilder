@@ -34,6 +34,11 @@ struct AnalysisStepPresentationTests {
             sceneCount: 0, qaCount: 2, speakerNaming: .init(reasons: ["Shared name."]), missing: [.speakerNames]))
         #expect(chips[0].state == .done && chips[0].title == "No people")
         #expect(chips[2].state == .outdated && chips[2].help.hasPrefix("Shared name."))
+        // A Q&A pass that completed with no exchanges is not reported missing.
+        let noQA = AnalysisStepPresentation.chips(.init(
+            type: .podcast, report: report(hasRun: true, hasTranscript: true), peopleCount: 2, peopleDetectedAt: "t",
+            sceneCount: 0, qaCount: 0, speakerNaming: .init(reasons: []), missing: []))
+        #expect(noQA[3].state == .done && noQA[3].title == "No Q&A")
     }
 
     @Test("a transcript in the wrong language, a type change and running work show as outdated or running")

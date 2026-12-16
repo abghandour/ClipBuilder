@@ -40,6 +40,14 @@ nonisolated enum RecipeOptions {
             let texts = WizardExpressExtras.splitTexts(joined.string)
             result["fixedOverlayTexts"] = texts.isEmpty ? .null : .array(texts.map(JSONSetting.string))
         }
+        // Dub off (Express's switch or no language): a leftover language
+        // list must not read as dubbing on in `dubbedRun`.
+        if settings["dub"]?.bool == false || settings["dubLanguage"]?.string?.isEmpty == true
+            || settings["dubLanguage"] == .null {
+            result["dubLanguage"] = .null
+            result["dubLanguages"] = .null
+            result[WizardPresetBridge.dubLanguagesFromKey] = .null
+        }
         // Whole video: 0 in the Full wizard, nil in the options.
         if let duration = settings["fixedOverlayDuration"]?.number, duration <= 0 {
             result["fixedOverlayDuration"] = .null
@@ -58,6 +66,12 @@ nonisolated enum RecipeOptions {
 /// settings, the moment, and the source file as it is on disk now (size and
 /// modification date, read with `attributesOfItem`, which never caches).
 nonisolated enum RecipeSnapshotKey {
+    /// What the drawing itself looks like. Raise it when snapshots are drawn
+    /// differently, so JPEGs an earlier build cached are not shown again.
+    /// 2: captions are the original's spoken language, never a dub's
+    /// (docs/Dub-All-Recipes-Plan.md, Captions follow the spoken language).
+    static let renderRevision = 2
+
     static func make(recipe: VideoRecipe, moment: RecipeMoment, path: String, profileStamp: String = "",
                      attributes: (URL) -> [FileAttributeKey: Any]? = { try? FileManager.default.attributesOfItem(atPath: $0.path) }) -> String {
         let info = attributes(URL(fileURLWithPath: path))
@@ -67,7 +81,7 @@ nonisolated enum RecipeSnapshotKey {
         encoder.outputFormatting = .sortedKeys
         let settings = (try? encoder.encode(JSONSetting.object(recipe.settings))).map { String(decoding: $0, as: UTF8.self) } ?? ""
         let parts = [recipe.id, "v\(recipe.version)", settings, moment.role, String(format: "%.2f", moment.time),
-                     path, "\(size)", String(format: "%.0f", modified), profileStamp]
+                     path, "\(size)", String(format: "%.0f", modified), profileStamp, "r\(renderRevision)"]
         return stableHash(parts.joined(separator: "|"))
     }
 

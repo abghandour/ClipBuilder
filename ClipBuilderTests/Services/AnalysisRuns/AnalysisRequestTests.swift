@@ -140,6 +140,14 @@ struct AnalysisRequestTests {
         request.passVersions["exchanges"] = 2
         #expect(AnalysisDuplicates.missingPasses(request: request, run: run, passes: passes) == ["exchanges", "fightScore", "people"])
         #expect(AnalysisDuplicates.missingPasses(request: request, run: run, passes: [], qaCount: 2, peopleCount: 2, hasTranscript: true) == ["fightScore"])
+        // A failed transcript attempt stops counting once a usable transcript exists.
+        var failedTranscript = passes
+        failedTranscript[3].status = .failed
+        request.passVersions["exchanges"] = 1
+        #expect(AnalysisDuplicates.missingPasses(request: request, run: run, passes: failedTranscript, peopleCount: 2)
+            == ["fightScore", "people", "transcript"])
+        #expect(AnalysisDuplicates.missingPasses(request: request, run: run, passes: failedTranscript, peopleCount: 2,
+            hasTranscript: true) == ["fightScore", "people"])
     }
 
     @Test func coverageKeepsExistingStatesAndIdentifiesTheEqualActiveRun() {

@@ -53,7 +53,11 @@ extension AppStore {
 
     /// Share the transcript cache with the transcript sheet and reject stale profile/edit reads.
     func miniTranscriptRows(videoID: Int64) async throws -> [TranscriptRow] {
-        if let cached = blurbTranscripts[videoID] { return cached }
+        // Rows of a set that is no longer active are not reused.
+        if let cached = blurbTranscripts[videoID],
+           (cached.first?.transcriptionKey ?? "") == (transcriptFacts[videoID]?.transcriptionKey ?? "") {
+            return cached
+        }
         guard let database else { throw CancellationError() }
         let generation = profileGeneration
         let version = transcriptCountsVersion
@@ -540,14 +544,22 @@ extension AppStore {
     /// screen lends its options and batch to the combined take.
     func generateMiniVideos(settings miniSettings: MiniWizardSettings, flow: MiniWizardFlow,
                             mode: WizardBatchMode = .render, only: Set<MiniWizardFlow.FootageKind>? = nil,
-                            otherHighlights: [MiniWizardCandidate] = []) {
+                            otherHighlights: [MiniWizardCandidate] = [], languages: [LanguageTarget]? = nil) {
         guard let key = miniReelKey, key.projectID == activeProjectID, database != nil, !isWizardRunning else { return }
         let runs = miniRuns.filter { $0.value.projectID == key.projectID && $0.value.video.id == key.videoID }
         let items = miniReelItems.filter { only?.contains($0.kind) ?? true }
-        guard let run = runs[flow.effectiveFootageKind]
-            ?? MiniReelRules.kinds(items).compactMap({ runs[$0] }).first else { return }
         let candidates = MiniReelRules.candidates(items: items, runs: runs, otherHighlights: otherHighlights)
-        guard !candidates.isEmpty else { return }
+        guard !candidates.isEmpty else {
+            appendLog(\.wizardLog, ["Express: nothing in the reel could be found to render."])
+            return
+        }
+        // With only another Length's Highlights in the reel no section is
+        // loaded; a stand-in lends the source, options and their batch.
+        guard let run = runs[flow.effectiveFootageKind]
+            ?? MiniReelRules.kinds(items).compactMap({ runs[$0] }).first
+            ?? (flow.video?.id == key.videoID
+                ? miniStandInRun(flow: flow, kind: .highlights, batchID: candidates[0].selection.miniBatch ?? "") : nil)
+        else { return }
         let batchIDs = Set(runs.values.map(\.batchID)).union(candidates.compactMap(\.selection.miniBatch))
         let chosen = miniSettings.effective(for: flow,
             introAvailable: bumpers.contains { $0.placements.contains(.intro) },
@@ -605,6 +617,7 @@ extension AppStore {
            roughCutOverlays: mode.isRoughCut ? RoughCutOverlays(settings: chosen, showsNameTags: flow.showsNameTags,
                                                                   showsCaptionLanguage: flow.offersCaptionLanguage,
                                                                   showsStrikeActions: flow.showsStrikeActions) : nil,
+           languages: languages,
            onResults: { [weak self] in
             // Results is the root sheet; its dismissal leaves Mini ready for another render.
             guard let self, self.miniRun?.batchID == batchID, footageKind == self.miniRun?.footageKind else { return }

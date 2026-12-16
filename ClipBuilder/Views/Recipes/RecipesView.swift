@@ -10,6 +10,13 @@ struct RecipesView: View {
     @State private var kindFilter = ""
     @State private var useCounts: [String: Int] = [:]
     @State private var editing: RecipeSaveSheet.Mode?
+    /// New Recipe for <Type> from a picker: a new recipe of this kind.
+    @State private var newRecipeKind: NewRecipeKind?
+
+    private struct NewRecipeKind: Identifiable {
+        var kind: String
+        var id: String { kind }
+    }
     @State private var confirmDelete: VideoRecipe?
     @State private var compareID: String?
     @State private var seed = 0
@@ -22,11 +29,13 @@ struct RecipesView: View {
     }
 
     private var recipes: [VideoRecipe] {
-        store.videoRecipes.filter { kindFilter.isEmpty || ($0.kind ?? "") == kindFilter }
+        store.videoRecipes.filter { kindFilter.isEmpty || $0.matches(kind: kindFilter) }
     }
 
     private var kinds: [String] {
-        Array(Set(store.videoRecipes.compactMap(\.kind).filter { !$0.isEmpty })).sorted()
+        // Every kind of every recipe, one entry per kind whatever its case.
+        VideoRecipes.cleanedKinds(store.videoRecipes.flatMap(\.kindList))
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
     private var selected: VideoRecipe? { store.videoRecipe(id: selectedID) ?? recipes.first }
@@ -48,6 +57,29 @@ struct RecipesView: View {
         // The page stays mounted while hidden: count again each time it shows.
         .task(id: "\(store.activeProfile.profileName)|\(store.selectedSection == .recipes)|\(store.libraryRefreshes)") {
             useCounts = await store.recipeUseCounts()
+        }
+        // Nano's Edit Recipe in Recipes… asks for one recipe.
+        .task(id: store.requestedRecipeID) {
+            guard let id = store.requestedRecipeID else { return }
+            store.requestedRecipeID = nil
+            if store.videoRecipe(id: id) != nil {
+                kindFilter = ""
+                selectedID = id
+            }
+        }
+        // A picker's New Recipe for <Type>: a new recipe of that kind, from
+        // the profile's remembered Full wizard answers.
+        .task(id: store.requestedNewRecipeKind) {
+            guard let kind = store.requestedNewRecipeKind else { return }
+            store.requestedNewRecipeKind = nil
+            kindFilter = ""
+            newRecipeKind = NewRecipeKind(kind: kind)
+        }
+        .sheet(item: $newRecipeKind) { request in
+            RecipeSaveSheet(mode: .new,
+                            // This profile's answers: the live wizard keys may hold another profile's.
+                            current: WizardMemory.answers(profile: store.activeProfile),
+                            presetKind: request.kind) { saved in selectedID = saved.id }
         }
         .onChange(of: selectedID) { _, _ in seed = 0; compareID = nil }
         .onChange(of: store.activeProfile.profileName) { _, _ in
@@ -135,15 +167,11 @@ struct RecipesView: View {
 
     private func card(_ recipe: VideoRecipe) -> some View {
         let isSelected = recipe.id == selected?.id
-        // Three posters side by side inside the narrowest card.
-        let poster = RecipePoster.size(aspect: recipe.aspect, fitting: CGSize(width: 76, height: 118))
+        // One poster, the preview's first step, inside the narrowest card.
+        let poster = RecipePoster.size(aspect: recipe.aspect, fitting: CGSize(width: 236, height: 118))
         return Button { selectedID = recipe.id } label: {
             VStack(alignment: .leading, spacing: Theme.spaceXS) {
-                HStack(spacing: 4) {
-                    ForEach(RecipeMoments.roles, id: \.self) { role in
-                        RecipePoster(recipe: recipe, role: role).frame(width: poster.width, height: poster.height)
-                    }
-                }
+                RecipePoster(recipe: recipe).frame(width: poster.width, height: poster.height)
                 HStack(spacing: Theme.spaceXS) {
                     Text(recipe.name).font(.callout.weight(.semibold)).lineLimit(1)
                     if BuiltInItems.isBuiltIn(recipe) { BuiltInBadge() }
@@ -243,35 +271,17 @@ struct RecipesView: View {
     }
 
     private func snapshotArea(_ recipe: VideoRecipe) -> some View {
-        // Inside the inspector's narrowest inner width.
-        let height: CGFloat = 300
-        let width = min(256, height * recipe.aspect)
-        return VStack(alignment: .leading, spacing: Theme.spaceXS) {
-            let large = RecipePoster.size(aspect: recipe.aspect, fitting: CGSize(width: width, height: height))
-            RecipePoster(recipe: recipe, role: "words", seed: seed, showsTime: true)
-                .frame(width: large.width, height: large.height)
-                .frame(maxWidth: .infinity)
-            HStack(spacing: 4) {
-                ForEach(RecipeMoments.roles, id: \.self) { role in
-                    RecipePoster(recipe: recipe, role: role, seed: seed, showsTime: true)
-                        .frame(width: RecipePoster.size(aspect: recipe.aspect, fitting: CGSize(width: 82, height: 140)).width,
-                               height: RecipePoster.size(aspect: recipe.aspect, fitting: CGSize(width: 82, height: 140)).height)
-                }
-            }
-            HStack(spacing: Theme.spaceS) {
-                Button("Another Moment") { seed += 1 }.lineLimit(1).fixedSize()
-                    .help("Render the recipe on other moments of the footage")
-                if seed > 0 {
-                    Button("Keep These Moments") { keepMoments(recipe) }.lineLimit(1).fixedSize()
-                        .disabled(!store.videoRecipesReady)
-                        .help("Show this recipe on these moments everywhere, for the whole team")
-                }
-                Spacer(minLength: 0)
-            }
-            .controlSize(.small)
+        VStack(alignment: .leading, spacing: Theme.spaceXS) {
+            // Inside the inspector's narrowest inner width, chevrons included.
+            RecipeStepPreview(recipe: recipe, fitting: CGSize(width: 230, height: 300), seed: $seed,
+                              extraControls: seed > 0 ? AnyView(
+                                  Button("Keep This Moment") { keepMoments(recipe) }.lineLimit(1).fixedSize()
+                                      .disabled(!store.videoRecipesReady)
+                                      .help("Show this recipe on this part of the footage everywhere, for the whole team")
+                              ) : nil)
             if let saved = recipe.moments, !saved.isEmpty, seed == 0,
-               saved.contains(where: { RecipeSnapshotPlanner.localVideoID(for: $0, videos: store.videos) == nil }) {
-                FormCaption("Some of this recipe's moments are in footage that is not on this Mac; its snapshots use local scenes instead.")
+               saved.first.map({ RecipeSnapshotPlanner.localVideoID(for: $0, videos: store.videos) == nil }) == true {
+                FormCaption("This recipe's moment is in footage that is not on this Mac; its preview uses local scenes instead.")
             }
         }
     }
@@ -289,7 +299,7 @@ struct RecipesView: View {
                         // a swatch until it is picked, so neither renders its own.
                         Group {
                             if let shared {
-                                RecipePoster(recipe: item.withMoments(shared), role: "words")
+                                RecipePoster(recipe: item.withMoments(shared))
                             } else {
                                 RoundedRectangle(cornerRadius: Theme.mediaRadius).fill(Color(white: 0.11))
                             }
@@ -352,9 +362,10 @@ struct RecipesView: View {
     private func keepMoments(_ recipe: VideoRecipe) {
         let scenes = RecipeSnapshotPlanner.scenes(source: .profile, runVideoIDs: [], store: store)
         let picked = RecipeSnapshotPlanner.moments(for: recipe, scenes: scenes, store: store, seed: seed, preferSaved: false)
-        guard !picked.isEmpty else { return }
+        // One anchor moment: the step preview walks the reel from it.
+        guard let anchor = picked.first else { return }
         var updated = recipe
-        updated.moments = picked.map(\.0)
+        updated.moments = [anchor.0]
         updated.updatedAt = Date()
         guard store.saveVideoRecipe(updated) else { return }
         seed = 0

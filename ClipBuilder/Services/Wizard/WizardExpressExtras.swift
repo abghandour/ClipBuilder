@@ -23,6 +23,8 @@ nonisolated enum WizardExpressExtras {
     static let watermarkOverlayKey = "wizard.watermarkOverlay"
     static let watermarkOpacityKey = "wizard.watermarkOpacity"
     static let introBumperKey = "wizard.introBumper"
+    /// "original" keeps the fixed overlay's words in every dub; unset translates them.
+    static let overlayTextLanguageKey = "wizard.overlayTextLanguage"
     static let outroBumperKey = "wizard.outroBumper"
 
     /// Texts can hold typed line breaks, so they are joined on a record
@@ -84,6 +86,11 @@ nonisolated enum WizardExpressExtras {
             options.fixedOverlayPosition = nil
             options.fixedOverlayEdits = nil
             options.fixedOverlayAvoidOverlap = nil
+        }
+        // A recipe's choice of overlay words in dubs (written by `AISettingsPreferences.write`).
+        if options.overlayTextLanguage == nil {
+            let language = (defaults.string(forKey: overlayTextLanguageKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            options.overlayTextLanguage = language.isEmpty ? nil : language
         }
         let watermark = (defaults.string(forKey: watermarkOverlayKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         options.watermarkOverlayTemplate = options.includeWatermark && !watermark.isEmpty ? watermark : nil

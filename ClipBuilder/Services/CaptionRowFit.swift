@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import NaturalLanguage
 
 /// Rows that each fill the caption's width on their own: a row that is too
 /// wide shrinks its small words first (but, for, them), then all of it. A
@@ -54,18 +53,8 @@ nonisolated enum CaptionRowFit {
         return result
     }
 
-    /// Words that carry little on their own.
+    /// Words that carry little on their own (`CaptionMinorWords`).
     static func smallWords(in text: String, language: String = "") -> Set<Int> {
-        let tokens = text.split(whereSeparator: \.isWhitespace)
-        let tagger = NLTagger(tagSchemes: [.lexicalClass])
-        tagger.string = text
-        if !language.isEmpty {
-            tagger.setLanguage(NLLanguage(rawValue: String(language.prefix(2))), range: text.startIndex..<text.endIndex)
-        }
-        let minor: Set<NLTag> = [.pronoun, .determiner, .particle, .preposition, .conjunction, .adverb]
-        return Set(tokens.indices.filter { index in
-            let (tag, _) = tagger.tag(at: tokens[index].startIndex, unit: .word, scheme: .lexicalClass)
-            return tag.map(minor.contains) ?? false
-        })
+        CaptionMinorWords.indices(in: text, language: language)
     }
 }

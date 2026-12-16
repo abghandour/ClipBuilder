@@ -49,6 +49,17 @@ import SwiftUI
         playsAll = false
         queue = []
         current = nil
+        // Nothing plays: the time observer and the recording go too, and the
+        // next start brings them back.
+        if let observer { player.removeTimeObserver(observer) }
+        observer = nil
+        player.replaceCurrentItem(with: nil)
+        loadedURL = nil
+    }
+
+    isolated deinit {
+        if let observer { player.removeTimeObserver(observer) }
+        player.replaceCurrentItem(with: nil)
     }
 
     private func start(_ item: Item) {

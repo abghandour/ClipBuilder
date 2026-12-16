@@ -140,6 +140,12 @@ nonisolated struct SyncTable: Sendable, Equatable {
             columns: ["video_id", "transcription_key", "row_start", "row_end", "language", "speaker_key", "updated_at"],
             integers: ["video_id"], reals: ["row_start", "row_end"],
             naturalKey: ["video_id", "transcription_key", "row_start", "row_end", "language"], references: ["video_id": "videos"]),
+        // Per-language transcript reviews: valid while content_hash matches
+        // the portable hash of that language's rows (TranscriptReview).
+        SyncTable(name: "transcript_reviews",
+            columns: ["video_id", "transcription_key", "language", "is_translation", "content_hash", "reviewed_at", "reviewed_by"],
+            integers: ["video_id", "is_translation"], reals: ["reviewed_at"],
+            naturalKey: ["video_id", "transcription_key", "language", "is_translation"], references: ["video_id": "videos"]),
         SyncTable(name: "speaker_turns",
             columns: ["transcription_key", "transcription_created_at", "video_id", "start_time", "end_time", "cluster", "confidence", "picture_side", "picture_confidence", "resolved_side", "person_key", "tile"],
             integers: ["video_id", "cluster", "tile"], reals: ["start_time", "end_time", "confidence", "picture_confidence"],

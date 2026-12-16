@@ -24,26 +24,68 @@ extension WizardView {
         }, set: { safeAreaPlatforms = $0.map(\.rawValue).joined(separator: ",") })
     }
 
+    /// The dub languages Generate makes: the saved list, else the one language.
+    var dubLanguagesList: [String] {
+        let fixed = WizardDubLanguagesStorage.resolved(json: dubLanguagesJSON, single: dubLanguage)
+        guard dubsFollowProject else { return fixed }
+        return LanguageTarget.runDubLanguages(from: dubLanguagesFromRaw, fixed: fixed, project: store.projectLanguages,
+                                              spoken: dubSpokenLanguages)
+    }
+
+    /// Dub languages from the project (docs/Dub-Project-Languages-Plan.md).
+    var dubsFollowProject: Bool { LanguageTarget.followsProject(dubLanguagesFromRaw) }
+
+    /// The run's spoken language, which the project's dub languages leave
+    /// out: the kept takes' videos when Generate renders them, else the sources'.
+    var dubSpokenLanguages: [String] {
+        let ids = sourceVideoIDs
+        guard cardFlow.settingsRenders else { return store.runSpokenLanguages(videos: store.videos.filter { ids.contains($0.id) }) }
+        // The kept takes' heard videos, as the render reads them.
+        let plans = visibleSelections.filter { $0.selection.bestTakeID != nil }.compactMap { $0.bestTake?.plan }
+        guard let videos = heardVideos(of: plans) else { return [] }
+        return store.runSpokenLanguages(videos: videos)
+    }
+
+    var dubLanguagesFromBinding: Binding<String?> {
+        Binding(get: { dubsFollowProject ? LanguageTarget.fromProject : nil },
+                set: { dubLanguagesFromRaw = $0 ?? "" })
+    }
+
     /// Sound & music.
     @ViewBuilder var audioFields: some View {
         // Hidden under a dub: the dubbed lines replace the speech and nothing is cut.
-        if lookTranscriptsAvailable, dubLanguage.isEmpty {
+        // A dub following a project with no languages makes the original only.
+        if lookTranscriptsAvailable, generateDubLanguages.isEmpty {
             WizardControlRow("Remove filler words") {
                 Toggle("Remove filler words", isOn: $removeFillerWords).lineLimit(1).fixedSize()
             }
             FormCaption("Cuts um, uh and repeated words from the kept footage. Check the result in the rough cut.")
         }
-        WizardControlRow(dubLanguage.isEmpty ? "Dub" : "Dub to \(DubLanguageChoices.name(dubLanguage))") {
-            Toggle("Dub to \(DubLanguageChoices.name(dubLanguage.isEmpty ? DubLanguageChoices.defaultLanguage : dubLanguage))",
-                   isOn: Binding(get: { !dubLanguage.isEmpty }, set: {
-                       dubLanguage = $0 ? (store.editingDefaults.footage.dubLanguage ?? DubLanguageChoices.defaultLanguage) : ""
+        WizardControlRow("Dub") {
+            Toggle(dubLanguage.isEmpty ? "Dub" : dubsFollowProject ? "Dub into the project's languages" : DubLanguageChoices.summary(dubLanguagesList),
+                   isOn: Binding(get: { !dubLanguage.isEmpty }, set: { on in
+                       if on {
+                           let list = LanguageTarget.defaultDubLanguages(project: store.projectLanguages,
+                                                                         profileDubLanguages: store.editingDefaults.footage.profileDubLanguages)
+                           dubLanguagesJSON = WizardDubLanguagesStorage.encode(list)
+                           dubLanguage = list[0]
+                       } else {
+                           dubLanguage = ""
+                       }
                    }))
                 .lineLimit(1).fixedSize()
         }
         if !dubLanguage.isEmpty {
-            DubLanguagePicker(language: Binding(get: { dubLanguage }, set: { dubLanguage = $0 ?? "" }))
+            // The fixed list, as Express passes it: the picker reads the project's itself.
+            DubLanguagesPicker(languages: Binding(get: { WizardDubLanguagesStorage.resolved(json: dubLanguagesJSON, single: dubLanguage) }, set: { list in
+                dubLanguagesJSON = WizardDubLanguagesStorage.encode(list)
+                if let first = list.first { dubLanguage = first }
+            }), from: dubLanguagesFromBinding, spoken: dubSpokenLanguages)
                 .formDependent()
             LipSyncToggleRows(isOn: $lipSync).formDependent()
+            if removeFillerWords, lookTranscriptsAvailable, !generateDubLanguages.isEmpty {
+                FormCaption(DubLanguageChoices.fillerCutsOffNote + ".").formDependent()
+            }
         }
         if lookCapabilities.audioMusic {
             FormGroupHeader("Sound & music")
@@ -136,22 +178,10 @@ extension WizardView {
                     runStyleID: captionStyleID, profile: store.activeProfile,
                     positions: speakerPositionChoices, ordinals: captionOrdinals)
                     .formDependent()
+                // Captions are always in the language heard (user rule
+                // 2026-12-15); only a dub makes that worth saying.
                 if !dubLanguage.isEmpty {
-                    FormCaption("Captions follow the dub language (\(DubLanguageChoices.name(dubLanguage))).")
-                        .formDependent()
-                } else {
-                    WizardControlRow("Caption language") {
-                        Picker("Caption language", selection: $captionLanguage) {
-                            Text("Original audio language").tag("")
-                            ForEach(store.activeProfile.captionLanguages, id: \.self) { language in
-                                Text(Locale.current.localizedString(forIdentifier: language) ?? language)
-                                    .tag(language)
-                            }
-                        }
-                    }
-                    .fieldHelp(WizardFieldHelp.captionLanguage)
-                    .formDependent()
-                    FieldCaption(WizardFieldHelp.captionLanguage)
+                    FormCaption("Captions are in the language spoken in each version.")
                         .formDependent()
                 }
             }
@@ -307,6 +337,8 @@ extension WizardView {
     var generatePanel: some View {
         VStack(alignment: .leading, spacing: Theme.spaceM) {
             RunSummaryCard(summary: wizardRunSummary, accessibilityText: generationSummary)
+            ReviewedGenerateBar(panel: .fullWizard, videoIDs: reviewedGenerateVideoIDs)
+            if dubsFollowProject, !dubLanguage.isEmpty, !generateMutesSource, generateDubLanguages.isEmpty { NoProjectDubLanguagesNotice() }
             HStack {
                 Spacer(minLength: 0)
                 WizardHighlightHistoryBar()
@@ -352,8 +384,12 @@ extension WizardView {
             picture.append(framingBinding.wrappedValue.subject.label(type: framingVideo?.type ?? .other))
         }
         var audio: [String] = []
-        if lookTranscriptsAvailable, removeFillerWords, dubLanguage.isEmpty { audio.append("Filler words cut") }
-        if !dubLanguage.isEmpty, lipSync { audio.append("Lip sync") }
+        // What Generate makes: a dub following a project with none is no dub.
+        let dubs = generateDubLanguages
+        if lookTranscriptsAvailable, removeFillerWords, dubs.isEmpty { audio.append("Filler words cut") }
+        if !dubs.isEmpty { audio.append(DubLanguageChoices.summary(dubs)) }
+        if lookTranscriptsAvailable, removeFillerWords, !dubs.isEmpty { audio.append(DubLanguageChoices.fillerCutsOffNote) }
+        if !dubs.isEmpty, lipSync { audio.append("Lip sync") }
         if lookCapabilities.audioMusic {
             audio.append(audioMode.title)
             if audioMode.useMusic {
@@ -448,8 +484,15 @@ extension WizardView {
 
     @ViewBuilder var fixedOverlayRows: some View {
         let templates = savedOverlayTemplates
-        WizardControlRow("Fixed overlay") { Toggle("Fixed overlay", isOn: $fixedOverlayOn) }
-            .disabled(templates.isEmpty)
+        WizardControlRow("Fixed overlay") {
+            HStack(spacing: Theme.spaceS) {
+                Toggle("Fixed overlay", isOn: $fixedOverlayOn)
+                Spacer(minLength: 0)
+                overlayFillButton
+            }
+        }
+        .disabled(templates.isEmpty)
+        .overlayFillFlash("full", OverlayFieldCatalog.enabledKey)
         if templates.isEmpty {
             FormCaption("No saved overlays yet. Add one in Resources → Overlays.").formDependent()
         } else if fixedOverlayOn {
@@ -473,6 +516,7 @@ extension WizardView {
                 .pickerStyle(.menu)
             }
             .formDependent()
+            .overlayFillFlash("full", OverlayFieldCatalog.templateKey)
             .onAppear { if selected != fixedOverlayTemplate { fixedOverlayTemplate = selected } }
             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                 let original = item.text
@@ -508,6 +552,7 @@ extension WizardView {
                     }
                 }
                 .formDependent()
+                .overlayFillFlash("full", OverlayFieldCatalog.textKey(index))
             }
             if !texts.isEmpty {
                 let key = OverlayWords.Key(profile: store.activeProfile.profileName, template: selected, design: texts,
@@ -535,6 +580,7 @@ extension WizardView {
                 }
             }
             .formDependent()
+            .overlayFillFlash("full", OverlayFieldCatalog.positionKey)
             FormCaption("Each text and image of the design is its own object; Reset puts them back where the design has them.")
                 .formDependent()
             WizardControlRow("Starts at") {
@@ -548,6 +594,7 @@ extension WizardView {
                 }
             }
             .formDependent()
+            .overlayFillFlash("full", OverlayFieldCatalog.startKey)
             WizardControlRow("Duration") {
                 HStack(spacing: Theme.spaceS) {
                     Picker("Duration", selection: Binding(get: { fixedOverlayDuration <= 0 },
@@ -568,6 +615,7 @@ extension WizardView {
                 }
             }
             .formDependent()
+            .overlayFillFlash("full", OverlayFieldCatalog.durationKey)
             FormCaption("The overlay starts this many seconds into the finished video and stays on for the whole video unless you give it a length.")
                 .formDependent()
             WizardControlRow("Avoid overlaps") {
@@ -578,6 +626,20 @@ extension WizardView {
             .formDependent()
             FormCaption("Moves the overlay up or down just enough to clear captions, name tags and other text. Only what is on screen at the same time counts.")
                 .formDependent()
+        }
+    }
+
+    /// Fill with AI for the fixed overlay rows, plus the per-clip headline
+    /// fields while headlines are on. Writes the `wizard.*` defaults behind
+    /// the @AppStorage rows in one pass.
+    var overlayFillButton: some View {
+        let perClip = lookHeadlinesOn
+        let recipe = store.activeRecipe(express: false)
+        return OverlayFillButton(form: "full", state: OverlayFieldCatalog.state(defaults: .standard, perClip: perClip),
+                                 showsClipStyle: overlayTemplateRaw.isEmpty,
+                                 videoIDs: Array(recipeRunVideoIDs.sorted().prefix(20)),
+                                 recipeName: recipe?.name, recipeKind: recipe?.kindsLabel) { state in
+            OverlayFieldCatalog.write(state, to: .standard)
         }
     }
 
@@ -633,6 +695,7 @@ extension WizardView {
                     }
                 }
                 .formDependent()
+                .overlayFillFlash("full", OverlayFieldCatalog.clipStyleKey)
             }
             WizardControlRow("Animation") {
                 Picker("Animation", selection: $overlayAnimationRaw) {
@@ -640,12 +703,14 @@ extension WizardView {
                     ForEach(WizardTextStyle.animations, id: \.self) { Text($0.replacingOccurrences(of: "_", with: " ").capitalized).tag($0) }
                 }
             }
+            .overlayFillFlash("full", OverlayFieldCatalog.clipAnimationKey)
             WizardControlRow("Placement") {
                 Picker("Placement", selection: $overlayPlacementRaw) {
                     Text("Automatic").tag("")
                     ForEach(WizardTextStyle.placements, id: \.self) { Text($0.capitalized).tag($0) }
                 }
             }
+            .overlayFillFlash("full", OverlayFieldCatalog.clipPlacementKey)
         }
     }
 

@@ -34,8 +34,43 @@ extension AppStore {
                  includeFightScoring: Bool = true, originatingProjectName: String? = nil,
                  capturedRequests: [Int64: AnalysisRequest]? = nil, duplicatePolicy: AnalysisDuplicatePolicy = .ask,
                  languages: ProjectLanguages? = nil) {
-        guard let database, !isAnalyzing else { return }
-        guard targets.allSatisfy(\.isPresent) else { presentError(VideoRecord.notPresentReason); return }
+        // Transcript-only types (Talking Head) take the same in-place
+        // transcription as Sources' missing-step Analyze: no checkpoint,
+        // scenes, people pass or fight scoring, and the transcript is made
+        // whatever the transcript toggle says.
+        let transcriptOnly = targets.filter { $0.type?.transcriptOnly == true }
+        if !transcriptOnly.isEmpty {
+            dropRestoredAnalysisRequests(for: transcriptOnly.map(\.id))
+            // The batch's captured languages, not whichever project is open
+            // when the transcription starts.
+            let snapshot = languages ?? projectLanguages
+            for video in transcriptOnly { transcribe(video: video, languages: snapshot) }
+            // An interrupted run from before the file became transcript-only
+            // can never resume as one: drop it, or Sources keeps offering
+            // Unfinished for a run Analyze will not make.
+            let stale = transcriptOnly.map(\.id).filter { analysisCheckpoints[$0] != nil }
+            if !stale.isEmpty {
+                let generation = profileGeneration
+                Task {
+                    guard generation == profileGeneration else { return }
+                    await discardAnalysisCheckpoints(videoIDs: stale)
+                }
+            }
+            let rest = targets.filter { $0.type?.transcriptOnly != true }
+            guard !rest.isEmpty else { return }
+            analyze(videos: rest, provider: provider, model: model, includeFightScoring: includeFightScoring,
+                    originatingProjectName: originatingProjectName,
+                    capturedRequests: capturedRequests?.filter { id, _ in rest.contains { $0.id == id } },
+                    duplicatePolicy: duplicatePolicy, languages: languages)
+            return
+        }
+        // A restored plan that never starts is dropped here, with its one-shot values.
+        guard let database, !isAnalyzing else { dropRestoredAnalysisRequests(for: targets.map(\.id)); return }
+        guard targets.allSatisfy(\.isPresent) else {
+            dropRestoredAnalysisRequests(for: targets.map(\.id))
+            presentError(VideoRecord.notPresentReason)
+            return
+        }
         isAnalyzing = true
         analysisCompletion = nil
         // The last run's final word ("stopped") must not label this one.
@@ -56,24 +91,31 @@ extension AppStore {
         let capturedConfig = AIRoutingResolver.effectiveConfig(local: settings.ai, team: profile.aiRouting)
         // One engine for the whole batch: the recognizer check and the service agree.
         let engine = defaultTranscriptionEngine
-        let transcription = transcription(engine: engine)
+        let languages = languages ?? projectLanguages
+        let transcription = transcription(engine: engine, spokenLocales: languages.spoken)
         let localPodcast = OnDevicePolicy.isEnabled(item: "podcast-exchanges", config: settings.ai)
         let podcastAnalysis = podcastAnalysis
         let editingDefaults = editingDefaults
         let podcastEditingSettings = podcastEditingSettings
-        let languages = languages ?? projectLanguages
         let generation = profileGeneration
         analysisTask = Task {
             await AIRunCapture.context.withValue(AIRunCapture()) {
             defer {
-                isAnalyzing = false
-                refreshAll()
-                continueAnalysisStepBatch()
+                // After a profile switch these flags belong to the new profile.
+                if generation == profileGeneration {
+                    isAnalyzing = false
+                    refreshAll()
+                    continueAnalysisStepBatch()
+                }
             }
             // Why the last video failed, for the notice that outlives the run.
             var failureReason: String?
             var signInProvider: String?
             var requests = capturedRequests ?? [:]
+            // A restored plan is consumed by this run's capture, however the
+            // run ends; only the duplicate prompt's Edit Plan… puts it back.
+            let restoredAtStart = restoredAnalysisRequests.filter { id, _ in targets.contains { $0.id == id } }
+            @MainActor func clearRestored() { dropRestoredAnalysisRequests(for: targets.map(\.id)) }
             do {
                 for video in targets where requests[video.id] != nil {
                     let actual = try await Task.detached(priority: .utility) {
@@ -85,21 +127,28 @@ extension AppStore {
                     requests[video.id]?.sourceIdentity = actual
                 }
                 for video in targets where requests[video.id] == nil {
+                    // Each capture reads self.database and may write the video's type.
+                    guard generation == profileGeneration else { throw CancellationError() }
                     requests[video.id] = try await captureAnalysisRequest(video: video, plan: restoredAnalysisRequests[video.id].map { saved in
                             var plan = capturedPlan
                             plan.includeFightScoring = saved.plan.includeFightScoring
                             return plan
                         } ?? capturedPlan,
                         profile: profile, config: capturedConfig, podcast: podcastEditingSettings,
-                        language: ProjectLanguageResolver.transcriptionLanguage(for: video, languages: languages), resolveType: true)
+                        language: ProjectLanguageResolver.transcriptionLanguage(for: video, languages: languages),
+                        spokenLocales: languages.spoken, resolveType: true)
                 }
             } catch {
+                guard generation == profileGeneration else { return }
                 analyzingVideoIDs = []
+                clearRestored()
                 presentError("Could not capture analysis settings", error)
                 return
             }
-            guard generation == profileGeneration, !Task.isCancelled else { analyzingVideoIDs = []; return }
-            for (id, request) in requests { analysisRequestPreviews[id] = request }
+            guard generation == profileGeneration else { return }
+            clearRestored()
+            guard !Task.isCancelled else { analyzingVideoIDs = []; return }
+            guard await publishAnalysisPreviews(requests, generation: generation) else { return }
             var readinessReported = false
             // Every request is now immutable, including the one-shot values.
             // This precedes even reading an interrupted checkpoint below.
@@ -124,6 +173,7 @@ extension AppStore {
                 var checkpoint: AnalysisCheckpoint
                 var stopped = analysisCheckpoints[video.id]
                 if stopped == nil { stopped = (try? await database.fetchAnalysisCheckpoint(videoID: video.id)) ?? nil }
+                if Task.isCancelled || generation != profileGeneration { break }
                 if let stopped {
                     checkpoint = stopped
                     if let saved = stopped.request, saved.sourceIdentity != request.sourceIdentity {
@@ -165,6 +215,7 @@ extension AppStore {
                     } catch is CancellationError {
                         break
                     } catch {
+                        guard generation == profileGeneration else { break }
                         failed += 1
                         appendLog(\.analysisLog, ["\(video.filename): \(error.userMessage)"])
                         if !readinessReported {
@@ -177,6 +228,7 @@ extension AppStore {
                 if stopped == nil {
                     let runs = (try? await database.fetchAnalysisRuns()) ?? analysisRuns
                     let passes = (try? await database.fetchAnalysisPasses()) ?? analysisPasses
+                    if Task.isCancelled || generation != profileGeneration { break }
                     if let duplicate = AnalysisDuplicates.duplicate(videoID: video.id, request: request, runs: runs, passes: passes) {
                         if targets.count > 1 && duplicatePolicy == .ask {
                             skipped += 1
@@ -188,21 +240,30 @@ extension AppStore {
                         let coverageScenes = (try? await database.fetchScenes(videoID: video.id, scope: .history)) ?? []
                         let coveragePeople = (try? await database.fetchVideoPeople(videoID: video.id)) ?? []
                         let coverageTranscript = (try? await database.fetchTranscripts(videoID: video.id, transcriptionKey: request.transcriptKey)) ?? []
+                        let qaCount = coverageScenes.count { $0.runID == duplicate.id && $0.tags.contains("q&a") }
                         let missing = AnalysisDuplicates.missingPasses(request: request, run: duplicate, passes: passes,
-                            qaCount: coverageScenes.count { $0.runID == duplicate.id && $0.tags.contains("q&a") },
+                            qaCount: qaCount,
                             peopleCount: coveragePeople.count,
                             hasTranscript: TranscriptionLanguageRules.transcriptUsable(rows: coverageTranscript, video: video))
+                        guard generation == profileGeneration else { return }
                         if duplicatePolicy == .ask {
-                            pendingAnalysisDuplicate = AnalysisDuplicatePrompt(video: video, request: request, run: duplicate, missingPasses: missing)
+                            restoredAnalysisRequests[video.id] = restoredAtStart[video.id]
+                            pendingAnalysisDuplicate = AnalysisDuplicatePrompt(video: video, request: request, run: duplicate, missingPasses: missing,
+                                noExchangesFound: request.requestedPasses.contains("exchanges") && !missing.contains("exchanges") && qaCount == 0)
                             analyzingVideoIDs = []
                             return
                         }
-                        if duplicatePolicy == .missingOnly {
+                        // Missing-steps runs fill a matching batch's missing
+                        // passes; with none missing the batch is run again.
+                        if duplicatePolicy == .missingOnly || (duplicatePolicy == .missingElseRun && !missing.isEmpty) {
                             do {
                                 try await runMissingAnalysisPasses(video: video, request: request, run: duplicate, missing: missing,
                                                                    transcription: transcription)
                                 analyzed += 1
+                            } catch is CancellationError {
+                                break
                             } catch {
+                                guard generation == profileGeneration else { break }
                                 failed += 1
                                 appendLog(\.analysisLog, ["\(video.filename): \(error.userMessage)"])
                             }
@@ -210,7 +271,7 @@ extension AppStore {
                         }
                     }
                 }
-                restoredAnalysisRequests[video.id] = nil
+                if Task.isCancelled || generation != profileGeneration { break }
                 let plan = checkpoint.plan
                 var instructions = plan.instructions
                 if !plan.requiredPeopleKeys.isEmpty {
@@ -259,10 +320,15 @@ extension AppStore {
                             + (trimRange.map { " (\($0.start.timecode)–\($0.end.timecode))" } ?? "")
                         : checkpoint.runName
                     checkpoint.runName = runName
+                    guard generation == profileGeneration, !Task.isCancelled else { throw CancellationError() }
                     await startAnalysisCheckpoint(checkpoint)
                     let videoID = video.id
                     let progress: @Sendable (Double, String) -> Void = { fraction, stage in
                         Task { @MainActor in
+                            // A tick queued before the run finished or stopped
+                            // must not put its stage back over "done"/"stopped".
+                            guard generation == self.profileGeneration, self.isAnalyzing,
+                                  self.analyzingVideoIDs.contains(videoID) else { return }
                             self.analysisProgress = base + span * fraction
                             self.analysisStage = stage
                             // Where the run is, for the resume prompt —
@@ -294,16 +360,14 @@ extension AppStore {
                             holdSeconds: podcastEditingSettings.speakerHoldSeconds,
                             log: logSink(\.analysisLog), progress: progress, useLocal: localPodcast,
                             capturedSettings: podcastEditingSettings,
-                            remapSpeakers: { [self] in
-                                guard generation == profileGeneration, self.database === database else { throw CancellationError() }
-                                _ = try await mapSpeakersAgain(video: video)
-                            },
                             checkpointing: PodcastCheckpointing(resume: checkpoint.podcast) { state in
+                                guard await generation == self.profileGeneration else { return }
                                 await self.updateAnalysisCheckpoint(videoID: videoID) { $0.podcast = state }
                             })
                         runID = result.runID
                         videoNewPeople = result.newPeople
                         suggestedFilename = result.suggestedFilename
+                        guard generation == profileGeneration else { throw CancellationError() }
                         enqueueAutoTranslation(videoID: video.id)
                     } else {
                         // The people pass runs first, as it does for podcasts:
@@ -331,20 +395,21 @@ extension AppStore {
                                     }, log: logSink(\.analysisLog))
                                 let found = people.roster.filter { !peopleBefore.contains($0.key) }.map {
                                     DetectedNewPerson(key: $0.key, descriptor: $0.descriptor,
-                                                      suggestedName: $0.name.isEmpty ? nil : $0.name,
+                                                      suggestedName: $0.name.isEmpty ? people.suggestedNames[$0.key] : $0.name,
                                                       videoURL: video.url, videoFilename: video.filename,
                                                       sampleTime: $0.portraitAt)
                                 }
                                 let filename = people.suggestedFilename
                                 peoplePassNew = found
                                 peoplePassFilename = filename
+                                guard generation == profileGeneration, !Task.isCancelled else { throw CancellationError() }
                                 checkpoint = await updateAnalysisCheckpoint(videoID: videoID) {
                                     $0.peoplePassDone = true
                                     $0.newPeople = found
                                     $0.suggestedFilename = filename
                                 } ?? checkpoint
                             }
-                            guard generation == profileGeneration, !Task.isCancelled else { return }
+                            guard generation == profileGeneration, !Task.isCancelled else { throw CancellationError() }
                             // Everyone the pass found, captured identities included.
                             let registry = (try? await database.fetchPeople()) ?? []
                             let rosterKeys = Set(((try? await database.fetchVideoPeople(videoID: video.id)) ?? []).map(\.key))
@@ -365,15 +430,27 @@ extension AppStore {
                             smartSampling: smartSampling,
                             cuts: cuts,
                             force: true,
-                            checkpointing: AnalysisCheckpointing(resume: checkpoint.visual) { state in
+                            checkpointing: AnalysisCheckpointing(resume: checkpoint.visual, save: { state in
+                                guard await generation == self.profileGeneration else { return }
                                 await self.updateAnalysisCheckpoint(videoID: videoID) { $0.visual = state }
-                            },
+                            }, saved: { [peoplePassNew, peoplePassFilename] savedRunID, visualNew, visualFilename in
+                                // A stop in the post-passes resumes from the saved batch.
+                                guard await generation == self.profileGeneration else { return }
+                                let merged = DetectedPeopleMerge.merged(pass: peoplePassNew, visual: visualNew)
+                                await self.updateAnalysisCheckpoint(videoID: videoID) {
+                                    $0.runID = savedRunID
+                                    $0.newPeople = merged
+                                    $0.suggestedFilename = peoplePassFilename ?? visualFilename
+                                    $0.visual = nil
+                                }
+                            }),
                             log: logSink(\.analysisLog), progress: progress)
                         runID = result.runID
-                        let passKeys = Set(peoplePassNew.map(\.key))
-                        videoNewPeople = peoplePassNew + result.newPeople.filter { !passKeys.contains($0.key) }
+                        videoNewPeople = DetectedPeopleMerge.merged(pass: peoplePassNew, visual: result.newPeople)
                         suggestedFilename = peoplePassFilename ?? result.suggestedFilename
                     }
+                    // Checkpoints and stages below write through the current profile.
+                    guard generation == profileGeneration else { throw CancellationError() }
                     if checkpoint.runID == nil {
                         // The batch is on disk: from here only the later
                         // stages remain, so the phase results can go.
@@ -403,9 +480,9 @@ extension AppStore {
                     newPeople.append(contentsOf: videoNewPeople.filter { !pendingKeys.contains($0.key) })
                     if detectPeople || video.type?.usesPodcastPass == true,
                        let roster = try? await database.fetchVideoPeople(videoID: video.id) {
-                        guard generation == profileGeneration else { return }
+                        guard generation == profileGeneration else { throw CancellationError() }
                         await refreshPersonRecords(roster: roster, existingPeople: knownPeople)
-                        guard generation == profileGeneration else { return }
+                        guard generation == profileGeneration else { throw CancellationError() }
                     }
                     if let suggestedFilename {
                         renameSuggestions.append(RenameSuggestion(videoID: video.id,
@@ -417,12 +494,17 @@ extension AppStore {
                         // — log it and keep going.
                         do {
                             let existing = (try? await database.fetchTranscripts(videoID: video.id)) ?? []
+                            guard generation == profileGeneration else { throw CancellationError() }
                             if !TranscriptionLanguageRules.transcriptUsable(rows: existing, video: video) {
                                 analysisStage = "transcribing"
-                                _ = try await transcription.transcribe(
+                                let made = try await transcription.transcribe(
                                     video: video, database: database,
                                     languageCode: language,
                                     log: logSink(\.analysisLog))
+                                guard generation == profileGeneration else { throw CancellationError() }
+                                // A pin on an older set would keep showing it and feed the speaker map.
+                                try? await database.activateUsedTranscription(videoID: video.id, key: made.transcriptionKey)
+                                guard generation == profileGeneration else { throw CancellationError() }
                                 appendLog(\.analysisLog, ["\(video.filename): transcript saved"])
                                 enqueueAutoTranslation(videoID: video.id)
                             } else {
@@ -431,6 +513,7 @@ extension AppStore {
                             if let runID {
                                 try? await database.markAnalysisRunTranscribed(id: runID)
                             }
+                            guard generation == profileGeneration else { throw CancellationError() }
                             // Talking footage gets the podcast pass's speaker map
                             // too: who speaks when, where they sit, so the
                             // Wizard can frame one person at a time.
@@ -444,13 +527,16 @@ extension AppStore {
                                 } catch is CancellationError {
                                     throw CancellationError()
                                 } catch {
+                                    guard generation == profileGeneration else { throw CancellationError() }
                                     appendLog(\.analysisLog, ["\(video.filename): speaker map failed — \(error.userMessage)"])
                                 }
                             }
+                            guard generation == profileGeneration else { throw CancellationError() }
                             await updateAnalysisCheckpoint(videoID: videoID) { $0.transcriptDone = true }
                         } catch is CancellationError {
                             throw CancellationError()
                         } catch {
+                            guard generation == profileGeneration else { throw CancellationError() }
                             appendLog(\.analysisLog, ["\(video.filename): transcription failed — \(error.userMessage)"])
                         }
                     }
@@ -458,20 +544,24 @@ extension AppStore {
                     // pace/winning graphs light up right after analysis.
                     if includeFightScoring && !checkpoint.fightScoringDone {
                         do {
+                            guard generation == profileGeneration else { throw CancellationError() }
                             analysisStage = "scoring fight action"
                             let scoreRunKey = try await database.fetchAnalysisRuns().first { $0.id == runID }?.runKey
                             _ = try await analyzer.scoreFightAction(
                                 video: video, profile: profile, database: database,
                                 provider: provider, model: model, runKey: scoreRunKey,
                                 log: logSink(\.analysisLog))
+                            guard generation == profileGeneration else { throw CancellationError() }
                             await updateAnalysisCheckpoint(videoID: videoID) { $0.fightScoringDone = true }
                         } catch is CancellationError {
                             throw CancellationError()
                         } catch {
+                            guard generation == profileGeneration else { throw CancellationError() }
                             appendLog(\.analysisLog, ["\(video.filename): fight scoring failed — \(error.userMessage)"])
                         }
                     }
                     if let runID { try await database.updateAnalysisModels(id: runID) }
+                    guard generation == profileGeneration else { throw CancellationError() }
                     await clearAnalysisCheckpoint(videoID: videoID)
                     analyzed += 1
                     appendLog(\.analysisLog, ["\(video.filename): done"])
@@ -479,6 +569,7 @@ extension AppStore {
                 } catch is CancellationError {
                     break
                 } catch let error as AIError {
+                    guard generation == profileGeneration else { break }
                     failed += 1
                     appendLog(\.analysisLog, ["\(video.filename): \(error)"])
                     let message = "\(error)"
@@ -496,6 +587,7 @@ extension AppStore {
                         break
                     }
                 } catch {
+                    guard generation == profileGeneration else { break }
                     failed += 1
                     appendLog(\.analysisLog, ["\(video.filename): \(error.userMessage)"])
                     let message = error.userMessage
@@ -503,6 +595,8 @@ extension AppStore {
                     await updateAnalysisCheckpoint(videoID: video.id) { $0.lastError = message }
                 }
             }
+            // The run's video ids, stage and notice belong to the profile it started in.
+            guard generation == profileGeneration else { return }
             analyzingVideoIDs = []
             let elapsed = runStarted.duration(to: .now).seconds
             let clock = String(format: "%d:%02d", Int(elapsed) / 60, Int(elapsed) % 60)
@@ -524,8 +618,6 @@ extension AppStore {
                     failed: failed, stopped: false,
                     reason: failed > 0 ? failureReason : nil, signInProvider: signInProvider)
             }
-            // The run's video ids belong to the profile it started in.
-            guard generation == profileGeneration else { return }
             if !newPeople.isEmpty {
                 pendingPeopleReview = PeopleReviewRequest(people: newPeople)
             }
@@ -540,6 +632,15 @@ extension AppStore {
 
     func cancelAnalysis() {
         analysisTask?.cancel()
+    }
+
+    /// The duplicate prompt's `onDismiss`: AppKit can drop a sheet presented
+    /// while another is still detaching, so Edit Plan… hands off from here.
+    func analysisDuplicateDidDismiss() {
+        guard let video = analysisDuplicateOpensPlan else { return }
+        analysisDuplicateOpensPlan = nil
+        requestedSection = .analyze
+        pendingAnalyzeSetup = video
     }
 
     // MARK: - Automatic caption translation
@@ -592,7 +693,8 @@ extension AppStore {
                 if !added.isEmpty {
                     // The whole set as it reads now, so the pass includes edits applied so far.
                     let originals = rows.filter { !$0.isTranslation }
-                    for language in added {
+                    // Never into the set's own spoken language (SameLanguageTranslations).
+                    for language in SameLanguageTranslations.translationLanguages(added, spoken: originals.first?.language) {
                         try Task.checkCancellation()
                         log("Translating \(originals.count) lines into \(DubLanguageChoices.name(language))…")
                         _ = try await TranscriptTranslator.translateBatched(videoID: videoID, originals: originals,
@@ -671,7 +773,37 @@ extension AppStore {
         for videoID in videoIDs { await clearAnalysisCheckpoint(videoID: videoID) }
     }
 
+    /// A transcript-only file (Talking Head) never resumes an interrupted
+    /// analysis, so its checkpoint goes when it is re-typed or transcribed;
+    /// left, Sources calls it Unfinished and Analyze offers to resume it.
+    /// The live record's type decides, else the one given.
+    func dropTranscriptOnlyCheckpoints(_ given: [VideoRecord]) {
+        let stale = given.map { video in videos.first { $0.id == video.id } ?? video }
+            .filter { $0.type?.transcriptOnly == true && analysisCheckpoints[$0.id] != nil
+                && !(isAnalyzing && analyzingVideoIDs.contains($0.id)) }
+            .map(\.id)
+        guard !stale.isEmpty else { return }
+        // Gone at once, so a caller reading the checkpoints next sees it; the row follows.
+        for id in stale { analysisCheckpoints[id] = nil }
+        let generation = profileGeneration
+        let database = database
+        Task {
+            guard generation == profileGeneration, self.database === database else { return }
+            for id in stale { try? await database?.deleteAnalysisCheckpoint(videoID: id) }
+        }
+    }
+
     // MARK: - Analyze batches
+
+    /// Forget restored plans (Edit & Re-run) for these videos. Restoring one
+    /// wrote the one-shot defaults (trim, required people, notes); they go
+    /// with it, or the next analysis would inherit them.
+    func dropRestoredAnalysisRequests(for videoIDs: [Int64]) {
+        let restored = videoIDs.filter { restoredAnalysisRequests[$0] != nil }
+        guard !restored.isEmpty else { return }
+        for id in restored { restoredAnalysisRequests[id] = nil }
+        AnalysisRequest.consumeOneShotDefaults(.standard)
+    }
 
     /// Load a past batch's options back into the analysis settings and route
     /// to the Analyze tab with the plan sheet open — edit, then re-run.
@@ -680,6 +812,9 @@ extension AppStore {
             presentError("The source video for this analyze batch is no longer in the library.")
             return
         }
+        // The plan's Start could not run: nothing is restored for it.
+        guard video.isPresent else { presentError(VideoRecord.notPresentReason); return }
+        guard !isAnalyzing else { presentError("An analysis is already running. Edit & Re-run once it finishes."); return }
         if let request = AISettingsJSON.decode(AnalysisRequest.self, run.requestJSON) {
             restoredAnalysisRequests[video.id] = request
             request.restorePlan(to: .standard)
@@ -922,11 +1057,11 @@ extension AppStore {
                     let request = try await captureAnalysisRequest(
                         video: video, plan: plan, profile: activeProfile, config: effectiveAIConfig,
                         podcast: podcastEditingSettings, language: transcriptionLanguage(for: video), resolveType: true)
-                    guard generation == profileGeneration else { return }
-                    analysisRequestPreviews[video.id] = request
+                    guard await publishAnalysisPreviews([video.id: request], generation: generation) else { return }
                     analyze(videos: [video], includeFightScoring: steps.contains(.fightScore),
-                            capturedRequests: [video.id: request])
+                            capturedRequests: [video.id: request], duplicatePolicy: .missingElseRun)
                 } catch {
+                    guard generation == profileGeneration else { return }
                     presentError("Could not capture analysis settings", error)
                 }
             }
@@ -999,12 +1134,17 @@ extension AppStore {
         let summary = AnalysisSteps.summary(missing)
         appendLog(\.analysisLog, ["Analyze \(summary.steps) missing step(s) in \(summary.files) file(s)"
             + (syncWhenDone && teamSync.attached ? "; syncing with the team when done" : "")])
-        analysisStepBatch = AnalysisStepBatch(batch: batch, syncWhenDone: syncWhenDone, generation: profileGeneration)
+        let languages = projectLanguages
+        analysisStepBatch = AnalysisStepBatch(batch: batch, syncWhenDone: syncWhenDone, generation: profileGeneration,
+                                              videos: byID.filter { batch[$0.key] != nil }, languages: languages,
+                                              projectName: activeProject?.name)
         let peopleVideos = inPlace.filter { $0.value.contains(.people) }.keys.compactMap { byID[$0] }
         if !peopleVideos.isEmpty { detectPeople(in: peopleVideos) }
         for (id, steps) in inPlace {
             guard let video = byID[id] else { continue }
-            if steps.contains(.transcript) { transcribe(video: video) }
+            // The batch's languages, like its second phase: a project
+            // switch meanwhile neither cancels it nor changes its locales.
+            if steps.contains(.transcript) { transcribe(video: video, languages: languages) }
             if steps.contains(.fightScore) { scoreFightAction(video: video) }
             if steps.contains(.speakerNames) { nameSpeakers(video: video) }
         }
@@ -1023,7 +1163,24 @@ extension AppStore {
         case .wait:
             return
         case .startBatch(let batch):
-            let targets = videos.filter { batch[$0.id] != nil && $0.isPresent }
+            // The live record when this project still lists the file (the
+            // in-place phase may have updated it), else the start snapshot.
+            let targets = batch.keys.sorted().compactMap { id in videos.first { $0.id == id } ?? step.videos[id] }
+                .filter(\.isPresent)
+            let languages = step.languages ?? projectLanguages
+            // A file re-typed to a transcript-only type (Talking Head) while
+            // the first phase ran only needs its transcript: start it here and
+            // drop it from the batch. Left in, `analyze` would transcribe it
+            // without starting a run, and the batch would come back forever.
+            let transcriptOnly = targets.filter { $0.type?.transcriptOnly == true }
+            if !transcriptOnly.isEmpty {
+                for video in transcriptOnly {
+                    analysisStepBatch?.batch[video.id] = nil
+                    transcribe(video: video, languages: languages)
+                }
+                continueAnalysisStepBatch()
+                return
+            }
             guard !targets.isEmpty else { analysisStepBatch?.batch = [:]; continueAnalysisStepBatch(); return }
             analysisStepBatch?.starting = true
             let generation = profileGeneration
@@ -1032,6 +1189,8 @@ extension AppStore {
                 do {
                     var requests: [Int64: AnalysisRequest] = [:]
                     for video in targets {
+                        // Each capture reads self.database and may write the video's type.
+                        guard generation == profileGeneration else { throw CancellationError() }
                         let steps = batch[video.id] ?? []
                         var plan = AnalysisRequest.capturePlan(defaults: .standard, singleVideo: false, provider: nil, model: nil,
                                                                includeFightScoring: steps.contains(.fightScore))
@@ -1039,17 +1198,34 @@ extension AppStore {
                         plan.includeTranscript = steps.contains(.transcript)
                         requests[video.id] = try await captureAnalysisRequest(
                             video: video, plan: plan, profile: activeProfile, config: effectiveAIConfig,
-                            podcast: podcastEditingSettings, language: transcriptionLanguage(for: video), resolveType: true)
+                            podcast: podcastEditingSettings,
+                            language: ProjectLanguageResolver.transcriptionLanguage(for: video, languages: languages),
+                            spokenLocales: languages.spoken, resolveType: true)
                     }
-                    guard generation == profileGeneration else { analysisStepBatch = nil; return }
-                    for (id, request) in requests { analysisRequestPreviews[id] = request }
+                    // switchProfile already dropped this batch; the slot may hold the new profile's.
+                    guard await publishAnalysisPreviews(requests, generation: generation) else { return }
+                    // A matching earlier batch gets only its missing passes
+                    // (not a skip or a prompt the batch cannot wait for).
+                    let slotTaken = isAnalyzing
                     analyze(videos: targets, includeFightScoring: targets.contains { batch[$0.id]?.contains(.fightScore) == true },
-                            capturedRequests: requests)
+                            originatingProjectName: step.projectName, capturedRequests: requests,
+                            duplicatePolicy: .missingElseRun, languages: languages)
                     // Another analysis may have taken the slot while the
                     // requests were captured: the batch stays queued and the
-                    // completion hook of that run retries it.
-                    if isAnalyzing { analysisStepBatch?.batch = [:] }
+                    // completion hook of that run retries it. Otherwise the
+                    // batch was handed over (or refused for good) and is done.
+                    if !slotTaken {
+                        analysisStepBatch?.batch = [:]
+                        // Refused (a file went offline) or answered in place:
+                        // no run's completion will move the batch on, so it
+                        // finishes here (or waits for the in-place work).
+                        if !isAnalyzing {
+                            analysisStepBatch?.starting = false
+                            continueAnalysisStepBatch()
+                        }
+                    }
                 } catch {
+                    guard generation == profileGeneration else { return }
                     analysisStepBatch = nil
                     presentError("Could not capture analysis settings", error)
                 }
@@ -1105,10 +1281,12 @@ extension AppStore {
             analysisTask = Task {
                 await AIRunCapture.context.withValue(AIRunCapture()) {
                     defer {
-                        isAnalyzing = false
-                        analyzingVideoIDs = []
-                        refreshAll()
-                        continueAnalysisStepBatch()
+                        if generation == profileGeneration {
+                            isAnalyzing = false
+                            analyzingVideoIDs = []
+                            refreshAll()
+                            continueAnalysisStepBatch()
+                        }
                     }
                     do {
                         // A recognizer is needed only if the pass will transcribe.
@@ -1120,55 +1298,75 @@ extension AppStore {
                                requiredLanguage: TranscriptionService.requiredLanguage(language, video: video)) {
                             try await requireRecognizers(for: video)
                         }
-                        let existingBatches = ((try? await database.fetchAnalysisRuns()) ?? []).count { $0.videoID == video.id }
-                        let runName = Self.analysisRunName(for: video, existingBatchCount: existingBatches)
-                        let progress: @Sendable (Double, String) -> Void = { fraction, stage in
-                            Task { @MainActor in
-                                self.analysisProgress = fraction
-                                self.analysisStage = stage
+                        // The batch records what it ran from, like a full run:
+                        // request hash, pass receipts, the transcript set it used.
+                        let plan = AnalysisCheckpoint.Plan(detectPeople: false, smartSampling: true,
+                                                           includeTranscript: podcast, includeFightScoring: false,
+                                                           provider: provider, model: model)
+                        // The capture reads self.database: not across a profile switch.
+                        guard generation == profileGeneration else { return }
+                        let request = try await captureAnalysisRequest(video: video, plan: plan, profile: profile,
+                            config: AIRoutingResolver.effectiveConfig(local: settings.ai, team: profile.aiRouting),
+                            podcast: podcastEditingSettings, language: language, spokenLocales: languages.spoken)
+                        guard generation == profileGeneration else { return }
+                        try await AnalysisRequestContext.$current.withValue(request) {
+                            let existingBatches = ((try? await database.fetchAnalysisRuns()) ?? []).count { $0.videoID == video.id }
+                            let runName = Self.analysisRunName(for: video, existingBatchCount: existingBatches)
+                            let progress: @Sendable (Double, String) -> Void = { fraction, stage in
+                                Task { @MainActor in
+                                    guard generation == self.profileGeneration, self.isAnalyzing,
+                                          self.analyzingVideoIDs.contains(video.id) else { return }
+                                    self.analysisProgress = fraction
+                                    self.analysisStage = stage
+                                }
+                            }
+                            let runID: Int64?
+                            if podcast {
+                                let result = try await podcastAnalysis.analyze(
+                                    video: video, profile: profile, database: database,
+                                    runName: runName, provider: provider, model: model,
+                                    languageCode: language, analyzer: analyzer, transcription: transcription,
+                                    highlightThreshold: editingDefaults.podcast.highlightThreshold,
+                                    holdSeconds: editingDefaults.podcast.speakerHoldSeconds,
+                                    log: logSink(\.analysisLog), progress: progress, useLocal: localPodcast,
+                                    capturedSettings: podcastEditingSettings,
+                                    reusePeople: reusePeople)
+                                runID = result.runID
+                            } else {
+                                let knownPeople = (try? await database.fetchPeople()) ?? []
+                                let markers = (try? await database.personMarkers(videoID: video.id)) ?? []
+                                let notes = (try? await database.videoNotes(videoID: video.id)) ?? []
+                                let result = try await analyzer.analyzeVisual(
+                                    video: video, profile: profile, database: database,
+                                    runName: runName, provider: provider, model: model,
+                                    notes: notes, knownPeople: knownPeople, personMarkers: markers,
+                                    // People have their own stage; this one only tags.
+                                    detectPeople: false, smartSampling: true, force: true,
+                                    log: logSink(\.analysisLog), progress: progress)
+                                runID = result.runID
+                            }
+                            if let runID {
+                                let savedRun = try await database.fetchAnalysisRuns().first { $0.id == runID }
+                                let savedSettings = AISettingsJSON.decode(AnalysisRunSettings.self, savedRun?.settingsJSON)
+                                let pipeline = savedSettings?.pipeline
+                                try await database.saveAnalysisSettings(id: runID, settings: AnalysisRunSettings(
+                                    includeTranscript: podcast, detectPeople: false, smartSampling: true,
+                                    provider: provider, model: model, videoPath: video.path, sourceProfile: profile.profileName, pipeline: pipeline,
+                                    // The podcast pass saved the transcript set it grouped.
+                                    transcriptionKey: savedSettings?.transcriptionKey))
+                                try await database.updateAnalysisModels(id: runID)
                             }
                         }
-                        let runID: Int64?
-                        if podcast {
-                            let result = try await podcastAnalysis.analyze(
-                                video: video, profile: profile, database: database,
-                                runName: runName, provider: provider, model: model,
-                                languageCode: language, analyzer: analyzer, transcription: transcription,
-                                highlightThreshold: editingDefaults.podcast.highlightThreshold,
-                                holdSeconds: editingDefaults.podcast.speakerHoldSeconds,
-                                log: logSink(\.analysisLog), progress: progress, useLocal: localPodcast,
-                                capturedSettings: podcastEditingSettings,
-                                remapSpeakers: { [self] in
-                                    guard generation == profileGeneration, self.database === database else { throw CancellationError() }
-                                    _ = try await mapSpeakersAgain(video: video)
-                                },
-                                reusePeople: reusePeople)
-                            runID = result.runID
-                        } else {
-                            let knownPeople = (try? await database.fetchPeople()) ?? []
-                            let markers = (try? await database.personMarkers(videoID: video.id)) ?? []
-                            let notes = (try? await database.videoNotes(videoID: video.id)) ?? []
-                            let result = try await analyzer.analyzeVisual(
-                                video: video, profile: profile, database: database,
-                                runName: runName, provider: provider, model: model,
-                                notes: notes, knownPeople: knownPeople, personMarkers: markers,
-                                // People have their own stage; this one only tags.
-                                detectPeople: false, smartSampling: true, force: true,
-                                log: logSink(\.analysisLog), progress: progress)
-                            runID = result.runID
-                        }
-                        if let runID {
-                            let savedRun = try await database.fetchAnalysisRuns().first { $0.id == runID }
-                            let pipeline = AISettingsJSON.decode(AnalysisRunSettings.self, savedRun?.settingsJSON)?.pipeline
-                            try await database.saveAnalysisSettings(id: runID, settings: AnalysisRunSettings(
-                                includeTranscript: podcast, detectPeople: false, smartSampling: true,
-                                provider: provider, model: model, videoPath: video.path, sourceProfile: profile.profileName, pipeline: pipeline))
-                            try await database.updateAnalysisModels(id: runID)
-                        }
+                        guard generation == profileGeneration else { return }
+                        // The new batch supersedes an interrupted run of this
+                        // video; its checkpoint would keep the row "Unfinished".
+                        await clearAnalysisCheckpoint(videoID: video.id)
                         appendLog(\.analysisLog, ["\(video.filename): \(stage.title) done"])
                     } catch is CancellationError {
+                        guard generation == profileGeneration else { return }
                         appendLog(\.analysisLog, ["\(video.filename): \(stage.title) cancelled"])
                     } catch {
+                        guard generation == profileGeneration else { return }
                         appendLog(\.analysisLog, ["\(video.filename): \(stage.title) failed — \(error.userMessage)"])
                         presentError("\(stage.title) for \(video.filename)", error)
                     }
@@ -1181,14 +1379,22 @@ extension AppStore {
         guard !videos.isEmpty, !isDetectingPeople else { return }
         isDetectingPeople = true
         let generation = profileGeneration
-        Task {
-            defer { isDetectingPeople = false; peopleDetectionStage = nil; continueAnalysisStepBatch() }
+        peopleDetectionTask = Task {
+            defer {
+                if generation == profileGeneration {
+                    isDetectingPeople = false
+                    peopleDetectionStage = nil
+                    peopleDetectionTask = nil
+                    continueAnalysisStepBatch()
+                }
+            }
             for (index, video) in videos.enumerated() {
                 // The videos belong to the profile that started the batch.
-                guard generation == profileGeneration else { return }
+                guard generation == profileGeneration, !Task.isCancelled else { return }
                 peopleDetectionStage = videos.count > 1 ? "Detecting people \(index + 1) of \(videos.count)" : nil
                 _ = await runPeopleDetection(video, provider: provider, model: model, refreshLibrary: true)
             }
+            guard generation == profileGeneration, !Task.isCancelled else { return }
             appendLog(\.analysisLog, ["People detection finished for \(videos.count) video(s)"])
         }
     }
@@ -1199,7 +1405,13 @@ extension AppStore {
                              refreshLibrary: Bool = true) async -> [VideoPersonRecord] {
         guard !isDetectingPeople else { return [] }
         isDetectingPeople = true
-        defer { isDetectingPeople = false; continueAnalysisStepBatch() }
+        let generation = profileGeneration
+        defer {
+            if generation == profileGeneration {
+                isDetectingPeople = false
+                continueAnalysisStepBatch()
+            }
+        }
         return await runPeopleDetection(video, provider: provider, model: model, refreshLibrary: refreshLibrary)
     }
 
@@ -1208,11 +1420,11 @@ extension AppStore {
         guard let database else { return [] }
         detectingPeopleVideoID = video.id
         let generation = profileGeneration
-        defer { detectingPeopleVideoID = nil }
+        defer { if generation == profileGeneration { detectingPeopleVideoID = nil } }
         do {
             let existingPeople = try await database.fetchPeople()
             guard generation == profileGeneration, self.database === database else { return [] }
-            let (roster, suggestedFilename) = try await analyzer.detectPeopleOnly(
+            let (roster, suggestedFilename, _) = try await analyzer.detectPeopleOnly(
                 video: video, profile: activeProfile, database: database,
                 provider: provider, model: model,
                 speakerHoldSeconds: editingDefaults.podcast.speakerHoldSeconds,

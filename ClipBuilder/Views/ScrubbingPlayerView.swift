@@ -169,8 +169,10 @@ final class PlayerTransport {
                     self.time = self.duration
                 }
             durationTask = Task { [weak self] in
-                guard let seconds = try? await item.asset.load(.duration).seconds, seconds.isFinite else { return }
-                self?.duration = seconds
+                guard let seconds = try? await item.asset.load(.duration).seconds, seconds.isFinite,
+                      // A player swapped in meanwhile keeps its own duration.
+                      !Task.isCancelled, let self, self.player === player else { return }
+                self.duration = seconds
             }
         }
     }

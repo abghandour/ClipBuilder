@@ -98,15 +98,17 @@ nonisolated enum WizardPreviewClips {
             }
         }
         // Reviewed B-roll cuts live on the recorded takes.
-        let saved = runs.values.flatMap { $0.candidates.flatMap { $0.take.plan.clips } }
+        // Transcript and Fight pick ids come from separate tables and can be
+        // equal, so a pick's clip only answers for a piece of its own kind.
+        let saved = runs.flatMap { kind, run in run.candidates.flatMap { $0.take.plan.clips.map { (kind: kind, clip: $0) } } }
         for index in result.indices where result[index].brollCuts == nil {
             let piece = result[index]
-            let exact = saved.first { clip in
-                if let pickID = clip.miniPickID {
-                    return piece.id == "pick-\(pickID)" || piece.id == "fight-\(pickID)"
+            let exact = saved.first { kind, clip in
+                if let pickID = clip.miniPickID, kind == .transcript || kind == .fightMetrics {
+                    return piece.id == (kind == .transcript ? "pick-\(pickID)" : "fight-\(pickID)")
                 }
                 return clip.sceneID == piece.scene.id && abs(clip.start - piece.start) < 0.001 && abs(clip.end - piece.end) < 0.001
-            }
+            }?.clip
             result[index].brollCuts = exact?.brollCuts
             if let exact { result[index].drawingCompanions = TelestrationSource.companions(clip: exact, sceneMap: allByID) }
         }
@@ -362,7 +364,8 @@ nonisolated enum WizardPreviewClips {
             let speed = clip.hold == true ? 0 : clip.speed ?? 1
             let duration = clip.duration > 0 ? clip.duration : span.end - clip.startTime
             var sourceStart = clip.sourceStart ?? scene.startTime
-            var sourceEnd = clip.sourceEnd ?? (sourceStart + duration * (clip.speed ?? 1))
+            // A held frame (speed 0) spans no source time.
+            var sourceEnd = clip.sourceEnd ?? (sourceStart + duration * speed)
             // Only the part that is shown: its start may be under another clip, or its end.
             let hiddenHead = span.start - clip.startTime, hiddenTail = clip.startTime + duration - span.end
             if hiddenHead > 0.001 { sourceStart += hiddenHead * speed }
@@ -467,6 +470,7 @@ nonisolated enum WizardPreviewClips {
 
     /// m:ss, or h:mm:ss past an hour, for the scrubber's time readout.
     static func clock(_ seconds: Double) -> String {
+        guard seconds.isFinite else { return "0:00" }
         let total = Int(max(0, seconds).rounded(.down))
         let hours = total / 3600, minutes = (total % 3600) / 60, secs = total % 60
         return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, secs) : String(format: "%d:%02d", minutes, secs)

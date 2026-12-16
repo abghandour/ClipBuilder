@@ -133,62 +133,64 @@ extension SyncMappingTests {
         #expect(applied.tasteCategories[0].exemplarFrames == receiver.tasteCategories[0].exemplarFrames)
     }
 
-    @Test("Team upload folder: a local clear wins over a remote that still has the folder, and id/name move together")
-    func mergeTeamDriveFolder() throws {
+    private func adopt(_ remote: BrandProfile, into local: BrandProfile, baseline: BrandProfile) throws -> TeamProfileDocument.Adoption {
+        try TeamProfileDocument.adopting(TeamProfileDocument.encode(remote), into: local,
+                                         baseline: TeamProfileDocument.encode(baseline))
+    }
+
+    @Test("Team upload folder: a local clear is kept while the team's copy is unchanged; a newer team folder replaces a local pick")
+    func adoptTeamDriveFolder() throws {
         var original = BrandProfile(name: "Shared")
         original.teamDriveFolderID = "folder-a"
         original.teamDriveFolderName = "Shared with me › A"
-        let baseline = try TeamProfileDocument.encode(original)
         var local = original
         local.teamDriveFolderID = ""
         local.teamDriveFolderName = ""
         #expect(local.teamDriveFolder == nil)
-        let cleared = try TeamProfileDocument.merging(TeamProfileDocument.encode(original), into: local, baseline: baseline)
-        #expect(cleared.teamDriveFolder == nil)
+        let cleared = try adopt(original, into: local, baseline: original)
+        #expect(cleared.profile.teamDriveFolder == nil)
+        #expect(!cleared.replacedLocalEdits)
         var remote = original
         remote.teamDriveFolderID = "folder-c"
         remote.teamDriveFolderName = "Shared with me › C"
         var localPick = original
         localPick.teamDriveFolderID = "folder-b"
         localPick.teamDriveFolderName = "Shared with me › B"
-        let merged = try TeamProfileDocument.merging(TeamProfileDocument.encode(remote), into: localPick, baseline: baseline)
-        #expect(merged.teamDriveFolder?.id == "folder-b")
-        #expect(merged.teamDriveFolder?.name == "Shared with me › B")
-        let adopted = try TeamProfileDocument.merging(TeamProfileDocument.encode(remote), into: original, baseline: baseline)
-        #expect(adopted.teamDriveFolder?.id == "folder-c")
+        let replaced = try adopt(remote, into: localPick, baseline: original)
+        #expect(replaced.profile.teamDriveFolder?.id == "folder-c")
+        #expect(replaced.profile.teamDriveFolder?.name == "Shared with me › C")
+        #expect(replaced.replacedLocalEdits)
+        let adopted = try adopt(remote, into: original, baseline: original)
+        #expect(adopted.profile.teamDriveFolder?.id == "folder-c")
+        #expect(!adopted.replacedLocalEdits)
     }
 
-    @Test("Routing merges retain recommendations for separate tasks from both members")
-    func mergeAIRouting() throws {
+    @Test("Both sides changed: the team's document is taken whole, never mixed field by field")
+    func adoptionNeverMixes() throws {
         var original = BrandProfile(name: "Shared")
         original.aiRouting = ProfileAIRouting(tasks: ["wizard": "claude", "critique": "claude"],
                                               taskModels: ["wizard": "old-planner", "critique": "old-critic"])
-        let baseline = try TeamProfileDocument.encode(original)
+        original.editing = ProfileEditingDefaults()
+        original.editing?.footage.setDubLanguages(["es", "pt-BR"])
         var remote = original
         remote.aiRouting?.tasks["wizard"] = "codex"
-        remote.aiRouting?.taskModels["wizard"] = "remote-planner"
+        remote.editing?.podcast.deadAirSeconds = 3
+        remote.editing?.footage.setDubLanguages(["fr"])
         var local = original
         local.aiRouting?.tasks["critique"] = "gemini"
-        local.aiRouting?.taskModels["critique"] = "local-critic"
-        let merged = try TeamProfileDocument.merging(TeamProfileDocument.encode(remote), into: local, baseline: baseline)
-        #expect(merged.aiRouting?.tasks == ["wizard": "codex", "critique": "gemini"])
-        #expect(merged.aiRouting?.taskModels == ["wizard": "remote-planner", "critique": "local-critic"])
-    }
-
-    @Test("Nested editing merges retain independent remote and local edits")
-    func mergeEditingDefaults() throws {
-        var original = BrandProfile(name: "Shared")
-        original.editing = ProfileEditingDefaults()
-        let baseline = try TeamProfileDocument.encode(original)
-        var remote = original
-        remote.editing?.podcast.deadAirSeconds = 3
-        var local = original
         local.editing?.transitions.xfadeDuration = 0.7
-        local.editing?.podcast.fillerRunSeconds = 4
-        let merged = try TeamProfileDocument.merging(TeamProfileDocument.encode(remote), into: local, baseline: baseline)
-        #expect(merged.editing?.podcast.deadAirSeconds == 3)
-        #expect(merged.editing?.podcast.fillerRunSeconds == 4)
-        #expect(merged.editing?.transitions.xfadeDuration == 0.7)
+        local.editing?.footage.setDubLanguages(["es"])
+        let result = try adopt(remote, into: local, baseline: original)
+        #expect(result.replacedLocalEdits)
+        #expect(result.profile.aiRouting == remote.aiRouting)
+        #expect(result.profile.editing == remote.editing)
+        #expect(result.profile.editing?.footage.dubLanguage == "fr")
+        #expect(result.profile.editing?.footage.profileDubLanguages == ["fr"])
+        // The team's copy unchanged: this Mac's edits are kept, whole.
+        let kept = try adopt(original, into: local, baseline: original)
+        #expect(!kept.replacedLocalEdits)
+        #expect(kept.profile.aiRouting == local.aiRouting)
+        #expect(kept.profile.editing == local.editing)
     }
 }
 
@@ -279,8 +281,8 @@ extension SyncMappingTests {
         #expect(FootageAvailability.missingSource(document: document, scenes: [scene]) == scene.videoFilename)
     }
 
-    @Test("Express presets merge per entry: both sides' additions survive, local deletes and edits win")
-    func mergeExpressPresets() throws {
+    @Test("Express presets are never merged per entry: a newer team list replaces this Mac's edited one")
+    func adoptExpressPresetsWhole() throws {
         func preset(_ name: String, captions: Bool = false, at seconds: Double = 1) -> MiniWizardPreset {
             var settings = MiniWizardSettings()
             settings.captions = captions
@@ -288,25 +290,17 @@ extension SyncMappingTests {
         }
         var original = BrandProfile(name: "Shared")
         original.expressPresets = [preset("Default"), preset("Old"), preset("Shared")]
-        let baseline = try TeamProfileDocument.encode(original)
         var remote = original
         remote.expressPresets = [preset("Default"), preset("Old"), preset("Podcast"), preset("Shared", captions: true, at: 9)]
         var local = original
-        local.expressPresets = [preset("Default", captions: true, at: 5), preset("Interview"), preset("Shared")]  // Old deleted locally
-        let merged = try TeamProfileDocument.merging(TeamProfileDocument.encode(remote), into: local, baseline: baseline)
-        let names = merged.expressPresets?.map(\.name)
-        #expect(names == ["Default", "Interview", "Podcast", "Shared"])
-        #expect(merged.expressPresets?.first { $0.name == "Default" }?.settings.captions == true, "local edit wins")
-        #expect(merged.expressPresets?.first { $0.name == "Shared" }?.settings.captions == true, "remote edit survives")
-        // A local delete of an entry the other side edited keeps the edit.
-        var remoteEdited = original
-        remoteEdited.expressPresets = [preset("Default"), preset("Old", captions: true, at: 7), preset("Shared")]
-        let kept = try TeamProfileDocument.merging(TeamProfileDocument.encode(remoteEdited), into: local, baseline: baseline)
-        #expect(kept.expressPresets?.contains { $0.name == "Old" && $0.settings.captions } == true)
-        #expect(TeamProfileDocument.mergeNamedList(remote: nil, current: .array([]), baseline: nil) == .array([]))
+        local.expressPresets = [preset("Default", captions: true, at: 5), preset("Interview"), preset("Shared")]
+        let result = try TeamProfileDocument.adopting(TeamProfileDocument.encode(remote), into: local,
+                                                      baseline: TeamProfileDocument.encode(original))
+        #expect(result.replacedLocalEdits)
+        #expect(result.profile.expressPresets?.map(\.name) == ["Default", "Old", "Podcast", "Shared"])
+        #expect(result.profile.expressPresets?.first { $0.name == "Default" }?.settings.captions == false)
     }
 }
-
 
 extension SyncMappingTests {
     @Test func projectLanguagesTravelOnTheWire() throws {

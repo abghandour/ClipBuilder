@@ -30,6 +30,17 @@ struct AnalysisStepsTests {
         #expect(AnalysisSteps.expected(for: .fight) == [.people, .scenes, .fightScore])
         #expect(AnalysisSteps.expected(for: .recap) == [.people, .scenes, .transcript, .fightScore])
         #expect(AnalysisSteps.expected(for: nil) == [.people, .scenes, .transcript])
+        #expect(AnalysisSteps.expected(for: .talkingHead) == [.transcript])
+    }
+
+    @Test("Talking Head misses only its transcript")
+    func talkingHeadTranscriptOnly() {
+        #expect(AnalysisSteps.missing(video: video(.talkingHead), report: report(), peopleCount: 0, passes: []) == [.transcript])
+        let done = report(hasTranscript: true, state: .upToDate)
+        #expect(AnalysisSteps.missing(video: video(.talkingHead), report: done, peopleCount: 0, passes: []).isEmpty)
+        var unusable = report(hasTranscript: true, state: .needsAnalysis)
+        unusable.transcriptUsable = false
+        #expect(AnalysisSteps.missing(video: video(.talkingHead), report: unusable, peopleCount: 0, passes: []) == [.transcript])
     }
 
     @Test("A fresh recording is missing every expected step")

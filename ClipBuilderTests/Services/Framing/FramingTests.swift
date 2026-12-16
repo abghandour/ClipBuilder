@@ -73,6 +73,7 @@ struct FramingTests {
         case .podcast: subjects = [.auto, .speakerFocus, .centerStage, .layout, .original]
         case .interview: subjects = [.speakerFocus, .centerStage, .layout, .auto, .original]
         case .screen: subjects = [.layout, .original]
+        case .talkingHead: subjects = [.centerStage, .original]
         case .recap, .other: subjects = [.speakerFocus, .layout, .original]
         }
         #expect(FramingMenu.allowed(type: type) == subjects)

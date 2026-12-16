@@ -47,7 +47,9 @@ struct RecipeShelf: View {
     /// A 10 s rough cut of this run with the settings on screen, run after a
     /// double-clicked recipe loads; nil turns that off.
     var preview: (() -> Void)? = nil
-    /// Why Preview cannot run now (no kept takes, a job running); nil when it can.
+    /// Why Preview cannot run now (no kept takes, a job running); nil when it
+    /// can. Read when the shelf is drawn, for the hint: `preview` itself
+    /// re-checks live state, since a load can finish after a job ends or starts.
     var previewBlocked: String? = nil
     static let previewSeconds: Double = 10
     @AppStorage("recipes.snapshotSource") private var snapshotSource: RecipeSnapshotSource = .profile
@@ -75,6 +77,24 @@ struct RecipeShelf: View {
     }
 
     private var recipes: [VideoRecipe] { store.videoRecipes }
+
+    /// The type of the run's footage, when every run video has the same one.
+    private var contextType: VideoType? {
+        VideoRecipes.contextType(runVideos)
+    }
+
+    private var runVideos: [VideoRecord] { store.videos.filter { runVideoIDs.contains($0.id) } }
+
+    /// The recipes the Load sheet lists: only those for the run's shared
+    /// video type; every recipe when there is none (docs/Recipe-Kinds-Plan.md).
+    private var pickable: [VideoRecipe] { VideoRecipes.picking(recipes, type: contextType) }
+
+    /// Adds the Talking Head starter to the profile and loads it.
+    private func addTalkingHeadStarter() {
+        guard !store.isWizardRunning,
+              let recipe = store.addStarterRecipe(named: RecipeStarters.talkingHeadName) else { return }
+        requestLoad(recipe)
+    }
     private var active: VideoRecipe? {
         _ = store.recipesRevision
         return store.activeRecipe(express: express)
@@ -198,6 +218,11 @@ struct RecipeShelf: View {
                 if let active {
                     if BuiltInItems.isBuiltIn(active) { BuiltInBadge() }
                     RecipeVersionBadges(recipe: active)
+                    if let type = contextType, !VideoRecipes.pickable(active, type: type) {
+                        Text("Not for \(type.label) videos").font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).fixedSize()
+                            .help("The recipe in use is made for other video types; Load Recipe lists the ones for \(type.label) videos")
+                    }
                 }
                 Spacer(minLength: Theme.spaceS)
                 if buttonsInHeader {
@@ -352,6 +377,14 @@ struct RecipeShelf: View {
         .disabled(recipes.isEmpty || store.isWizardRunning)
         .help(recipes.isEmpty ? "No recipes yet: save these settings as the first one"
               : "Pick a recipe, see what it sets, and load it")
+        if VideoRecipes.offersTalkingHeadStarter(type: contextType, recipes: recipes) {
+            Button(action: addTalkingHeadStarter) {
+                Label("Add Talking Head Recipe", systemImage: "plus.rectangle.on.rectangle").lineLimit(1).fixedSize()
+            }
+            .controlSize(buttonSize)
+            .disabled(!store.videoRecipesReady || store.isWizardRunning)
+            .help("Add the Talking Head starter recipe (captions and an AI title) to this profile and load it")
+        }
         if !handChanges.isEmpty || reference == nil || recipes.isEmpty {
             Button { saveSheet = .new } label: {
                 Label("Save as Recipe…", systemImage: "plus.rectangle.on.rectangle").lineLimit(1).fixedSize()
@@ -372,8 +405,11 @@ struct RecipeShelf: View {
     // MARK: - Load sheet
 
     private var shownRecipe: VideoRecipe? {
-        if let picked, let recipe = recipes.first(where: { $0.id == picked }) { return recipe }
-        return active ?? recipes.first
+        let list = pickable
+        if let picked, let recipe = list.first(where: { $0.id == picked }) { return recipe }
+        // The recipe in use only while it is for this type; else the newest that is.
+        if let active, VideoRecipes.pickable(active, type: contextType) { return active }
+        return list.first
     }
 
     /// One poster in the Load sheet: a click picks it, a double-click loads it.
@@ -414,22 +450,24 @@ struct RecipeShelf: View {
                 // One snapshot for the rows and the tiles: a Team Sync pull can
                 // drop a recipe while the sheet is open, and a live read could
                 // then be shorter than the indices the rows were built from.
-                let list = recipes
+                let type = contextType
+                let list = VideoRecipes.picking(recipes, type: type)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: Theme.spaceM) {
-                        ForEach(Array(RecipeShelfRows.rows(aspects: list.map(\.aspect)).enumerated()), id: \.offset) { _, row in
-                            switch row {
-                            case .wide(let index):
-                                // Landscape across all three columns.
-                                loadTile(list[index], fitting: CGSize(width: rowWidth, height: rowWidth / max(list[index].aspect, 0.1)))
-                            case .tiles(let indices):
-                                HStack(alignment: .top, spacing: Theme.spaceS) {
-                                    ForEach(indices, id: \.self) { index in
-                                        loadTile(list[index], fitting: CGSize(width: tileWidth, height: tileWidth * 16 / 9))
-                                    }
-                                }
+                        // Only recipes for the run's video type; with no shared type, all of them.
+                        // Only videos this page knows: the notice needs one to offer the type control.
+                        if type == nil, case let videos = runVideos, !videos.isEmpty {
+                            RecipeTypeFilterNotice(videos: videos)
+                        }
+                        if let type {
+                            if list.isEmpty {
+                                RecipeNoMatchView(type: type, leaving: { loadSheet = false },
+                                                  addedStarter: { picked = $0.id })
+                            } else {
+                                SectionLabel("For \(type.label) videos")
                             }
                         }
+                        posterRows(list, tileWidth: tileWidth, rowWidth: rowWidth)
                     }
                     .padding(2)
                 }
@@ -456,6 +494,24 @@ struct RecipeShelf: View {
                isPresented: pendingBinding, presenting: pendingLoad, actions: pendingActions, message: pendingMessage)
     }
 
+    /// Posters in rows: three to a row, a wide one across the row.
+    @ViewBuilder
+    private func posterRows(_ list: [VideoRecipe], tileWidth: CGFloat, rowWidth: CGFloat) -> some View {
+        ForEach(Array(RecipeShelfRows.rows(aspects: list.map(\.aspect)).enumerated()), id: \.offset) { _, row in
+            switch row {
+            case .wide(let index):
+                // Landscape across all three columns.
+                loadTile(list[index], fitting: CGSize(width: rowWidth, height: rowWidth / max(list[index].aspect, 0.1)))
+            case .tiles(let indices):
+                HStack(alignment: .top, spacing: Theme.spaceS) {
+                    ForEach(indices, id: \.self) { index in
+                        loadTile(list[index], fitting: CGSize(width: tileWidth, height: tileWidth * 16 / 9))
+                    }
+                }
+            }
+        }
+    }
+
     /// The right column: what the shown recipe would set, before anything changes.
     private func review(_ recipe: VideoRecipe) -> some View {
         let load = loading(recipe)
@@ -464,6 +520,9 @@ struct RecipeShelf: View {
             (comparedKeys?.contains($0) ?? true) && RecipeFields.askable($0, recipe.settings[$0])
         }
         return VStack(alignment: .leading, spacing: Theme.spaceS) {
+            // The recipe step by step through the reel, on the sheet's snapshot footage.
+            RecipeStepPreview(recipe: recipe, source: snapshotSource, runVideoIDs: runVideoIDs,
+                              fitting: CGSize(width: 220, height: 260))
             RecipeCard(recipe: recipe, express: express, comparedKeys: comparedKeys)
             if recipe.id == active?.id {
                 Label("In use", systemImage: "checkmark.circle.fill").font(.caption.weight(.semibold))
@@ -590,8 +649,12 @@ struct RecipeShelf: View {
         let write = write
         let store = store
         let fill = fill
+        // What the design says each slot should hold ("a 3–7 word hook…").
+        let slotHints = OverlayTextFill.template(named: template, in: OverlayTemplateStore.list())
+            .map { WizardFixedOverlay.dynamicHints(in: $0.composition) }
         fill.task = Task { @MainActor in
-            let texts = await store.inferOverlayTexts(template: template, design: design, hints: hints, videoIDs: videoIDs)
+            let texts = await store.inferOverlayTexts(template: template, design: design, hints: hints,
+                                                      slotHints: slotHints, videoIDs: videoIDs)
             // A later load, a reset, leaving, or other footage cancelled it: these words are stale.
             guard !Task.isCancelled else { return }
             fill.task = nil
@@ -610,10 +673,12 @@ struct RecipeShelf: View {
 
     /// Preview once the wizard holds the new settings.
     private func runPreview() {
-        guard let preview, previewBlocked == nil, !store.isWizardRunning else { return }
+        // `previewBlocked` is this view's copy from when it was drawn, and an
+        // overlay fill may have awaited since; `preview` checks the live state.
+        guard let preview, !store.isWizardRunning else { return }
         Task { @MainActor in
             await Task.yield()
-            guard previewBlocked == nil, !store.isWizardRunning else { return }
+            guard !store.isWizardRunning else { return }
             preview()
         }
     }
@@ -695,8 +760,8 @@ struct RecipeVersionBadges: View {
                 Text("Team").font(.badge).lineLimit(1).fixedSize().padding(.horizontal, 5).padding(.vertical, 1)
                     .background(Color.blue.opacity(0.2), in: RoundedRectangle(cornerRadius: Theme.chipRadius))
             }
-            if let kind = recipe.kind, !kind.isEmpty {
-                Text(kind).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if let kinds = recipe.kindsLabel {
+                Text(kinds).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
         }
     }

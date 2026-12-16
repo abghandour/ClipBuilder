@@ -323,7 +323,7 @@ struct PGPreferredTests {
         let legacy = try JSONDecoder().decode(CaptionStyle.self, from: Data("{}".utf8))
         #expect(!legacy.resolvedFixedReveal && !legacy.resolvedHighlightHold)
         #expect(legacy.resolvedLineSpacing == nil && legacy.resolvedWordSpacing == nil)
-        for preset in CaptionPresets.styles where preset.name != "PG Preferred" {
+        for preset in CaptionPresets.styles where !["PG Preferred", CaptionPresets.talkingHeadName].contains(preset.name) {
             let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(preset.style)) as? [String: Any])
             #expect(keys.allSatisfy { object[$0] == nil })
         }

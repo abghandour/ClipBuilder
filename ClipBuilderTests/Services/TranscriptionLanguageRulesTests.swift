@@ -27,6 +27,22 @@ struct TranscriptionLanguageRulesTests {
         #expect(TranscriptionLanguageRules.sampleLength(windows) == 40)
     }
 
+    @Test func thinCachedTranscriptIsNotReused() {
+        var video = Fixtures.video()
+        video.duration = 300
+        video.languageSource = VideoLanguage.Source.detected.rawValue
+        let thin = [TranscriptSegment(start: 0, end: 5, text: "hi", words: nil)]
+        let full = [TranscriptSegment(start: 0, end: 200, text: "talk", words: nil)]
+        #expect(!TranscriptionLanguageRules.transcriptUsable(segments: [], language: "en", video: video))
+        #expect(!TranscriptionLanguageRules.transcriptUsable(segments: thin, language: "en", video: video))
+        #expect(TranscriptionLanguageRules.transcriptUsable(segments: full, language: "en", video: video))
+        // A language the user chose rejects a cache in another one.
+        video.language = "pt-BR"
+        video.languageSource = VideoLanguage.Source.user.rawValue
+        #expect(!TranscriptionLanguageRules.transcriptUsable(segments: full, language: "en", video: video))
+        #expect(TranscriptionLanguageRules.transcriptUsable(segments: full, language: "pt", video: video))
+    }
+
     @Test func storedTranscriptUsability() {
         var video = Fixtures.video()
         video.duration = 258
@@ -86,5 +102,16 @@ struct TranscriptionLanguageRulesTests {
         #expect(abs(TranscriptionLanguageRules.coverage(segments: full, duration: 300) - 250 / 300) < 0.0001)
         #expect(!TranscriptionLanguageRules.shouldRetryInOtherLanguages(coverage: 250 / 300, duration: 300))
         #expect(TranscriptionLanguageRules.coverage(segments: [], duration: 0) == 0)
+    }
+
+    @Test func unusableReasonNamesALanguageMismatchOnlyWhenThereIsOne() {
+        var video = Fixtures.video()
+        video.duration = 300
+        video.language = "en-US"
+        video.languageSource = VideoLanguage.Source.user.rawValue
+        #expect(TranscriptionLanguageRules.unusableReason(transcriptLanguage: "en", video: video).contains("too little"))
+        #expect(TranscriptionLanguageRules.unusableReason(transcriptLanguage: "pt", video: video).contains("Transcribe again to match"))
+        video.languageSource = VideoLanguage.Source.detected.rawValue
+        #expect(TranscriptionLanguageRules.unusableReason(transcriptLanguage: "pt", video: video).contains("too little"))
     }
 }

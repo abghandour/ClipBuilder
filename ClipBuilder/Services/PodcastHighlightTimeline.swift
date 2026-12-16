@@ -19,7 +19,9 @@ enum PodcastHighlightTimeline {
             segments: segments, tiles: tiles, scenes: scenes, threshold: threshold, instructions: options.brollInstructions) : []
         builder.document = PodcastRecipeTimeline.build(subject: Framing.Subject.legacy(candidate.framing), video: video,
             range: candidate.sourceStart...candidate.sourceEnd, sourceScene: sourceScene,
-            turns: turns, roster: roster, layouts: layouts, settings: settings, options: options, hasBRoll: !cuts.isEmpty,
+            turns: turns, roster: roster, layouts: layouts, settings: settings, options: options,
+            // VIP focus breaks away only for B-roll that is really set (`requestsBRollBreaks`).
+            hasBRoll: !cuts.isEmpty && options.requestsBRollBreaks,
             brollCuts: cuts, scenes: scenes, people: people, tagText: tagText,
             captionStyle: profile.renderCaptionStyle(id: options.captionStyleID), profile: profile, imageAspects: imageAspects)
         if builder.document.videoTrack.contains(where: { $0.framingPlan?.isComposed == true }) { return builder.document }

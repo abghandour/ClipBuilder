@@ -14,6 +14,15 @@ nonisolated struct ProfileEditingDefaults: Codable, Sendable, Hashable {
     var commentaryVoice: String?
     /// ElevenLabs voice id to the footage a clone made here was cloned from.
     var clonedVoiceSources: [String: ClonedVoiceSource]?
+    /// Generate warns when a transcript whose words reach the reel is not
+    /// reviewed (docs/Talking-Head-Plan.md, 2d). Nil = on.
+    var warnUnreviewedTranscripts: Bool?
+
+    /// The Settings toggle's value: nil reads as on, and on is stored as nil.
+    var warnsUnreviewedTranscripts: Bool {
+        get { warnUnreviewedTranscripts ?? true }
+        set { warnUnreviewedTranscripts = newValue ? nil : false }
+    }
 
     enum CodingKeys: String, CodingKey {
         case transitions, podcast, footage
@@ -22,6 +31,7 @@ nonisolated struct ProfileEditingDefaults: Codable, Sendable, Hashable {
         case voiceOwners = "voice_owners"
         case commentaryVoice = "commentary_voice"
         case clonedVoiceSources = "cloned_voice_sources"
+        case warnUnreviewedTranscripts = "warn_unreviewed_transcripts"
     }
 
     init() {}
@@ -44,6 +54,7 @@ nonisolated struct ProfileEditingDefaults: Codable, Sendable, Hashable {
         // Entry by entry, so one bad entry never drops the others.
         clonedVoiceSources = (try? container.decodeIfPresent([String: LenientSource].self, forKey: .clonedVoiceSources))?
             .compactMapValues(\.value)
+        warnUnreviewedTranscripts = try? container.decodeIfPresent(Bool.self, forKey: .warnUnreviewedTranscripts)
     }
 }
 

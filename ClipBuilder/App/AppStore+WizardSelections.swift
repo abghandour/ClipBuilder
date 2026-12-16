@@ -46,7 +46,10 @@ extension AppStore {
                 let scenes = try await database.scenesForSavedPlans(takes.map(\.plan), projectID: selection.projectID)
                 let transcriptIDs = try await database.videoIDsWithOriginalTranscripts()
                 let transcriptsAvailable = !transcriptIDs.isDisjoint(with: scenes.map(\.videoID))
-                let options = options ?? wizardSelectionRenderOptions(transcriptsAvailable: transcriptsAvailable)
+                // The selection's spoken language is left out of the project's dub languages.
+                let sceneVideoIDs = Set(scenes.map(\.videoID))
+                let options = options ?? wizardSelectionRenderOptions(transcriptsAvailable: transcriptsAvailable,
+                                                                      videos: videos.filter { sceneVideoIDs.contains($0.id) })
                 guard generation == profileGeneration, activeProjectID == projectID,
                       !isWizardRunning, !Task.isCancelled else { return }
                 wizardSelectionSaveTask = nil
@@ -87,7 +90,13 @@ extension AppStore {
     }
 
     func renameWizardSelection(_ id: Int64, name: String) {
-        guard let database else { return }
+        // The database ignores an empty name; the list must not show one.
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let database, !name.isEmpty else { return }
+        // Fields bound to the list read the new name at once; the write follows.
+        if let index = wizardSelections.firstIndex(where: { $0.id == id }) {
+            wizardSelections[index].selection.name = name
+        }
         enqueueWizardSelectionSave { try await database.renameWizardSelection(id: id, name: name) }
     }
 
@@ -204,9 +213,14 @@ extension AppStore {
     }
 
     /// The page and Outputs reopen saved selections with the same step-2 defaults.
-    func wizardSelectionRenderOptions(transcriptsAvailable: Bool) -> WizardOptions {
+    /// `videos`: the selection's source videos, whose spoken language a dub
+    /// that follows the project leaves out.
+    func wizardSelectionRenderOptions(transcriptsAvailable: Bool, videos: [VideoRecord] = []) -> WizardOptions {
+        let languages = projectLanguages
         var options = Self.wizardOptionsFromForm(transcriptsAvailable: transcriptsAvailable,
-                                                 profileDubLanguage: editingDefaults.footage.dubLanguage)
+                                                 profileDubLanguages: editingDefaults.footage.profileDubLanguages,
+                                                 projectLanguages: languages,
+                                                 spoken: runSpokenLanguages(videos: videos, languages: languages))
         let copied = AISettingsJSON.decode(WizardOptions.self,
             UserDefaults.standard.string(forKey: AISettingsPreferences.snapshotKey))
         options.renderSettings = WizardDefaults.resolvedRenderSettings(run: nil, copied: copied,
@@ -221,6 +235,8 @@ extension AppStore {
     func findWizardMoments(options: WizardOptions, selectionID: Int64? = nil, note: String? = nil,
                            presentReview: Bool = true) {
         guard let database, let projectID = options.projectID ?? activeProjectID, !isWizardRunning else { return }
+        // The Talking Head job writes selection rows too.
+        if let refusal = wizardGenerateRefusal() { presentNotice("Find moments", refusal); return }
         let profile = activeProfile
         let generation = profileGeneration
         let wizard = wizard

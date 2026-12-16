@@ -117,35 +117,40 @@ extension AppStore {
                         speech: DubPreparation.Speech? = nil) -> Bool {
         guard review.profileGeneration == profileGeneration else { return false }
         guard canApplyDubReview(review) else { return false }
-        if review.prepared.lines.contains(where: { $0.draft == true }) {
+        if review.languages.contains(where: { $0.lines.contains { $0.draft == true } }) {
             let database = database
             let generation = profileGeneration
             let project = activeProject
-            let finalJobID = jobs.start(.dub, title: "Finalize dub", project: project, profileGeneration: generation,
+            let finalJobID = jobs.start(.dub, title: review.isMultiLanguage ? "Finalize dubs" : "Finalize dub",
+                       project: project, profileGeneration: generation,
                        subjectID: "apply-\(jobID)", cleanup: { [weak self] in
                 // Also covers Stop before the job body starts.
                 if case .render(let id) = review.target { self?.dubReviews.cancel(id) }
             }) { [self] log in
-                let prepared = try await ElevenLabsDubUsage.withLogging(enabled: true, log: log) {
-                    try await DubPreparation.finalize(review.prepared, database: database, speech: speech, log: log)
+                var finalized = review
+                for prepared in review.languages where prepared.lines.contains(where: { $0.draft == true }) {
+                    let done = try await ElevenLabsDubUsage.withLogging(enabled: true, log: log) {
+                        try await DubPreparation.finalize(prepared, database: database, speech: speech, log: log)
+                    }
+                    try Task.checkCancellation()
+                    finalized.replace(done)
                 }
+                guard profileGeneration == generation, self.database === database,
+                      canApplyDubReview(review) else { throw CancellationError() }
+                if let database { try await database.rememberDubReview(finalized.languages.flatMap(\.lines)) }
                 try Task.checkCancellation()
                 guard profileGeneration == generation, self.database === database,
                       canApplyDubReview(review) else { throw CancellationError() }
-                if let database { try await database.rememberDubReview(prepared.lines) }
-                try Task.checkCancellation()
-                guard profileGeneration == generation, self.database === database,
-                      canApplyDubReview(review) else { throw CancellationError() }
-                commitDubReview(review, prepared: prepared, remember: remember)
+                commitDubReview(finalized, remember: remember)
                 return nil
             }
             if case .render(let id) = review.target { dubReviews.finalizing(id, jobID: finalJobID) }
             jobs.markReviewed(jobID)
             return true
         }
-        commitDubReview(review, prepared: review.prepared, remember: remember)
+        commitDubReview(review, remember: remember)
         if let database {
-            let lines = review.prepared.lines
+            let lines = review.languages.flatMap(\.lines)
             jobs.start(.dub, title: "Save reviewed dub", project: activeProject, profileGeneration: profileGeneration) { _ in
                 try await database.rememberDubReview(lines)
                 return nil
@@ -169,27 +174,40 @@ extension AppStore {
         }
     }
 
-    private func commitDubReview(_ review: DubReview, prepared: DubPreparation.Prepared, remember: Bool) {
+    private func commitDubReview(_ review: DubReview, remember: Bool) {
         switch review.target {
         case .builder:
-            builder.setDub(settings: prepared.settings, lines: prepared.lines)
+            builder.setDub(settings: review.prepared.settings, lines: review.prepared.lines)
         case .render(let id):
-            dubReviews.apply(id, prepared: prepared)
+            dubReviews.apply(id, review: review)
         case .beforeRender:
             break
         }
         // Accepted once: Generate does not ask again until the transcript has new text.
         if let path = database?.path {
-            let lines = prepared.lines
+            let lines = review.languages.flatMap(\.lines)
+            let overlay = review.overlay
             Task.detached {
-                do { try DubAcceptance.remember(lines, file: DubAcceptance.file(database: path)) }
+                do {
+                    try DubAcceptance.remember(lines, file: DubAcceptance.file(database: path))
+                    // Edited overlay words are what the next Generate uses.
+                    if let overlay {
+                        for (code, texts) in overlay.byLanguage {
+                            try DubOverlayTranslation.remember(originals: overlay.originals, translations: texts,
+                                                               language: code, file: DubOverlayTranslation.file(database: path))
+                        }
+                    }
+                }
                 catch { await ErrorLog.record("Dub review", "Could not remember the accepted dub: \(error.localizedDescription)") }
             }
         }
         if remember {
             var editing = editingDefaults
             var voices = editing.dubVoices ?? [:]
-            for (speaker, voice) in prepared.settings.voices { voices[speaker] = voice }
+            // The first language's voices win for a speaker heard in several.
+            for prepared in review.languages.reversed() {
+                for (speaker, voice) in prepared.settings.voices { voices[speaker] = voice }
+            }
             editing.dubVoices = voices
             activeProfile.editing = editing
             saveActiveProfile()

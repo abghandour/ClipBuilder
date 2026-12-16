@@ -31,15 +31,23 @@ nonisolated enum SpeakerFeatures {
         let filterbank = melFilterbank()
         let dct = dctMatrix()
         var fft = FFTSetup(length: 512)
+        // Speech ranges come from the transcript and can overrun the audio
+        // by a few frames: clamp to what the file holds.
+        let length = Double(file.length) / rate
         for range in speech {
-            var start = range.lowerBound
-            while start + windowSeconds * 0.6 <= range.upperBound {
+            var start = max(0, range.lowerBound)
+            let upper = min(range.upperBound, length)
+            while start + windowSeconds * 0.6 <= upper {
                 try Task.checkCancellation()
-                let end = min(range.upperBound, start + windowSeconds)
+                let end = min(upper, start + windowSeconds)
                 let frames = AVAudioFrameCount(((end - start) * rate).rounded())
                 guard frames > AVAudioFrameCount(frameLength), let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames) else { break }
-                file.framePosition = AVAudioFramePosition(start * rate)
-                try file.read(into: buffer, frameCount: frames)
+                let position = AVAudioFramePosition(start * rate)
+                guard position < file.length else { break }
+                file.framePosition = position
+                // Clamped as 64-bit before narrowing: a long file's remaining
+                // frames can exceed UInt32 and would trap in the conversion.
+                try file.read(into: buffer, frameCount: AVAudioFrameCount(min(AVAudioFramePosition(frames), file.length - position)))
                 if let vector = features(buffer, resampleScale: scale, filterbank: filterbank, dct: dct, fft: &fft) {
                     result.append(Window(start: start, end: end, vector: vector))
                 }

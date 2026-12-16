@@ -99,11 +99,31 @@ nonisolated enum TranscriptionLanguageRules {
                                       video: video, requiredLanguage: requiredLanguage)
     }
 
+    /// The same rule for a recognizer result kept on disk: a thin or
+    /// wrong-language cache must not stand in for a new recognition.
+    static func transcriptUsable(segments: [TranscriptSegment], language: String, video: VideoRecord) -> Bool {
+        guard !segments.isEmpty else { return false }
+        return transcriptUsable(language: language, spokenSeconds: segments.reduce(0) { $0 + max(0, $1.end - $1.start) },
+                                video: video)
+    }
+
     static func transcriptUsable(rows: [TranscriptRow], video: VideoRecord) -> Bool {
         let originals = rows.filter { !$0.isTranslation }
         guard !originals.isEmpty else { return false }
         return transcriptUsable(language: originals.first?.language,
                                 spokenSeconds: originals.reduce(0) { $0 + max(0, $1.endTime - $1.startTime) }, video: video)
+    }
+
+    /// Why a stored transcript is not usable, for the preview pane: a
+    /// language mismatch only when the user chose another language than the
+    /// rows are in (the rule `transcriptUsable` applies), otherwise too thin.
+    static func unusableReason(transcriptLanguage: String?, video: VideoRecord) -> String {
+        if video.languageSource == VideoLanguage.Source.user.rawValue,
+           let chosen = video.language, !chosen.isEmpty, let stored = transcriptLanguage, !stored.isEmpty,
+           Locale(identifier: chosen).language.languageCode != Locale(identifier: stored).language.languageCode {
+            return "The transcript is in \(VideoLanguage.name(stored)); this video is \(VideoLanguage.name(chosen)). Transcribe again to match."
+        }
+        return "The transcript covers too little of the recording to have followed the speech. Transcribe again."
     }
 
     private static func format(_ seconds: Double) -> String {

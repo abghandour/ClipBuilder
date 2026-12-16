@@ -35,6 +35,19 @@ struct WizardPlanRulesTests {
         #expect(result.exceededTarget)
     }
 
+    @Test func podcastOpeningTurnStartingAfterTheSceneStillKeepsTheAnswer() {
+        let result = WizardPlanRules.podcastExchangeCuts(scene: 100...131, sentenceEnds: [106, 112, 120, 125],
+            turns: podcastTurns(start: 100.2, answer: 112), proposed: [100...104], targetSeconds: 10)
+        #expect(result.cuts == [100...120])
+        #expect(result.exceededTarget)
+    }
+
+    @Test func beatSnapPicksTheNearestEarlierBeat() {
+        #expect(WizardPlanRules.beatSnapTarget(boundary: 10, beats: [10.05, 9.85, 9.5]) == 9.85)
+        #expect(WizardPlanRules.beatSnapTarget(boundary: 10, beats: [10.05, 9.99, 9.6]) == nil)
+        #expect(WizardPlanRules.beatSnapTarget(boundary: 10, beats: [.nan, 9.7]) == 9.7)
+    }
+
     @Test func podcastMissingOrSingleSpeakerFallsBackToFirstSentence() {
         let single = [SpeakerTurn(videoID: 1, start: 100, end: 131, cluster: 0, confidence: 1)]
         for turns in [[], single] {
@@ -367,6 +380,18 @@ extension WizardPlanRulesTests {
         #expect(result.clips[0].overlayAccent == nil && result.clips[0].overlayAnimation == nil)
         #expect(result.clips[0].speakerIntroductions == clip.speakerIntroductions)
         #expect(clip.overlayStyle == "banner")
+    }
+
+    @Test func overlayStyleKeepsAutomaticLowerThirdsUnlessPinned() {
+        var clip = Fixtures.planClip()
+        clip.textOverlay = "Alice"
+        clip.overlayStyle = "lower-third"
+        clip.overlayAnimation = "slide_left"
+        let plan = Fixtures.plan(clips: [clip])
+        let kept = WizardPlanRules.overlayStyle(plan: plan, style: "impact")
+        #expect(kept.clips[0].overlayStyle == "lower-third" && kept.clips[0].overlayAnimation == "slide_left")
+        let pinned = WizardPlanRules.overlayStyle(plan: plan, style: "Saved template", overridesLowerThirds: true)
+        #expect(pinned.clips[0].overlayStyle == "Saved template")
     }
 }
 

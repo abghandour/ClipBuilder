@@ -91,6 +91,9 @@ nonisolated enum AnalysisStepPresentation {
             if input.report.hasRun, input.qaCount > 0 {
                 return Chip(step: step, state: .done, title: "\(input.qaCount) Q&A", help: "\(input.qaCount) Q&A exchanges")
             }
+            if input.report.hasRun, !missing {
+                return Chip(step: step, state: .done, title: "No Q&A", help: "The Q&A pass ran and found no exchanges")
+            }
             return Chip(step: step, state: .missing, title: "Q&A",
                         help: input.report.hasTranscript ? "Exchanges not grouped yet. Click to group them."
                             : "Exchanges are grouped from the transcript. Click to transcribe and group them.")

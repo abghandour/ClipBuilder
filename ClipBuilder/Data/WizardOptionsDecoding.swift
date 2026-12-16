@@ -34,6 +34,8 @@ nonisolated extension WizardOptions {
         captionStyleID = try values.decodeIfPresent(String.self, forKey: .captionStyleID)
         captionLanguage = try values.decodeIfPresent(String.self, forKey: .captionLanguage)
         dubLanguage = try values.decodeIfPresent(String.self, forKey: .dubLanguage)
+        dubLanguages = try? values.decodeIfPresent([String].self, forKey: .dubLanguages)
+        dubLanguagesFrom = try? values.decodeIfPresent(String.self, forKey: .dubLanguagesFrom)
         lipSync = try values.decodeIfPresent(Bool.self, forKey: .lipSync)
         workflow = try values.decodeIfPresent(WizardWorkflow.self, forKey: .workflow)
         muteSource = try values.decodeIfPresent(Bool.self, forKey: .muteSource) ?? muteSource
@@ -109,6 +111,12 @@ nonisolated extension WizardOptions {
         // Encoded since music tracks were added but never read back: a
         // recipe's or a saved run's track was dropped.
         musicTrack = try values.decodeIfPresent(String.self, forKey: .musicTrack)
+        // Also encoded but never read back: a reopened or pasted run lost its
+        // overlay look and reviewed B-roll.
+        overlayStyle = try values.decodeIfPresent(String.self, forKey: .overlayStyle)
+        overlayAnimation = try values.decodeIfPresent(String.self, forKey: .overlayAnimation)
+        overlayPlacement = try values.decodeIfPresent(String.self, forKey: .overlayPlacement)
+        manualBRoll = try values.decodeIfPresent(Bool.self, forKey: .manualBRoll)
         fixedOverlayTemplate = try values.decodeIfPresent(String.self, forKey: .fixedOverlayTemplate)
         fixedOverlayStart = try values.decodeIfPresent(Double.self, forKey: .fixedOverlayStart)
         fixedOverlayDuration = try values.decodeIfPresent(Double.self, forKey: .fixedOverlayDuration)
@@ -123,6 +131,8 @@ nonisolated extension WizardOptions {
         }
         fixedOverlayEdits = try values.decodeIfPresent(OverlayEdits.self, forKey: .fixedOverlayEdits)
         fixedOverlayAvoidOverlap = try values.decodeIfPresent(Bool.self, forKey: .fixedOverlayAvoidOverlap)
+        trimEdges = try? values.decodeIfPresent(Bool.self, forKey: .trimEdges)
+        overlayTextLanguage = try? values.decodeIfPresent(String.self, forKey: .overlayTextLanguage)
         introBumperPath = try values.decodeIfPresent(String.self, forKey: .introBumperPath)
         outroBumperPath = try values.decodeIfPresent(String.self, forKey: .outroBumperPath)
         watermarkOverlayTemplate = try values.decodeIfPresent(String.self, forKey: .watermarkOverlayTemplate)

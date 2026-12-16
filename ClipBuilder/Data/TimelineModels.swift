@@ -1629,6 +1629,10 @@ nonisolated struct TextOverlayItem: Codable, Sendable, Equatable, Identifiable {
     /// Overlay-template flag: the AI Wizard may replace this text with its
     /// own copy. Meaningless on timeline overlays.
     var isDynamic: Bool = false
+    /// Template-only: what a replaceable text should say, for the model
+    /// that writes it ("a 3–7 word all-caps hook…"). Nil leaves the example
+    /// text as the only guide.
+    var hint: String?
     /// Whole-element opacity (text, outline, shadow, and box together);
     /// boxOpacity stays the background box's own alpha.
     var opacity: Double = 1
@@ -1689,6 +1693,7 @@ nonisolated struct TextOverlayItem: Codable, Sendable, Equatable, Identifiable {
         case lockedWidth = "locked_width"
         case provenance
         case animation
+        case hint
     }
 
     init(text: String = "", startTime: Double = 0, endTime: Double = 3) {
@@ -1740,11 +1745,13 @@ nonisolated struct TextOverlayItem: Codable, Sendable, Equatable, Identifiable {
         lockedWidth = try container.decodeIfPresent(Bool.self, forKey: .lockedWidth)
         provenance = try container.decodeIfPresent(StoryProvenance.self, forKey: .provenance)
         animation = try container.decodeIfPresent(String.self, forKey: .animation)
+        hint = try container.decodeIfPresent(String.self, forKey: .hint)
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encodeIfPresent(animation, forKey: .animation)
+        try container.encodeIfPresent(hint, forKey: .hint)
         try container.encodeIfPresent(fontOverride, forKey: .fontOverride)
         try container.encodeIfPresent(decor, forKey: .decor)
         try container.encodeIfPresent(sharedStyleID, forKey: .sharedStyleID)
@@ -1814,6 +1821,7 @@ nonisolated struct TextOverlayItem: Codable, Sendable, Equatable, Identifiable {
             // Resolved so nil and the default compare equal, as they render.
             && lhs.resolvedWordsPerLine == rhs.resolvedWordsPerLine
             && lhs.provenance == rhs.provenance
+            && lhs.hint == rhs.hint
     }
 
     var id: UUID { uid }

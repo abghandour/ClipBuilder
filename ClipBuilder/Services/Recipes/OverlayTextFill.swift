@@ -79,13 +79,21 @@ nonisolated enum OverlayTextFill {
         var isEmpty: Bool { fights.isEmpty && people.isEmpty && transcript.isEmpty && title.isEmpty }
     }
 
-    static func prompt(template: String, design: [String], hints: [String], footage: [Footage]) -> String {
+    /// `hints` are words the user typed before; `slotHints` what the design
+    /// says each slot should hold, one per slot (nil for none).
+    static func prompt(template: String, design: [String], hints: [String], slotHints: [String?] = [],
+                       footage: [Footage]) -> String {
         var lines = [
             "Write the on-screen title texts for a short video made from the footage below.",
             "The title design is \"\(template)\". It has \(design.count) text slot(s). Each slot shows an example from another video:",
         ]
         for (index, text) in design.enumerated() {
-            lines.append("  \(index + 1). \"\(text.replacingOccurrences(of: "\n", with: "\\n"))\"")
+            var line = "  \(index + 1). \"\(text.replacingOccurrences(of: "\n", with: "\\n"))\""
+            if let hint = slotHints.indices.contains(index) ? slotHints[index] : nil,
+               !hint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                line += " (write \(hint))"
+            }
+            lines.append(line)
         }
         lines += [
             "Write new words for each slot that fit THIS footage, in the same role as the example (a first name stays a first name, a headline stays a headline), with the same letter case and line breaks (\\n), and about the same length.",

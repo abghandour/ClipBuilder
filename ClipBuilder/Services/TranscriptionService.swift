@@ -103,7 +103,9 @@ actor TranscriptionService {
             guard let data = try? Data(contentsOf: url),
                   let cached = try? JSONDecoder().decode(CachedTranscript.self, from: data),
                   cached.provider == engineProvider, cached.model == engineModel,
-                  !cached.translate, !cached.segments.isEmpty else { continue }
+                  !cached.translate, !cached.segments.isEmpty,
+                  TranscriptionLanguageRules.transcriptUsable(segments: cached.segments, language: cached.detectedLanguage,
+                                                              video: video) else { continue }
             if let language, ElevenLabsScribe.languageHint(cached.language) != language { continue }
             return cached
         }
@@ -153,7 +155,8 @@ actor TranscriptionService {
         } ?? false
         let segments: [TranscriptSegment]
         let transcriptionKey: String
-        if stored.isEmpty || otherLanguage {
+        // Thin stored rows were rejected by the caller too.
+        if stored.isEmpty || otherLanguage || !TranscriptionLanguageRules.transcriptUsable(rows: stored, video: video) {
             // The cache holds the recognizer's times; precise timing is
             // applied to what gets stored, so the setting can change later.
             let refined = try await refineTiming(cached.segments, language: cached.detectedLanguage, video: video, log: log)
@@ -333,9 +336,10 @@ actor TranscriptionService {
 
         // An empty cached set (older builds cached silent runs) is not a
         // transcript: ignore it and recognize again.
+        // A thin one is the result the "Transcribe again" asks to replace.
         if !force, let data = try? Data(contentsOf: cacheURL),
            let cached = try? JSONDecoder().decode(CachedTranscript.self, from: data),
-           !cached.segments.isEmpty {
+           TranscriptionLanguageRules.transcriptUsable(segments: cached.segments, language: cached.detectedLanguage, video: video) {
             return try await restore(cached, video: video, database: database, log: log)
         }
 

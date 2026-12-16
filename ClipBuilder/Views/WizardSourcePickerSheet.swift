@@ -118,7 +118,7 @@ struct WizardSourcePickerSheet: View {
                                     .controlSize(.small)
                                     .disabled(selectedRunIDs.isEmpty)
                             }
-                            if store.analysisRuns.isEmpty {
+                            if store.localAnalysisRuns.isEmpty {
                                 Text("No analyze batches are available yet.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)

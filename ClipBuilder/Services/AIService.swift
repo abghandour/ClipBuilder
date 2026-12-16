@@ -456,7 +456,8 @@ actor AIService {
                                   model: candidate.model.map { resolvedModels[$0] ?? $0 }
                                       ?? AICatalog.provider(candidate.provider)?.defaultModel,
                                   task: task, fellBack: index > 0,
-                                  duration: (ContinuousClock.now - started).seconds)
+                                  duration: (ContinuousClock.now - started).seconds,
+                                  usedNativeVideo: candidateVideo != nil)
                 AIRunCapture.current?.append(response.provenance, prompt: prompt)
                 return response
             } catch let error as AIError {

@@ -32,9 +32,9 @@ nonisolated struct WizardBatchTakes: Sendable {
     var tagFields: [PersonTagField]
 }
 
-/// A batch made from the Neo tab: its reels show on the tab, not in the
+/// A batch made from the Nano tab: its reels show on the tab, not in the
 /// results sheet, and its rough cuts come back to it.
-struct NeoBatch {
+struct NanoBatch {
     static let namespace = "neo"
     var onReels: @MainActor ([GeneratedVideoRecord]) -> Void
 }
@@ -93,12 +93,17 @@ extension AppStore {
                              highlight: WizardHighlightCapture? = nil,
                              mode: WizardBatchMode = .render,
                              roughCutOverlays: RoughCutOverlays? = nil,
-                             neo: NeoBatch? = nil,
+                             nano: NanoBatch? = nil,
+                             languages: [LanguageTarget]? = nil,
                              onResults: @escaping @MainActor () -> Void = {}) {
-        guard let database, !isWizardRunning else { return }
-        // Neo stamps its own recipe.
-        let options = neo == nil ? stampingRecipe(options, express: source == .express) : options
-        let namespace = neo != nil ? NeoBatch.namespace
+        guard let database else { return }
+        if let refusal = wizardGenerateRefusal() {
+            presentNotice(mode == .render ? "Generate" : "Wait a moment", refusal)
+            return
+        }
+        // Nano stamps its own recipe.
+        let options = nano == nil ? stampingRecipe(options, express: source == .express) : options
+        let namespace = nano != nil ? NanoBatch.namespace
             : source == .express ? WizardAssistant.expressNamespace : WizardAssistant.fullNamespace
         switch mode {
         case .openInEditor:
@@ -126,11 +131,15 @@ extension AppStore {
                                                              overlays: roughCutOverlays, maxSeconds: seconds), renderCuts: true)
             return
         case .render:
-            break
+            // A rough cut, Open in Editor or dub review still preparing this
+            // project's takes writes the same rows (camera focus, combine).
+            guard !isWizardBatchJobRunning(projectID: projectID) else { return }
         }
         let profile = activeProfile
         let generation = profileGeneration
         let wizard = wizard
+        // Every language the options ask for, unless the caller picked some.
+        let languageTargets = languages ?? LanguageTarget.all(for: options)
         beginWizardSelectionWork(projectID: projectID, stage: "Making reel 1", options: options)
         let timings = WizardTiming.Collector()
         let batchStarted = ContinuousClock.now
@@ -182,7 +191,7 @@ extension AppStore {
                         }
                         return try await wizard.makeReel(take: takes[index], options: renderOptions, profile: profile,
                             database: database, batchID: batches[index], tagTextPrepared: true,
-                            preparedTagFields: preparedTagFields, deferFinish: true,
+                            preparedTagFields: preparedTagFields, deferFinish: true, languages: languageTargets,
                             emit: sink(group: "Reel \(index + 1) of \(count)", stage: stage))
                     }, finishEmit: { index, line in
                         sink(group: "Reel \(index + 1) of \(count)", prefix: "Reel \(index + 1): ")(line)
@@ -197,7 +206,7 @@ extension AppStore {
                         // and critiques finish.
                         await self.showWizardBatchResults(database: database, projectID: projectID,
                             batches: Set(batches), source: source, generation: generation,
-                            formatName: formatName, highlight: highlight, shown: shown, neo: neo, onResults: onResults)
+                            formatName: formatName, highlight: highlight, shown: shown, nano: nano, onResults: onResults)
                     })
                 } catch is CancellationError {
                     if generation == profileGeneration { appendLog(\.wizardLog, [stopMessage]) }
@@ -219,10 +228,10 @@ extension AppStore {
                         // The sheet opened as the reels rendered, and their timelines
                         // and highlights were recorded then: it gets the critiques now.
                         if wizardResults?.id == id { wizardResults?.videos = fresh }
-                        neo?.onReels(fresh)
+                        nano?.onReels(fresh)
                     } else {
                         onResults()
-                        if let neo { neo.onReels(fresh) }
+                        if let nano { nano.onReels(fresh) }
                         else { wizardResults = WizardRunResults(videos: fresh, source: source) }
                         await recordWizardTimelines(fresh, projectID: projectID, formatName: formatName)
                         if let highlight, generation == profileGeneration { await recordHighlights(forGenerated: fresh, projectID: projectID, capture: highlight) }
@@ -238,7 +247,7 @@ extension AppStore {
     private func showWizardBatchResults(database: Database, projectID: Int64, batches: Set<String>,
                                         source: WizardRunResults.Source, generation: Int,
                                         formatName: String, highlight: WizardHighlightCapture?,
-                                        shown: WizardBatchResultsShown, neo: NeoBatch?,
+                                        shown: WizardBatchResultsShown, nano: NanoBatch?,
                                         onResults: @MainActor () -> Void) async {
         func current() -> Bool { !Task.isCancelled && generation == profileGeneration && isWizardRunning }
         await refreshAllNow()
@@ -248,7 +257,7 @@ extension AppStore {
         guard current(), !fresh.isEmpty else { return }
         onResults()
         let results = WizardRunResults(videos: fresh, source: source)
-        if let neo { neo.onReels(fresh) } else { wizardResults = results }
+        if let nano { nano.onReels(fresh) } else { wizardResults = results }
         shown.id = results.id
         await recordWizardTimelines(fresh, projectID: projectID, formatName: formatName)
         // Highlights write through the active profile's database.
@@ -260,7 +269,7 @@ extension AppStore {
     /// best take renders with the Settings card's look, as separate videos or
     /// one reel, like Express's kept candidates.
     func generateWizardSelections(options: WizardOptions, oneReel: Bool, selectionIDs: Set<Int64>? = nil,
-                                  mode: WizardBatchMode = .render) {
+                                  mode: WizardBatchMode = .render, languages: [LanguageTarget]? = nil) {
         guard let projectID = activeProjectID else { return }
         let kept = wizardSelections.filter {
             $0.selection.projectID == projectID && $0.selection.bestTakeID != nil
@@ -293,7 +302,7 @@ extension AppStore {
         }, combine: { database, takes in
             try await database.recordCombinedWizardTake(projectID: projectID, name: combinedName,
                                                         takes: takes, options: options.step1)
-        }, highlight: highlight, mode: mode)
+        }, highlight: highlight, mode: mode, languages: languages)
     }
 
     /// True while an Open in Editor job is building timelines for this project.
@@ -324,16 +333,24 @@ extension AppStore {
     }
 
     /// Deletes rough cut folders no retained job result still points at.
-    private func pruneRoughCuts(keeping current: URL) {
+    /// The listing and deleting run off the main actor; which folders are
+    /// live is read on it after the listing, so a folder another job claims
+    /// meanwhile (claimed before it is made) is never in the doomed set.
+    private func pruneRoughCuts(keeping current: URL) async {
+        let root = current.deletingLastPathComponent()
+        guard let folders = try? await AppJobWork.run({
+            try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        }) else { return }
         let live = Set(jobs.items.flatMap { job -> [URL] in
             guard case .roughCut(let review)? = job.result else { return [] }
             return review.cuts.compactMap { $0.url?.deletingLastPathComponent() }
-        }).union([current])
-        let root = current.deletingLastPathComponent()
-        guard let folders = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
-        for folder in folders where !live.contains { $0.standardizedFileURL == folder.standardizedFileURL } {
-            try? FileManager.default.removeItem(at: folder)
-        }
+        }).union([current]).union(roughCutDirectoriesInUse).map(\.standardizedFileURL)
+        let doomed = folders.filter { !live.contains($0.standardizedFileURL) }
+        guard !doomed.isEmpty else { return }
+        // Not tied to the job: a Stop must not leave half the old folders.
+        await Task.detached(priority: .utility) {
+            for folder in doomed { try? FileManager.default.removeItem(at: folder) }
+        }.value
     }
 
     /// Rough cut: the batch's shared preparation with every non-framing
@@ -401,13 +418,31 @@ extension AppStore {
             try checkContext()
             let count = prepared.takes.count
             if renderCuts {
-                self.pruneRoughCuts(keeping: directory)
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                // Claimed before pruning so another project's rough cut,
+                // starting while this one renders, leaves the folder alone.
+                self.roughCutDirectoriesInUse.insert(directory)
             }
             // The folder belongs to the review once the job returns it; until
-            // then a failure or Stop takes it away.
+            // then a failure or Stop takes it away. AppJobs stores the result
+            // in the same main-actor turn the body returns, so releasing the
+            // claim here leaves no window where the folder is unowned. The
+            // release is registered before the folder is made, so a failed
+            // createDirectory does not keep the claim for the session.
             var handedOver = false
-            defer { if renderCuts, !handedOver { try? FileManager.default.removeItem(at: directory) } }
+            defer {
+                if renderCuts {
+                    self.roughCutDirectoriesInUse.remove(directory)
+                    if !handedOver {
+                        Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: directory) }
+                    }
+                }
+            }
+            if renderCuts {
+                await self.pruneRoughCuts(keeping: directory)
+                try await AppJobWork.run {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                }
+            }
             var cuts: [RoughCut] = []
             var failures: [String] = []
             var previewClips: [WizardPreviewClip] = []
@@ -482,7 +517,9 @@ extension AppStore {
                         try await WizardRoughCut.cut(result.url, to: maxSeconds, into: destination)
                         duration = maxSeconds
                     } else {
-                        try FileManager.default.copyItemReplacing(at: result.url, to: destination)
+                        // A whole clip copy; off the main actor the job body runs on.
+                        let source = result.url
+                        try await AppJobWork.run { try FileManager.default.copyItemReplacing(at: source, to: destination) }
                     }
                     cuts.append(RoughCut(url: destination, name: name, duration: duration, takeID: take.id,
                                          fillerCuts: fillerCuts.filter { extras.maxSeconds == nil || $0.time < duration }))
@@ -570,7 +607,8 @@ extension AppStore {
                                       gatherTakes: @escaping @Sendable (Database) async throws -> [WizardSelectionTake],
                                       combine: @escaping @Sendable (Database, [WizardSelectionTake]) async throws -> WizardSelectionTake) {
         guard !isPreparingDubReview(projectID: projectID), !isWizardBatchJobRunning(projectID: projectID) else { return }
-        guard let language = options.dubLanguage, !language.isEmpty else {
+        let languages = options.effectiveDubLanguages
+        guard !languages.isEmpty else {
             presentNotice("Review dub", "Turn Dub on and choose a language first.")
             return
         }
@@ -597,30 +635,40 @@ extension AppStore {
                 throw AppJobEmptyResult(message: "There is no reel to dub yet. Keep footage first.")
             }
             if prepared.takes.count > 1 { log("Reviewing the first of \(prepared.takes.count) reels.") }
-            log("Preparing the dub…")
-            let document = try await WizardStrikeHighlightSnapshot.$current.withValue(WizardStrikeHighlightSnapshot()) {
-                try await wizard.editorDocument(take: take, options: prepared.options, profile: profile,
-                    database: database, tagTextPrepared: true, preparedTagFields: prepared.tagFields, emit: log)
-            }
-            // The cards the document points at are only needed by a timeline that is kept.
-            let cardFolders = Set(document.videoTrack.compactMap(\.videoFile)
-                .filter { WizardEngine.isWizardCard($0) }
-                .map { URL(fileURLWithPath: $0).deletingLastPathComponent() })
-            defer {
-                for folder in cardFolders where folder.deletingLastPathComponent().path == WizardEngine.wizardCardsRoot.path {
-                    try? FileManager.default.removeItem(at: folder)
+            // Every dub language Generate makes, reviewed in one sheet.
+            var reviews: [DubPreparation.Prepared] = []
+            for language in languages {
+                log(languages.count > 1 ? "Preparing the \(DubLanguageChoices.languageName(language)) dub…" : "Preparing the dub…")
+                let languageOptions = LanguageTarget.options(prepared.options, for: .dub(language), runIncludesDub: true)
+                let document = try await WizardStrikeHighlightSnapshot.$current.withValue(WizardStrikeHighlightSnapshot()) {
+                    try await wizard.editorDocument(take: take, options: languageOptions, profile: profile,
+                        database: database, tagTextPrepared: true, preparedTagFields: prepared.tagFields, emit: log)
                 }
+                // The cards the document points at are only needed by a timeline that is kept.
+                let cardFolders = Set(document.videoTrack.compactMap(\.videoFile)
+                    .filter { WizardEngine.isWizardCard($0) }
+                    .map { URL(fileURLWithPath: $0).deletingLastPathComponent() })
+                let root = WizardEngine.wizardCardsRoot.path
+                let doomed = cardFolders.filter { $0.deletingLastPathComponent().path == root }
+                if !doomed.isEmpty {
+                    Task.detached(priority: .utility) { for folder in doomed { try? FileManager.default.removeItem(at: folder) } }
+                }
+                try checkContext()
+                // The render left this language out (the reel is spoken in
+                // it, or mutes its source) or found no speech for it: the
+                // other languages are still reviewed.
+                guard let settings = document.dub, let lines = document.dubLines, !lines.isEmpty else {
+                    log("\(DubLanguageChoices.languageName(language)): nothing to dub, left out of the review.")
+                    continue
+                }
+                let scenes = try await database.fetchScenes(ids: Set(document.videoTrack.compactMap(\.sceneID)))
+                try checkContext()
+                reviews.append(await DubPreparation.reopening(document: document, scenes: scenes, settings: settings,
+                                                              lines: lines, speakerNames: names, database: database))
+                try checkContext()
             }
-            try checkContext()
-            guard let settings = document.dub, let lines = document.dubLines, !lines.isEmpty else {
-                throw AppJobEmptyResult(message: "This reel has no speech to dub.")
-            }
-            let scenes = try await database.fetchScenes(ids: Set(document.videoTrack.compactMap(\.sceneID)))
-            try checkContext()
-            let review = await DubPreparation.reopening(document: document, scenes: scenes, settings: settings,
-                                                        lines: lines, speakerNames: names, database: database)
-            try checkContext()
-            return .dub(DubReview(prepared: review, target: .beforeRender, profileGeneration: generation))
+            guard !reviews.isEmpty else { throw AppJobEmptyResult(message: "This reel has no speech to dub.") }
+            return .dub(DubReview(languages: reviews, target: .beforeRender, profileGeneration: generation))
         }
     }
 
@@ -633,7 +681,7 @@ extension AppStore {
                                          oneReel: Bool, cameraFocus: Bool,
                                          gatherTakes: @escaping @Sendable (Database) async throws -> [WizardSelectionTake],
                                          combine: @escaping @Sendable (Database, [WizardSelectionTake]) async throws -> WizardSelectionTake) {
-        guard !isOpeningWizardInEditor(projectID: projectID) else { return }
+        guard !isWizardBatchJobRunning(projectID: projectID) else { return }
         let profile = activeProfile
         let generation = profileGeneration
         let wizard = wizard
@@ -671,8 +719,8 @@ extension AppStore {
                         profile: profile, database: database, tagTextPrepared: true,
                         preparedTagFields: prepared.tagFields, emit: log)
                     try checkContext()
-                    let data = try JSONEncoder().encode(document)
-                    guard let json = String(data: data, encoding: .utf8) else {
+                    let json = try await AppJobWork.run { String(data: try JSONEncoder().encode(document), encoding: .utf8) }
+                    guard let json else {
                         throw AppJobEmptyResult(message: "Could not encode the timeline.")
                     }
                     let id = try await database.createTimeline(projectID: projectID, name: name, documentJSON: json)

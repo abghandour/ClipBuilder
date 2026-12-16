@@ -118,6 +118,7 @@ actor Analyzer {
         let probed = try await BoundedConcurrency.map(candidates, limit: FFmpeg.jobLimit) { _, candidate in
             (candidate, await FFmpeg.info(of: candidate.url))
         }
+        var claimed: Set<Int64> = [] // rows a file in this scan already took over
         for (candidate, info) in probed {
             // Changed while it was being fingerprinted and probed: still arriving.
             guard let after = Self.signature(of: candidate.url), after == candidate.before else {
@@ -129,7 +130,9 @@ actor Analyzer {
                 // teammate's row, a moved file) takes that row over, scenes
                 // and transcript included, rather than registering blank.
                 if let target = SourceRelink.target(filename: candidate.url.lastPathComponent, duration: info.duration,
-                                                    path: candidate.url.path, in: videos) {
+                                                    path: candidate.url.path,
+                                                    in: videos.filter { !claimed.contains($0.id) }) {
+                    claimed.insert(target.id)
                     try await database.linkVideo(id: target.id, path: candidate.url.path, duration: info.duration,
                                                  width: info.width, height: info.height, wide: wide)
                     if target.path != candidate.url.path { result.linked += 1 }
@@ -627,7 +630,7 @@ actor Analyzer {
         \(tagList(tags))
         Return a JSON object with this exact structure:
         {
-          "video_type": "<fight|training|interview|podcast|recap|other>",
+          "video_type": "<fight|training|interview|talking_head|podcast|recap|other>",
           "tags": {
             "tag_name": [{"start": 0.0, "end": 5.2}, {"start": 12.0, "end": 18.5}],
             "another_tag": [{"start": 0.0, "end": 30.0}]
@@ -648,7 +651,7 @@ actor Analyzer {
         - Non-action ranges (arena, backstage, interviews) don't need sequence entries.
 
         RULES:
-        - "video_type" classifies the WHOLE video: "fight" = an actual competitive bout (a result at stake, referee/cage/ring context), "training" = gym/practice/sparring/pad-work footage, "interview" = a short talking-head or press clip, "podcast" = a long-form conversation, often two speakers side by side or in a studio, "recap" = an edited recap/highlight package about a fight, "other" = anything else. Pick the single best fit for what dominates the video.
+        - "video_type" classifies the WHOLE video: "fight" = an actual competitive bout (a result at stake, referee/cage/ring context), "training" = gym/practice/sparring/pad-work footage, "interview" = a press or Q&A clip with an interviewer, "talking_head" = one person speaking straight to camera, under about 3 minutes, "podcast" = a long-form conversation, often two speakers side by side or in a studio, "recap" = an edited recap/highlight package about a fight, "other" = anything else. Pick the single best fit for what dominates the video.
         - Only include tags that actually appear in the video
         - Time ranges can overlap -- e.g. "striking" and "high-energy" can cover different ranges
         - A tag can have multiple ranges if it appears at different times
@@ -952,6 +955,8 @@ actor Analyzer {
         The video's filename is "\(filename)". Real names come from two sources: ON-SCREEN TEXT — broadcast graphics like chyrons/lower-thirds, corner name banners, tale-of-the-tape cards, scoreboards, captions (match each name to the person it labels) — and the FILENAME, which often carries the subjects' real names. If a name matches a KNOWN person, that supports reusing their key; set "suggested_name" for a NEW person, or for a reused KNOWN key whose entry above has no user name, whenever you are confident (normalize ALL-CAPS; null when unsure — never guess).
         If a KNOWN person's registered name above is MISSPELLED — the on-screen graphics or the person's standard, well-documented spelling shows the correct form — set "corrected_name" on their entry to the fixed spelling (accents and capitalization included). Fix ONLY the spelling of the SAME name: never substitute a different person's name or swap in a nickname; null when the registered name is already right or you are unsure.
         \(filenameBlock(filename))
+        \(VIPRules.promptGuidance(videoType: videoType))
+        \(speaking.isEmpty ? "" : speaking + "\nUse who speaks, for how long, and who asks the questions to tell guests from hosts.")
         Return ONLY a JSON object, no markdown fences:
         {"people": [{"key": "<known key, or a new kebab-case slug>", "description": "<concise visual description: build, hair, clothing, marks>", "vip": true, "vip_reason": "<why this person is or is not a VIP>", "suggested_name": "<name from on-screen graphics or the filename, or null>", "corrected_name": "<fixed spelling of a known person's misspelled registered name, or null>", "ranges": [{"start": 0.0, "end": 5.2}], "portrait": {"at": <timestamp of a frame where this person is clearly and fully visible>, "x": 0.1, "y": 0.2, "w": 0.25, "h": 0.6}}], "suggested_filename": "<per the FILENAME SUGGESTION section, or null>"}
         "portrait" is a normalized top-left box tightly around that person at that frame — it becomes their avatar, so prefer a moment where they are unobstructed and facing the camera.
@@ -1003,11 +1008,11 @@ actor Analyzer {
             A podcast is a long conversation, usually stable talking heads in a studio,
             a single-camera interview, or two equal Zoom feeds side by side.
             Fight is a competitive bout; training is practice; recap is an edited highlights package.
-            Use interview for short press/talking-head material. Do not classify a bout as a podcast.
+            Use interview for short press or Q&A material. Do not classify a bout as a podcast.
             """, task: .analysis, frames: frames, model: model, provider: provider,
             timeout: 120, log: log)
         return (AIResponseParser.jsonObject(from: response.text)?["video_type"] as? String)
-            .flatMap(VideoType.init(rawValue:))
+            .flatMap(VideoType.parse)
     }
 
     func detectPeopleOnly(video: VideoRecord, profile: BrandProfile, database: Database,
@@ -1015,8 +1020,9 @@ actor Analyzer {
                           sampleTimes: [Double]? = nil, speakerTurns: [SpeakerTurn]? = nil,
                           speakerHoldSeconds: Double = 1.5,
                           remapSpeakers: (@MainActor @Sendable () async throws -> Void)? = nil,
+                          remapIfNeeded: Bool = true,
                           log: @escaping @Sendable (String) -> Void) async throws
-        -> (roster: [VideoPersonRecord], suggestedFilename: String?) {
+        -> (roster: [VideoPersonRecord], suggestedFilename: String?, suggestedNames: [String: String]) {
         try video.requirePresent()
         guard FFmpeg.isAvailable else { throw FFmpegError.toolNotFound("ffmpeg") }
         let rosterBefore = Set(try await database.fetchVideoPeople(videoID: video.id).map(\.key))
@@ -1097,6 +1103,9 @@ actor Analyzer {
         // named through the review flows instead).
         let knownByKey = Dictionary(uniqueKeysWithValues: knownPeople.map { ($0.key, $0) })
         var corrections: [(person: PersonRecord, name: String)] = []
+        // Real names read off the graphics or the filename, by key: the
+        // review sheet pre-fills new people with them.
+        var suggestedNames: [String: String] = [:]
         // Pixel answers refer to the frames the model saw, which are fitted
         // inside the analysis image budget, not to the source size.
         let frameSize = PortraitBoxParsing.frameSize(width: video.width, height: video.height,
@@ -1113,6 +1122,10 @@ actor Analyzer {
             seenKeys.insert(key)
             let descriptor = (raw["description"] as? String ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let suggested = (raw["suggested_name"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !suggested.isEmpty {
+                suggestedNames[key] = suggested
+            }
             if let corrected = (raw["corrected_name"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines), !corrected.isEmpty,
                let existing = knownByKey[key], !existing.name.isEmpty,
@@ -1144,8 +1157,10 @@ actor Analyzer {
                 .flatMap { String(data: $0, encoding: .utf8) }
             // The portrait becomes the avatar: it must show the face. When
             // the model's moment does not, the nearest frame that does
-            // (within the person's on-screen ranges) replaces it.
-            if let portraitJSON,
+            // (within the person's on-screen ranges) replaces it. A pixel box
+            // is at an unknown scale, so it is snapped to the faces at the
+            // model's moment first (below) and searched for only if none fit.
+            if !pixelBoxKeys.contains(key), let portraitJSON,
                let box = try? JSONDecoder().decode(VideoPersonRecord.PortraitBox.self, from: Data(portraitJSON.utf8)) {
                 let marker = PersonMarker(id: 0, videoID: video.id, atTime: portraitAt,
                                           x: box.x, y: box.y, width: box.w, height: box.h)
@@ -1171,10 +1186,12 @@ actor Analyzer {
         // Pixel answers are at the provider's unknown frame scale; the faces on
         // the frame at that moment decide where each person's portrait sits.
         if !pixelBoxKeys.isEmpty {
-            let moments = Set(entries.filter { pixelBoxKeys.contains($0.key) }.map(\.portraitAt))
-            for moment in moments.sorted() {
+            // Grouped before the loop: a fallback below moves an entry's
+            // portraitAt, possibly onto a later moment it must not join.
+            let byMoment = Dictionary(grouping: entries.indices.filter { pixelBoxKeys.contains(entries[$0].key) },
+                                      by: { entries[$0].portraitAt })
+            for (moment, pending) in byMoment.sorted(by: { $0.key < $1.key }) {
                 try Task.checkCancellation()
-                let pending = entries.indices.filter { entries[$0].portraitAt == moment && pixelBoxKeys.contains(entries[$0].key) }
                 let boxes: [(key: String, box: VideoPersonRecord.PortraitBox)] = pending.compactMap { index in
                     guard let json = entries[index].portraitJSON,
                           let box = try? JSONDecoder().decode(VideoPersonRecord.PortraitBox.self, from: Data(json.utf8)) else { return nil }
@@ -1186,6 +1203,22 @@ actor Analyzer {
                     let key = entries[index].key
                     guard let box = snapped[key], let json = entries[index].portraitJSON else {
                         log("Portrait box for \(key): no face to snap to at \(moment.timecode); keeping the model's box")
+                        if let json = entries[index].portraitJSON,
+                           let box = try? JSONDecoder().decode(VideoPersonRecord.PortraitBox.self, from: Data(json.utf8)) {
+                            let marker = PersonMarker(id: 0, videoID: video.id, atTime: moment,
+                                                      x: box.x, y: box.y, width: box.w, height: box.h)
+                            let ranges = entries[index].rangesJSON
+                                .flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [[String: Double]] } ?? []
+                            let onScreen = ranges.compactMap { range -> ClosedRange<Double>? in
+                                guard let start = range["start"], let end = range["end"], end > start else { return nil }
+                                return start...end
+                            }
+                            if let found = await PortraitMoment.faceFrame(url: video.url, marker: marker, duration: duration,
+                                                                          ranges: onScreen), found.time != moment {
+                                log("Portrait for \(key): no face at \(moment.timecode), using \(found.time.timecode)")
+                                entries[index].portraitAt = found.time
+                            }
+                        }
                         continue
                     }
                     var metadata = (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]) ?? [:]
@@ -1223,7 +1256,7 @@ actor Analyzer {
         }, provenance: response.provenance)
         log("People: \(entries.count) found in \(video.filename)")
         let roster = try await database.fetchVideoPeople(videoID: video.id)
-        if video.isPresent, let summary = try await database.speakerNamingSummaries()[video.id],
+        if remapIfNeeded, video.isPresent, let summary = try await database.speakerNamingSummaries()[video.id],
            SpeakerClusterNaming.needsRemap(namedKeys: summary.namedKeys, rosterBefore: rosterBefore,
                                             rosterAfter: Set(roster.map(\.key)), verdict: summary.verdict) {
             try Task.checkCancellation()
@@ -1239,7 +1272,7 @@ actor Analyzer {
         }
         let suggestedFilename = (object["suggested_filename"] as? String)
             .flatMap { Self.sanitizedFilenameSuggestion($0, currentFilename: video.filename) }
-        return (roster, suggestedFilename)
+        return (roster, suggestedFilename, suggestedNames)
     }
 
     // MARK: - Trim suggestion
@@ -1420,26 +1453,29 @@ actor Analyzer {
         let scenes: [SceneRecord]
         if let runKey { scenes = try await database.fetchScenes(videoID: video.id, runKey: runKey) }
         else { scenes = try await database.fetchScenes(videoID: video.id, scope: .active) }
+        // Only footage typed fight/recap gets the pass — anything else
+        // (including untyped) shouldn't burn a dense AI pass, and the UI
+        // only shows the graph for fight footage. Read the row fresh: the
+        // caller's record predates this run's inference. Checked before the
+        // pass row exists: a skipped video gets no receipt, so a later
+        // change to Fight reads "Not scored", not a stale cancellation.
+        let storedType = ((try? await database.video(id: video.id)) ?? nil)?.type
+        let currentType = AnalysisRequestContext.current?.videoType.flatMap(VideoType.init(rawValue:)) ?? storedType
+        guard currentType?.supportsFightFeatures == true else {
+            log("\(video.filename): \(currentType?.label ?? "untyped") video — skipping the fight scoring pass (set the Type to Fight to score it)")
+            if retryScope != nil { throw AIError.notConfigured("Set the video type to Fight before retrying scoring.") }
+            return 0
+        }
         let pass = try await database.startAnalysisPass(videoID: video.id, pass: .fightScore,
                                                          version: AnalysisPipeline.fightScorePass, runKey: runKey)
+        // Set once the receipt carries its final note, which the catch keeps.
+        var passFinished = false
         do {
             let generation = try await database.fightEventGeneration(videoID: video.id)
             let corrections = retryScope == nil ? [] : try await database.fetchFightCorrections(videoID: video.id)
             let lessons = FightCorrections.enabledLessons(try await database.fetchFightScoringLessons())
             try video.requirePresent()
             guard FFmpeg.isAvailable else { throw FFmpegError.toolNotFound("ffmpeg") }
-            // Only footage typed fight/recap gets the pass — anything else
-            // (including untyped) shouldn't burn a dense AI pass, and the UI
-            // only shows the graph for fight footage. Read the row fresh: the
-            // caller's record predates this run's inference.
-            let storedType = ((try? await database.video(id: video.id)) ?? nil)?.type
-            let currentType = AnalysisRequestContext.current?.videoType.flatMap(VideoType.init(rawValue:)) ?? storedType
-            guard currentType?.supportsFightFeatures == true else {
-                log("\(video.filename): \(currentType?.label ?? "untyped") video — skipping the fight scoring pass (set the Type to Fight to score it)")
-                try await database.finishAnalysisPass(pass, status: .cancelled, note: "Video does not support fight scoring")
-                if retryScope != nil { throw AIError.notConfigured("Set the video type to Fight before retrying scoring.") }
-                return 0
-            }
             let fightTags = SmartSampling.actionTags
             let targets = scenes
                 .filter { $0.videoID == video.id && $0.tags.contains(where: fightTags.contains) }
@@ -1554,9 +1590,13 @@ actor Analyzer {
             // no action: the saved events stay as they were.
             if failedWindows + emptyWindows >= windows.count {
                 try await database.finishAnalysisPass(pass, status: .failed, note: summary)
+                passFinished = true
                 log("\(video.filename): fight scoring failed in every window — the earlier events are kept")
-                if retryScope != nil { throw AIError.notConfigured("Retry failed in every window; the earlier actions were kept.") }
-                return 0
+                // Thrown for every caller: a standalone Re-score must not end
+                // as a silent success. Multi-stage callers catch and log it.
+                throw AIError.notConfigured(retryScope != nil
+                    ? "Retry failed in every window; the earlier actions were kept."
+                    : "Fight scoring failed in every window; the earlier actions were kept.")
             }
             if !unscored.isEmpty {
                 let earlier = FightSampling.retainedEvents(try await database.fetchFightEvents(videoID: video.id),
@@ -1574,6 +1614,7 @@ actor Analyzer {
             events = try await database.fetchFightEvents(videoID: video.id)
             try await database.finishAnalysisPass(pass, status: unscored.isEmpty ? .completed : .failed,
                 note: FightSampling.coverageNote(summary, ranges: successful.map(\.range)))
+            passFinished = true
             // Save where each strike's limb and impact are, for the player
             // and for reels. Losing this never fails the scoring pass.
             // The events and the pass result are committed from here on:
@@ -1597,8 +1638,10 @@ actor Analyzer {
             }
             return events.count
         } catch {
-            try? await database.finishAnalysisPass(pass, status: error is CancellationError ? .cancelled : .failed,
-                                                   note: error.localizedDescription)
+            if !passFinished {
+                try? await database.finishAnalysisPass(pass, status: error is CancellationError ? .cancelled : .failed,
+                                                       note: error.localizedDescription)
+            }
             throw error
         }
     }
@@ -2088,8 +2131,12 @@ actor Analyzer {
         // The provider that actually answered (after any failover) is the
         // batch's provenance.
         let attribution: (provider: String, model: String?)
+        // Whether the whole-video answer really came from the video file:
+        // a failover or a too-long retry sends stills instead.
+        var wideUsedNativeVideo = nativeVideo != nil
         if let wide = resumedWide {
             log("Resuming \(video.filename): the whole-video pass is already done — reusing its answer")
+            wideUsedNativeVideo = wide.usedNativeVideo ?? wideUsedNativeVideo
             progress(0.3, "resuming")
             cleanTags = AnalysisCheckpoint.Range.decode(wide.tags)
             cleanMoments = wide.moments.map(\.tuple)
@@ -2194,7 +2241,7 @@ actor Analyzer {
         // Whole-video classification — steers fight-only features and the
         // wizard. Saved further down, and only when the row has no type yet.
         inferredType = isIncremental ? nil
-            : (object["video_type"] as? String).flatMap { VideoType(rawValue: $0.lowercased()) }
+            : (object["video_type"] as? String).flatMap(VideoType.parse)
 
         if let rawMoments = object["moments"] as? [[String: Any]] {
             for moment in rawMoments {
@@ -2228,16 +2275,18 @@ actor Analyzer {
                 AnalysisCheckpoint.Outcome(method: $0.method, winner: $0.winner, loser: $0.loser, event: $0.event, round: $0.round)
             },
             suggestedFilename: suggestedFilename, inferredType: inferredType?.rawValue,
-            provider: response.provider, model: response.model)
+            provider: response.provider, model: response.model, usedNativeVideo: response.usedNativeVideo)
+        wideUsedNativeVideo = response.usedNativeVideo
         await recorder.record { $0.wide = wide }
         }
         // Smart Sampling — the coarse map. Long files get 5-minute windows
         // sampled every 15 s, in parallel, on top of the 30-frame pass above
-        // (which still owns people, the outcome and the video type).
+        // (which still owns people, the outcome and the video type). A native
+        // request that fell back to stills counts as stills: those are sparse.
         var activity: [(window: (start: Double, end: Double), score: Double)] = []
         let smart = smartSampling && !isIncremental
             && SmartSampling.appliesTo(duration: duration, customInterval: sampleInterval,
-                                       trimmed: window != nil, nativeVideo: nativeVideo != nil)
+                                       trimmed: window != nil, nativeVideo: wideUsedNativeVideo)
         if smart {
             let coarse = SmartSampling.coarseWindows(duration: duration)
             log("Smart Sampling: mapping \(coarse.count) section(s), one frame every \(Int(SmartSampling.coarseInterval))s…")
@@ -2451,6 +2500,7 @@ actor Analyzer {
                                                         provider: provider, model: model, videoPath: video.path, sourceProfile: profile.profileName,
                                                         modelPrompts: AIRunCapture.current?.prompts ?? [:])),
                                                     roles: [AIRole(role: "Tagging", provenance: AIProvenance(provider: attribution.provider, model: attribution.model, task: "analysis", at: Date(), fellBack: provider != nil && provider != attribution.provider))])
+        await checkpointing?.saved?(runID, newPeople, suggestedFilename)
 
         // A type already on the row wins — it's either the user's manual
         // pick or an earlier inference; re-analysis never flips it.

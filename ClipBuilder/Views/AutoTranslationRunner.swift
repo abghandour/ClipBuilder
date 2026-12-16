@@ -41,7 +41,10 @@ struct AutoTranslationRunner: ViewModifier {
         while let database = store.database, let videoID = store.claimAutoTranslation() {
             let generation = store.profileGeneration
             let originals = (try? await TranscriptTranslator.originals(videoID: videoID, database: database)) ?? []
-            guard !originals.isEmpty, generation == store.profileGeneration else {
+            // A video already spoken in the target language (en-US for an
+            // en transcript) needs no translation (SameLanguageTranslations).
+            guard !originals.isEmpty, generation == store.profileGeneration,
+                  !SameLanguageTranslations.isSame(target, spoken: originals.first?.language) else {
                 store.finishAutoTranslation(videoID: videoID)
                 continue
             }

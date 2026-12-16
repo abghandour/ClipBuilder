@@ -56,13 +56,30 @@ nonisolated enum OverlayTemplateStore {
         var fingerprint: [String] = []
         var templates: [OverlayTemplate] = []
         var checkedAt: TimeInterval = 0
+        /// A listing has been read; until then every caller reads one.
+        var hasListing = false
+        /// A save, rename or delete happened here: the next read is
+        /// synchronous so the caller sees its own change.
+        var mustRead = true
+        var refreshing = false
+        /// Bumped by `invalidateCache`; a background scan that started
+        /// before a change does not overwrite it.
+        var revision = 0
     }
 
     private static let listingCache = Mutex(ListingCache())
     private static let recheckInterval: TimeInterval = 2
 
     static func invalidateCache() {
-        listingCache.withLock { $0.checkedAt = 0 }
+        listingCache.withLock {
+            $0.checkedAt = 0
+            $0.mustRead = true
+            $0.revision &+= 1
+        }
+        // The next read scans synchronously and skips `refreshListing`'s
+        // publish: views keyed on the catalog (recipe posters and step
+        // previews) learn of the save, rename or delete here.
+        AssetCatalogChanges.publish()
     }
     static var directory: URL {
         ProfileStore.profilesDirectory.appendingPathComponent("assets/overlays", isDirectory: true)
@@ -72,11 +89,93 @@ nonisolated enum OverlayTemplateStore {
         directory.appendingPathComponent(ProfileStore.sanitize(name) + ".json")
     }
 
+    /// The saved templates. Views call this from `body`; on the main thread
+    /// the periodic recheck of the folder runs in the background and
+    /// returns the last listing meanwhile (`AssetCatalogChanges` redraws
+    /// the views when it changed), as `ScreenCropStore.list()` does.
     static func list() -> [OverlayTemplate] {
+        withBuiltIns(savedList())
+    }
+
+    // MARK: - Built-in templates
+
+    static let talkingHeadTitleName = "Talking Head Title"
+
+    /// Designs that come with Clip Builder. They are code, not files: they
+    /// cannot be renamed or deleted, and a saved template of the same name
+    /// (an edited copy) takes their place.
+    static var builtIn: [OverlayTemplate] {
+        [OverlayTemplate(name: talkingHeadTitleName, composition: talkingHeadTitle)]
+    }
+
+    /// One centred all-caps line at two thirds of the height for the first
+    /// 3.5 s, written by the AI from what is said.
+    private static var talkingHeadTitle: OverlayComposition {
+        var title = TextOverlayItem(text: "O'MALLEY'S $200 MILLION ENVY!", startTime: 0, endTime: 3.5)
+        title.isDynamic = true
+        title.hint = "a 3–7 word all-caps hook that names who and the stake, from what is said"
+        title.fontfamily = "HelveticaNeue-CondensedBlack"
+        title.fontsize = 84
+        title.fontcolor = "#ffffff"
+        title.bold = true
+        title.boxOpacity = 0
+        title.shadowOpacity = 0.6
+        title.xFrac = 0.5
+        title.yFrac = 0.67
+        title.wFrac = 0.86
+        title.hFrac = 0.1
+        title.alignment = "center"
+        title.transIn = "fade"
+        title.transOut = "fade"
+        return OverlayComposition(texts: [title])
+    }
+
+    /// A built-in that no saved template of the same name replaces.
+    static func isBuiltIn(_ name: String) -> Bool {
+        builtIn.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            && !savedList().contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    /// The saved templates with the built-ins they do not replace, by name.
+    static func withBuiltIns(_ saved: [OverlayTemplate]) -> [OverlayTemplate] {
+        let extra = builtIn.filter { design in
+            !saved.contains { $0.name.caseInsensitiveCompare(design.name) == .orderedSame }
+        }
+        guard !extra.isEmpty else { return saved }
+        return (saved + extra).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// The templates saved as files, without the built-ins.
+    static func savedList() -> [OverlayTemplate] {
+        AssetCatalogChanges.observe()
         let now = Date.timeIntervalSinceReferenceDate
         if let cached = listingCache.withLock({ cache -> [OverlayTemplate]? in
             now - cache.checkedAt < recheckInterval ? cache.templates : nil
         }) { return cached }
+        if Thread.isMainThread {
+            let state = listingCache.withLock { cache -> (launch: Bool, revision: Int, templates: [OverlayTemplate])? in
+                guard cache.hasListing, !cache.mustRead else { return nil }
+                let launch = !cache.refreshing
+                cache.refreshing = true
+                return (launch, cache.revision, cache.templates)
+            }
+            if let state {
+                if state.launch { Task { await refreshListing(revision: state.revision) } }
+                return state.templates
+            }
+        }
+        return scanListing(revision: listingCache.withLock { $0.revision }).templates
+    }
+
+    @concurrent
+    private static func refreshListing(revision: Int) async {
+        let changed = scanListing(revision: revision).changed
+        listingCache.withLock { $0.refreshing = false }
+        if changed { AssetCatalogChanges.publish() }
+    }
+
+    private static func scanListing(revision: Int) -> (templates: [OverlayTemplate], changed: Bool) {
+        let now = Date.timeIntervalSinceReferenceDate
         let files = (try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: [.contentModificationDateKey],
             options: [.skipsHiddenFiles]))?.filter { $0.pathExtension.lowercased() == "json" } ?? []
@@ -86,10 +185,13 @@ nonisolated enum OverlayTemplateStore {
             return "\(url.lastPathComponent)|\(modified)"
         }.sorted()
         if let cached = listingCache.withLock({ cache -> [OverlayTemplate]? in
-            guard cache.fingerprint == fingerprint else { return nil }
-            cache.checkedAt = now
+            guard cache.hasListing, cache.fingerprint == fingerprint else { return nil }
+            if cache.revision == revision {
+                cache.checkedAt = now
+                cache.mustRead = false
+            }
             return cache.templates
-        }) { return cached }
+        }) { return (cached, false) }
         let result: [OverlayTemplate] = files
             .compactMap { url in
                 guard let composition = loadComposition(at: url) else { return nil }
@@ -98,9 +200,14 @@ nonisolated enum OverlayTemplateStore {
             }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         listingCache.withLock {
-            $0 = ListingCache(fingerprint: fingerprint, templates: result, checkedAt: now)
+            guard $0.revision == revision else { return }
+            $0.fingerprint = fingerprint
+            $0.templates = result
+            $0.checkedAt = now
+            $0.hasListing = true
+            $0.mustRead = false
         }
-        return result
+        return (result, true)
     }
 
     /// Current format is {"texts": [...], "images": [...]}; files from before
@@ -133,6 +240,7 @@ nonisolated enum OverlayTemplateStore {
 
     /// Returns the final (sanitized) name.
     static func rename(_ name: String, to newName: String) throws -> String {
+        guard !isBuiltIn(name) else { throw BuiltInError.builtIn(name) }
         let sanitized = ProfileStore.sanitize(newName)
         let current = ProfileStore.sanitize(name)
         guard sanitized != current else { return name }
@@ -153,19 +261,31 @@ nonisolated enum OverlayTemplateStore {
     }
 
     static func delete(name: String) throws {
+        guard !isBuiltIn(name) else { throw BuiltInError.builtIn(name) }
         try FileManager.default.trashItem(at: templateURL(name: name), resultingItemURL: nil)
         invalidateCache()
     }
 
-    /// "Name", "Name 2", "Name 3", … whichever is free.
+    enum BuiltInError: LocalizedError {
+        case builtIn(String)
+        var errorDescription: String? {
+            switch self {
+            case .builtIn(let name): "“\(name)” comes with Clip Builder and can't be renamed or deleted. Duplicate it to make your own."
+            }
+        }
+    }
+
+    /// "Name", "Name 2", "Name 3", … whichever is free. A built-in's name is taken.
     static func uniqueName(base: String) -> String {
         let trimmed = base.trimmingCharacters(in: .whitespaces)
         let candidate = trimmed.isEmpty ? "Template" : trimmed
-        guard FileManager.default.fileExists(atPath: templateURL(name: candidate).path) else {
-            return candidate
+        func taken(_ name: String) -> Bool {
+            FileManager.default.fileExists(atPath: templateURL(name: name).path)
+                || builtIn.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
         }
+        guard taken(candidate) else { return candidate }
         var counter = 2
-        while FileManager.default.fileExists(atPath: templateURL(name: "\(candidate) \(counter)").path) {
+        while taken("\(candidate) \(counter)") {
             counter += 1
         }
         return "\(candidate) \(counter)"

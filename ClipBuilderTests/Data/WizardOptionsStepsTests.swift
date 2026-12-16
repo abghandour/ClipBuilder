@@ -92,6 +92,17 @@ struct WizardOptionsStepsTests {
         #expect(decoded.options.critiqueMaxVersions == original.options.critiqueMaxVersions)
     }
 
+    @Test func overlayLookAndManualBRollSurviveARoundTrip() throws {
+        var original = WizardOptions()
+        original.overlayStyle = "minimal"
+        original.overlayAnimation = "fade"
+        original.overlayPlacement = "bottom"
+        original.manualBRoll = true
+        let decoded = try JSONDecoder().decode(WizardOptions.self, from: JSONEncoder().encode(original))
+        #expect(decoded.overlayStyle == "minimal" && decoded.overlayAnimation == "fade")
+        #expect(decoded.overlayPlacement == "bottom" && decoded.manualBRoll == true)
+    }
+
     @Test func changingLookKeepsSelectionAndClearsOptionalChoices() {
         var original = WizardOptions()
         original.sourceSceneIDs = [1, 2]

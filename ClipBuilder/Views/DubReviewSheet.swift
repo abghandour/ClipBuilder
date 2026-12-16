@@ -28,16 +28,42 @@ struct DubReviewSheet: View {
     @State private var observedClones: [String: String] = [:]
     /// Clones given here to a speaker who keeps the voice they have.
     @State private var leftAlone: [String: String] = [:]
+    /// The two above for the languages not on screen, so going back to one
+    /// does not adopt its clones again over the voices chosen there.
+    @State private var cloneStates: [String: CloneState] = [:]
     /// The Update lines job this sheet is following, if any.
     @State private var updateJobID: UUID?
     /// Play hears the phrase alone unless the source video is on.
     @AppStorage("dubReview.showVideo") private var showVideo = false
+    /// The edits of the languages not on screen, by language code.
+    @State private var drafts: [String: Draft] = [:]
+    /// The fixed overlay's words per dub language, as edited here.
+    @State private var overlayTexts: [String: [String]]
+
+    private struct Draft: Equatable {
+        var lines: [DubLine]
+        var settings: DubSettings
+    }
+
+    private struct CloneState {
+        var observed: [String: String]
+        var leftAlone: [String: String]
+    }
 
     init(jobID: UUID, review: DubReview) {
         _jobID = State(initialValue: jobID)
         _review = State(initialValue: review)
         _lines = State(initialValue: review.prepared.lines)
         _settings = State(initialValue: review.prepared.settings)
+        _overlayTexts = State(initialValue: review.overlay?.byLanguage ?? [:])
+    }
+
+    /// Languages other than the one on screen with edits not yet updated.
+    private var otherLanguagesWithEdits: [String] {
+        review.languageCodes.filter { code in
+            guard code != review.language, let draft = drafts[code], let original = review.preparedFor(code) else { return false }
+            return draft.lines != original.lines || draft.settings.voices != original.settings.voices
+        }
     }
 
     private var hasEdits: Bool { lines != review.prepared.lines || settings.voices != review.prepared.settings.voices }
@@ -48,11 +74,19 @@ struct DubReviewSheet: View {
             return old != line || settings.voices[line.speakerKey] != old.voice
         }.count
     }
+    /// Languages whose overlay words were emptied in a slot the original
+    /// fills; a slot the design leaves blank is never asked for.
+    private var languagesMissingOverlayText: [String] {
+        guard let overlay = review.overlay else { return [] }
+        return DubOverlayTranslation.languagesMissingText(originals: overlay.originals, byLanguage: overlayTexts,
+                                                          order: review.languageCodes)
+    }
+    private var hasEmptyOverlayText: Bool { !languagesMissingOverlayText.isEmpty }
     private var hasEmptyLine: Bool {
         lines.contains { $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
     private var applyTitle: String {
-        if case .render = review.target { return "Apply and render" }
+        if case .render = review.target { return review.isMultiLanguage ? "Apply all and render" : "Apply and render" }
         if case .beforeRender = review.target { return "Save for Generate" }
         return "Apply"
     }
@@ -77,13 +111,14 @@ struct DubReviewSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.spaceL) {
             header
+            overlaySection
             voicesSection.disabled(isUpdating)
             linesSection
             footer
         }
         .padding(Theme.spaceL).frame(minWidth: 680, idealWidth: 780, minHeight: 460, idealHeight: 650)
         .modalCloseButton(action: cancel)
-        .task(id: voiceListRevision) {
+        .task(id: VoiceListKey(language: review.language, revision: voiceListRevision)) {
             let installed = await DubLanguageChoices.voices(engine: review.prepared.settings.engine,
                                                            language: review.prepared.settings.language)
             guard !Task.isCancelled, review.profileGeneration == store.profileGeneration else { return }
@@ -140,7 +175,10 @@ struct DubReviewSheet: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: Theme.spaceXS) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Review \(DubLanguageChoices.name(review.prepared.settings.language)) dub").font(.headline)
+                Text(review.isMultiLanguage ? "Review dubs"
+                     : "Review \(DubLanguageChoices.name(review.prepared.settings.language)) dub").font(.headline)
+                    .lineLimit(1).fixedSize()
+                if review.isMultiLanguage { languageSwitcher }
                 Spacer()
                 Text(lines.count == 1 ? "1 line" : "\(lines.count) lines")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -150,6 +188,66 @@ struct DubReviewSheet: View {
                 : "Choose a voice for each speaker and fix any line. Changed lines are re-voiced before you apply.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// One segment per language; each keeps its own edits while another is shown.
+    private var languageSwitcher: some View {
+        Picker("Language", selection: Binding(get: { review.language }, set: { switchLanguage(to: $0) })) {
+            ForEach(review.languageCodes, id: \.self) { code in
+                Text(DubLanguageChoices.languageName(code) + (otherLanguagesWithEdits.contains(code) ? " •" : ""))
+                    .lineLimit(1).fixedSize().tag(code)
+            }
+        }
+        .pickerStyle(.segmented).labelsHidden().fixedSize()
+        .disabled(isUpdating)
+        .help(isUpdating ? "Wait for the lines being updated" : "Each language keeps its own voices and edits")
+    }
+
+    private func switchLanguage(to code: String) {
+        guard code != review.language, !isUpdating else { return }
+        playback.stop()
+        let previousLanguage = review.language
+        drafts[previousLanguage] = Draft(lines: lines, settings: settings)
+        review = review.showing(code)
+        let draft = drafts.removeValue(forKey: code)
+        lines = draft?.lines ?? review.prepared.lines
+        settings = draft?.settings ?? review.prepared.settings
+        voices = []
+        cloneStates[previousLanguage] = CloneState(observed: observedClones, leftAlone: leftAlone)
+        let clones = cloneStates.removeValue(forKey: code)
+        observedClones = clones?.observed ?? [:]
+        leftAlone = clones?.leftAlone ?? [:]
+        creditEstimate = nil
+    }
+
+    // MARK: Overlay text
+
+    /// The fixed overlay's words in the language on screen, editable.
+    @ViewBuilder private var overlaySection: some View {
+        // The language is captured: a field committing on focus loss after a
+        // language switch must write to the language it was showing.
+        let language = review.language
+        if let overlay = review.overlay, let texts = overlayTexts[language],
+           case let slots = DubOverlayTranslation.shownSlots(originals: overlay.originals).filter(texts.indices.contains),
+           !slots.isEmpty {
+            VStack(alignment: .leading, spacing: Theme.spaceXS) {
+                SectionLabel("Overlay text")
+                ForEach(slots, id: \.self) { index in
+                    HStack(alignment: .firstTextBaseline, spacing: Theme.spaceS) {
+                        Text(overlay.originals[safe: index] ?? "").font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.tail).frame(width: 200, alignment: .leading)
+                        TextField("Overlay text \(index + 1)", text: Binding(get: {
+                            overlayTexts[language]?[safe: index] ?? ""
+                        }, set: { value in
+                            guard overlayTexts[language]?.indices.contains(index) == true else { return }
+                            overlayTexts[language]?[index] = value
+                        }))
+                        .textFieldStyle(.roundedBorder)
+                        .id("\(language)-\(index)")
+                    }
+                }
+            }
         }
     }
 
@@ -232,6 +330,11 @@ struct DubReviewSheet: View {
             }
         }
         .frame(minWidth: 160, maxWidth: 300, alignment: .leading)
+    }
+
+    private struct VoiceListKey: Equatable {
+        var language: String
+        var revision: Int
     }
 
     private struct SuggestionKey: Equatable {
@@ -397,6 +500,7 @@ struct DubReviewSheet: View {
                 Button(applyTitle) { apply() }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                     .lineLimit(1).fixedSize()
+                    .disabled(!otherLanguagesWithEdits.isEmpty || hasEmptyOverlayText)
             }
         }
     }
@@ -413,6 +517,15 @@ struct DubReviewSheet: View {
         } else if hasEmptyLine {
             Label("Every line needs text.", systemImage: "exclamationmark.triangle.fill")
                 .font(.caption).foregroundStyle(.orange).lineLimit(1)
+        } else if let language = languagesMissingOverlayText.first {
+            Label(review.isMultiLanguage ? "The \(DubLanguageChoices.languageName(language)) overlay text needs words."
+                                         : "The overlay text needs words.",
+                  systemImage: "exclamationmark.triangle.fill")
+                .font(.caption).foregroundStyle(.orange).lineLimit(1).truncationMode(.tail)
+        } else if !hasEdits, let other = otherLanguagesWithEdits.first {
+            Label("\(DubLanguageChoices.languageName(other)) has changes: update or revert them first.",
+                  systemImage: "exclamationmark.triangle.fill")
+                .font(.caption).foregroundStyle(.orange).lineLimit(1).truncationMode(.tail)
         } else if isElevenLabs {
             creditsCaption
         } else if hasEdits {
@@ -490,7 +603,13 @@ struct DubReviewSheet: View {
     }
 
     private func apply() {
-        guard store.applyDubReview(review, jobID: jobID) else { return }
+        guard otherLanguagesWithEdits.isEmpty, !hasEmptyOverlayText else { return }
+        var applied = review
+        if var overlay = applied.overlay {
+            overlay.byLanguage = overlayTexts.filter { overlay.byLanguage[$0.key] != nil }
+            applied.overlay = overlay
+        }
+        guard store.applyDubReview(applied, jobID: jobID) else { return }
         continuing = true
         playback.stop()
         dismiss()

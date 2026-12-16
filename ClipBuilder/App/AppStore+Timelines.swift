@@ -479,7 +479,10 @@ extension AppStore {
     }
 
     nonisolated static func wizardTimelineKey(_ video: GeneratedVideoRecord, formatName: String) -> String {
-        formatName == "podcast_highlights" ? "video-\(video.id)" : video.batchID ?? "video-\(video.id)"
+        let base = formatName == "podcast_highlights" ? "video-\(video.id)" : video.batchID ?? "video-\(video.id)"
+        // Each language version of a reel keeps its own timeline.
+        guard video.languageGroupID != nil, let language = video.language, !language.isEmpty else { return base }
+        return "\(base)|lang:\(language)"
     }
 
     func recordWizardTimelines(_ videos: [GeneratedVideoRecord], projectID: Int64,

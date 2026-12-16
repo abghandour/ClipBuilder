@@ -247,6 +247,7 @@ nonisolated enum VoiceCloneSampler {
         switch type {
         case .fight, .training, .recap: (true, "On suggested: gym or crowd noise")
         case .interview, .podcast: (false, "Off suggested: \(type == .podcast ? "podcast" : "interview") audio")
+        case .talkingHead: (false, "Off suggested: talking-head audio")
         case .screen, .other, nil: nil
         }
     }

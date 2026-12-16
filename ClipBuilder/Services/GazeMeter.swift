@@ -39,12 +39,15 @@ nonisolated enum GazeMeter {
 
     enum MeasurementError: LocalizedError {
         case invalidRange, invalidRegion, timeBudgetExceeded
+        /// No frame in the range decoded; `reason` is the last decode error.
+        case noFramesDecoded(reason: String)
 
         var errorDescription: String? {
             switch self {
             case .invalidRange: "invalid range or sample rate"
             case .invalidRegion: "empty source region"
             case .timeBudgetExceeded: "time budget exceeded"
+            case .noFramesDecoded(let reason): "no frames decoded (\(reason))"
             }
         }
     }
@@ -139,6 +142,15 @@ nonisolated enum GazeMeter {
         return values.count.isMultiple(of: 2) ? (values[middle - 1] + values[middle]) / 2 : values[middle]
     }
 
+    /// Where the video track's frames end, which can be before the container's
+    /// duration when audio runs longer. Nil when the track cannot be read.
+    @concurrent static func videoTrackEnd(url: URL) async -> Double? {
+        guard let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
+              let range = try? await track.load(.timeRange) else { return nil }
+        let end = range.end.seconds
+        return end.isFinite && end > 0 ? end : nil
+    }
+
     /// Source seconds, upright frames, and top-left fractional source regions.
     /// Explicit concurrency keeps decoding and Vision off the caller's actor.
     @concurrent static func measure(url: URL, range: ClosedRange<Double>,
@@ -156,17 +168,29 @@ nonisolated enum GazeMeter {
         let rectangles = DetectFaceRectanglesRequest(.revision3)
         var result: [Sample] = []
         var index = 0
+        var decodedAny = false
+        var decodeError: Error?
         while true {
             try Task.checkCancellation()
             let time = range.lowerBound + Double(index) / fps
             guard time < range.upperBound else { break }
             index += 1
-            let decoded = try await withTaskCancellationHandler {
+            let decoded: CGImage
+            do {
+                decoded = try await withTaskCancellationHandler {
+                    try Task.checkCancellation()
+                    return try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
+                } onCancel: {
+                    generator.cancelAllCGImageGeneration()
+                }
+            } catch {
+                // One undecodable frame (often the last one, when the container
+                // runs past the video track) skips that sample, not the whole span.
                 try Task.checkCancellation()
-                return try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
-            } onCancel: {
-                generator.cancelAllCGImageGeneration()
+                decodeError = error
+                continue
             }
+            decodedAny = true
             try Task.checkCancellation()
             let image: CGImage
             if let region {
@@ -206,6 +230,7 @@ nonisolated enum GazeMeter {
                 pupilY: offsets.isEmpty ? nil : offsets.map(\.y).reduce(0, +) / Double(offsets.count),
                 faceWidth: face.boundingBox.cgRect.width * Double(image.width)))
         }
+        if !decodedAny, let decodeError { throw MeasurementError.noFramesDecoded(reason: decodeError.localizedDescription) }
         return result
     }
 }

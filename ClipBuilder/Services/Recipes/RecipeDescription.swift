@@ -27,8 +27,11 @@ nonisolated enum RecipeDescription {
         var sentence = subject
         if !traits.isEmpty { sentence += " with " + list(traits) }
         var tail: [String] = []
-        if let dub = dubLanguage(settings) {
-            tail.append("dubbed into \(Locale.current.localizedString(forLanguageCode: dub) ?? dub)")
+        let dubs = dubLanguages(settings)
+        if followsProject(settings) {
+            tail.append("dubbed into the project's languages")
+        } else if !dubs.isEmpty {
+            tail.append("dubbed into " + list(dubs.map { Locale.current.localizedString(forLanguageCode: $0) ?? $0 }))
         }
         if settings["useMusic"]?.bool == true { tail.append("over music") }
         if let seconds = settings["targetDurationSeconds"]?.number, seconds > 0 { tail.append("\(Int(seconds)) s long") }
@@ -46,7 +49,12 @@ nonisolated enum RecipeDescription {
         if settings["addCaptions"]?.bool == true { chips.append("Captions") }
         if settings["nameTags"]?.bool == true { chips.append("Name tags") }
         if settings["strikeHighlights"]?.bool == true { chips.append("Highlights") }
-        if let dub = dubLanguage(settings) { chips.append("Dub \(dub.uppercased())") }
+        let dubs = dubLanguages(settings)
+        if followsProject(settings) {
+            chips.append("Project's languages")
+        } else if !dubs.isEmpty {
+            chips.append("Dub " + dubs.map { $0.uppercased() }.joined(separator: " · "))
+        }
         if settings["useMusic"]?.bool == true { chips.append("Music") }
         if let seconds = settings["targetDurationSeconds"]?.number, seconds > 0 { chips.append("\(Int(seconds)) s") }
         if settings["aiInstructions"]?.string?.isEmpty == false { chips.append("AI notes") }
@@ -87,6 +95,23 @@ nonisolated enum RecipeDescription {
             return value == .grid ? "split-screen" : "\(kind)"
         }
         return nil
+    }
+
+    /// Dub on and set to Project's languages (docs/Dub-Project-Languages-Plan.md).
+    static func followsProject(_ settings: [String: JSONSetting]) -> Bool {
+        dubLanguage(settings) != nil && LanguageTarget.followsProject(settings[WizardPresetBridge.dubLanguagesFromKey]?.string)
+    }
+
+    /// "Dubs into this project's languages: Spanish, Portuguese" (names given).
+    static func projectDubsLine(_ names: [String]) -> String {
+        names.isEmpty ? "Dubs into this project's languages; it has none yet."
+            : "Dubs into this project's languages: " + names.joined(separator: ", ")
+    }
+
+    /// The recipe's dub languages: its list, else its one language.
+    static func dubLanguages(_ settings: [String: JSONSetting]) -> [String] {
+        guard let single = dubLanguage(settings) else { return [] }
+        return WizardPresetBridge.dubLanguages(settings["dubLanguages"]) ?? [single]
     }
 
     static func dubLanguage(_ settings: [String: JSONSetting]) -> String? {

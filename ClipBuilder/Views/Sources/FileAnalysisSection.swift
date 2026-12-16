@@ -29,6 +29,10 @@ struct FileAnalysisSection<People: View>: View {
     @State private var transcriptPinMissing = false
     /// The file the transcript label above belongs to.
     @State private var labelVideoID: Int64?
+    /// "EN reviewed · ES not reviewed" for the active transcript set, and
+    /// the file it was read for.
+    @State private var reviewLine: String?
+    @State private var reviewVideoID: Int64?
 
     private var rows: [FileStepSummary.Row] {
         var input = input
@@ -96,7 +100,8 @@ struct FileAnalysisSection<People: View>: View {
             explaining = nil
         }
         // File ids repeat across profiles: the label read for one is not the other's.
-        .onChange(of: store.profileGeneration) { labelVideoID = nil }
+        .onChange(of: store.profileGeneration) { labelVideoID = nil; reviewVideoID = nil }
+        .task(id: reviewTaskID) { await loadReviewLine() }
         // Re-check when a transcription for this video finishes or the set changes.
         .task(id: "\(store.profileGeneration)|\(video.id)|\(store.transcribingVideoIDs.contains(video.id))|\(store.transcriptCountsVersion)|\(video.activeTranscriptionKey ?? "")|\(transcriptEditorOpen)") {
             // Another file's set must not show while this one's is read. In
@@ -120,6 +125,23 @@ struct FileAnalysisSection<People: View>: View {
                 transcriptBrand = nil
             }
         }
+    }
+
+    /// The review sub-line of the transcript row, read off the main actor.
+    private var reviewTaskID: String {
+        "\(store.profileGeneration)|\(video.id)|\(store.transcriptReviewsVersion)|\(store.transcriptCountsVersion)|\(video.activeTranscriptionKey ?? "")|\(transcriptEditorOpen)|\(store.projectLanguages.dub.joined(separator: ","))"
+    }
+
+    private func loadReviewLine() async {
+        if reviewVideoID != video.id {
+            reviewVideoID = video.id
+            reviewLine = nil
+        }
+        let id = video.id
+        let states = await store.transcriptReviewState(videos: [id], languages: store.projectLanguages.dub)[id] ?? [:]
+        guard !Task.isCancelled, id == video.id else { return }
+        // No transcript yet: nothing to review.
+        reviewLine = states.values.contains { $0 != .missing } ? TranscriptReview.summary(states) : nil
     }
 
     static var busyReason: String { "Another analysis is running. Stop it from the status bar, or wait for it to finish." }
@@ -171,6 +193,18 @@ struct FileAnalysisSection<People: View>: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 20)
                     .padding(.bottom, 3)
+            }
+            // Review state per language, in the outdated reason's style:
+            // beside Edit… the inspector has no width for it.
+            if row.kind == .transcript, row.state == .done || row.state == .outdated,
+               reviewVideoID == video.id, let reviewLine {
+                Text(reviewLine)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 20)
+                    .padding(.bottom, 3)
+                    .help("Transcript review per language. Mark a language reviewed in the transcript editor (Edit…); an AI rewrite clears it.")
             }
         }
         .accessibilityElement(children: .contain)

@@ -80,6 +80,9 @@ struct WizardPreviewColumn: View {
         var scene: SceneRecord?
         var generation: Int
         var transcriptVersion: Int
+        /// Bumped when a video's roster, VIP stars or speaker map change.
+        var videoPeopleVersion: Int
+        var projectID: Int64?
         var people: [PersonRecord]
         /// Bumped when a tag field (Role, Team, handle, position) is saved for a person.
         var tagFieldsVersion: Int
@@ -101,14 +104,16 @@ struct WizardPreviewColumn: View {
     /// What the recording-wide part of a scene load depends on; the model
     /// keeps that part across moments while this stays the same.
     private var snapshotKey: String {
-        "\(previewRecord?.videoID ?? -1)|\(options.effectiveCaptionLanguage ?? "")|\(store.transcriptCountsVersion)|"
+        "\(previewRecord?.videoID ?? -1)|\(options.previewCaptionLanguage ?? "")|\(store.transcriptCountsVersion)|"
             + "\(store.personTagFieldsVersion)|\(store.profileGeneration)|\(options.nameTagStyleID ?? "")|\(reloadID)|\(store.videosVersion)|\(store.scenesVersion)"
+            + "|\(store.videoPeopleVersion)|\(options.projectID ?? -1)"
     }
 
     private var contentKey: ContentKey {
         ContentKey(scene: previewRecord, generation: store.profileGeneration,
-            transcriptVersion: store.transcriptCountsVersion, people: store.people,
-            tagFieldsVersion: store.personTagFieldsVersion, language: options.effectiveCaptionLanguage, tagStyle: profile.tagStyle(id: options.nameTagStyleID), reloadID: reloadID,
+            transcriptVersion: store.transcriptCountsVersion, videoPeopleVersion: store.videoPeopleVersion,
+            projectID: options.projectID, people: store.people,
+            tagFieldsVersion: store.personTagFieldsVersion, language: options.previewCaptionLanguage, tagStyle: profile.tagStyle(id: options.nameTagStyleID), reloadID: reloadID,
             framing: WizardPreviewFraming.planningFraming(options.requestedFraming,
                 videoType: store.videos.first { $0.id == previewRecord?.videoID }?.type),
             canvasAspect: options.renderSettings.aspectRatio,
@@ -174,7 +179,7 @@ struct WizardPreviewColumn: View {
                     if Task.isCancelled { return }
                 }
                 await model.loadScene(previewRecord, database: store.database, people: store.people,
-                                      language: options.effectiveCaptionLanguage, tagStyleID: options.nameTagStyleID, profile: profile, options: options,
+                                      language: options.previewCaptionLanguage, tagStyleID: options.nameTagStyleID, profile: profile, options: options,
                                       range: currentClip?.range, time: previewTime, snapshotKey: snapshotKey,
                                       reviewedBRoll: currentClip?.brollCuts, chosenSubject: currentClip?.chosenSubject)
                 if !Task.isCancelled, model.isSceneCurrent {
@@ -366,12 +371,12 @@ private struct PreviewHandlesLayer: View {
             }
             ForEach(Array(layout.tags.enumerated()), id: \.offset) { index, rect in
                 let person = layout.tagKeys.indices.contains(index) ? layout.tagKeys[index] : nil
-                PreviewHandle(element: .nameTag(person: person), rect: viewRect(rect), size: size,
+                PreviewHandle(element: .nameTag(person: person), rect: viewRect(rect), frame: frame,
                               snapping: snapping("tag-\(index)"), onMove: onMove)
             }
             ForEach(Array(layout.captions.enumerated()), id: \.element.personKey) { index, caption in
                 let slot = caption.personKey.flatMap { ordinals[$0] }.map(CaptionSpeakerOrder.slot)
-                PreviewHandle(element: .caption(slot: slot), rect: viewRect(caption.rect), size: size,
+                PreviewHandle(element: .caption(slot: slot), rect: viewRect(caption.rect), frame: frame,
                               name: caption.name, isTalking: caption.isTalking, revealMarker: revealMarkers,
                               snapping: snapping("caption-\(index)"), onMove: onMove)
             }
@@ -495,11 +500,18 @@ private struct PreviewComponentHandle: View {
             return CGPoint(x: x, y: y)
         }
 
-        var cursor: NSCursor {
+        /// SwiftUI pointer styles, unlike `NSCursor.push`/`pop`, cannot be
+        /// left unbalanced when the view goes away under the pointer.
+        var pointer: PointerStyle {
             switch self {
-            case .left, .right: .resizeLeftRight
-            case .top, .bottom: .resizeUpDown
-            default: .crosshair
+            case .topLeft: .frameResize(position: .topLeading)
+            case .top: .frameResize(position: .top)
+            case .topRight: .frameResize(position: .topTrailing)
+            case .right: .frameResize(position: .trailing)
+            case .bottomRight: .frameResize(position: .bottomTrailing)
+            case .bottom: .frameResize(position: .bottom)
+            case .bottomLeft: .frameResize(position: .bottomLeading)
+            case .left: .frameResize(position: .leading)
             }
         }
 
@@ -617,10 +629,8 @@ private struct PreviewComponentHandle: View {
                 .frame(width: allowsZoom ? displayed.width : max(Self.minimumWidth, displayed.width),
                        height: allowsZoom ? displayed.height : max(Self.minimumHeight, displayed.height))
                 .position(x: displayed.midX, y: displayed.midY)
-                .onHover { inside in
-                    hovering = inside
-                    if inside { NSCursor.openHand.push() } else { NSCursor.pop() }
-                }
+                .onHover { hovering = $0 }
+                .pointerStyle(live == nil ? .grabIdle : .grabActive)
                 .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named(handleCoordinates))
                     .onChanged { value in
                         beginDrag()
@@ -644,12 +654,11 @@ private struct PreviewComponentHandle: View {
                     .onHover { inside in
                         if inside {
                             hoveredGrip = grip
-                            grip.cursor.push()
                         } else if hoveredGrip == grip {
                             hoveredGrip = nil
-                            NSCursor.pop()
                         }
                     }
+                    .pointerStyle(grip.pointer)
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named(handleCoordinates))
                         .onChanged { value in
                             beginDrag()
@@ -685,8 +694,9 @@ private struct PreviewHandle: View {
     let element: PreviewElement
     /// The element's rect in the preview view's coordinates.
     let rect: CGRect
-    /// The preview view's size, which the drop maps to canvas fractions.
-    let size: CGSize
+    /// The reel's frame in the preview view's coordinates (the picture is
+    /// letterboxed inside the view), which the drop maps to canvas fractions.
+    let frame: CGRect
     var name: String? = nil
     var isTalking = false
     /// The owner asks every marker to show for a moment (a chip changed).
@@ -721,17 +731,18 @@ private struct PreviewHandle: View {
             .position(x: rect.midX + translation.width, y: rect.midY + translation.height)
             .onHover { inside in
                 hovering = inside
-                if inside { NSCursor.openHand.push() } else { NSCursor.pop(); linger() }
+                if !inside { linger() }
             }
+            .pointerStyle(translation == .zero ? .grabIdle : .grabActive)
             .gesture(DragGesture(minimumDistance: 2)
                 .onChanged { translation = snapped($0.translation) }
                 .onEnded { value in
                     let moved = snapped(value.translation)
                     snapping?.report(nil)
                     translation = .zero
-                    guard size.width > 0, size.height > 0 else { return }
-                    onMove(element, CustomPosition(x: (rect.midX + moved.width) / size.width,
-                                                   y: (rect.midY + moved.height) / size.height))
+                    guard frame.width > 0, frame.height > 0 else { return }
+                    onMove(element, CustomPosition(x: (rect.midX + moved.width - frame.minX) / frame.width,
+                                                   y: (rect.midY + moved.height - frame.minY) / frame.height))
                 })
             .help("Drag to place the \(element.label)")
             .accessibilityLabel("\(name ?? element.label.capitalized) position")

@@ -45,4 +45,26 @@ struct WizardPodcastCutAssemblyTests {
         #expect(main.map(\.duration) == [10, 5])
         #expect(main.map(\.startTime) == [0, 10])
     }
+
+    @Test func unmergedPiecesOfOneCutGetNoTransitionBetweenThem() {
+        func piece(_ file: String, origin: String, start: Double, duration: Double) -> TimelineClip {
+            var clip = Fixtures.timelineClip(duration: duration, startTime: start)
+            clip.videoFile = file
+            clip.originKey = origin
+            return clip
+        }
+        // cut-a plays as two pieces 0.5 s apart; cut-b follows.
+        var document = TimelineDocument()
+        document.videoTrack = [piece("/a.mov", origin: "cut-a", start: 0, duration: 4),
+                               piece("/a.mov", origin: "cut-a", start: 4.5, duration: 3),
+                               piece("/b.mov", origin: "cut-b", start: 7.5, duration: 5)]
+        let prepared = WizardEngine.preparedDocument(from: document,
+            clipURLs: [URL(fileURLWithPath: "/tmp/a.mp4"), URL(fileURLWithPath: "/tmp/b.mp4")], transitions: ["wipeleft"])
+        let main = prepared.videoTrack.filter { $0.track == 0 }.sorted { $0.startTime < $1.startTime }
+        #expect(main.map(\.videoFile) == ["/tmp/a.mp4", "/tmp/a.mp4", "/tmp/b.mp4"])
+        #expect(main[0].transOut != "wipeleft")
+        #expect(main[1].transIn != "wipeleft")
+        #expect(main[1].transOut == "wipeleft")
+        #expect(main[2].transIn == "wipeleft")
+    }
 }

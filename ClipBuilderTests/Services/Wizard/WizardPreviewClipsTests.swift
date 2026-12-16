@@ -89,10 +89,35 @@ struct WizardPreviewClipsTests {
                                       scenes: [replacement]).isEmpty, "different footage must not stand in for the saved range")
     }
 
+    @Test func reelPickTakesOnlyItsOwnKindsSavedBRoll() {
+        let scene = Fixtures.scene(id: 1, start: 0, end: 50)
+        // Transcript and Fight picks number from 1 in separate tables.
+        var transcriptClip = Fixtures.planClip(sceneID: 1, start: 10, end: 20)
+        transcriptClip.miniPickID = 1
+        transcriptClip.brollCuts = [.init(start: 12, end: 14, sceneID: 30, sceneOffset: 0, reason: "Transcript", origin: .user)]
+        var fightClip = Fixtures.planClip(sceneID: 1, start: 30, end: 40)
+        fightClip.miniPickID = 1
+        fightClip.brollCuts = [.init(start: 32, end: 34, sceneID: 31, sceneOffset: 0, reason: "Fight", origin: .user)]
+        let pick = TranscriptPick(id: 1, videoID: 1, position: 0, start: 10, end: 20, originalStart: 10, originalEnd: 20, sceneID: 1)
+        let transcript = MiniWizardRun(projectID: 1, video: Fixtures.video(), footageKind: .transcript, length: .automatic,
+            batchID: "t", candidates: [candidate(5, name: "Passage", clips: [transcriptClip])], options: WizardOptions(),
+            transcript: MiniWizardTranscript(rows: [], labels: [:], picks: [pick]))
+        let fight = MiniWizardRun(projectID: 1, video: Fixtures.video(), footageKind: .fightMetrics, length: .automatic,
+            batchID: "f", candidates: [candidate(6, name: "Stretch", clips: [fightClip])], options: WizardOptions())
+        let item = MiniReelItem(kind: .transcript, itemID: 1, sceneID: 1, start: 10, end: 20, title: "Passage 1")
+        for _ in 0..<20 {
+            let clips = WizardPreviewClips.reel(items: [item], runs: [.transcript: transcript, .fightMetrics: fight],
+                                                videoID: 1, scenes: [scene])
+            #expect(clips.map(\.id) == ["pick-1"])
+            #expect(clips.first?.brollCuts == transcriptClip.brollCuts, "never the Fight pick's cuts")
+        }
+    }
+
     @Test func clockReadsLikeAPlayer() {
         #expect(WizardPreviewClips.clock(0) == "0:00")
         #expect(WizardPreviewClips.clock(88.14) == "1:28")
         #expect(WizardPreviewClips.clock(3725) == "1:02:05")
+        #expect(WizardPreviewClips.clock(.nan) == "0:00" && WizardPreviewClips.clock(.infinity) == "0:00")
         #expect(WizardPreviewClips.clock(-3) == "0:00")
     }
 

@@ -10,8 +10,9 @@ struct CaptionStylePicker: View {
     var fallbackStyleID: String? = nil
     @State private var choosing = false
 
+    /// The profile's look, or a built-in one a recipe chose by its fixed id.
     private var chosen: NamedCaptionStyle? {
-        profile.captionStyles?.first { $0.id.uuidString == selection }
+        profile.namedCaptionStyle(id: selection)
     }
     private var fallbackStyle: CaptionStyle { profile.captionStyle(id: fallbackStyleID) }
 

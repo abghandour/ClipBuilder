@@ -5,22 +5,16 @@ extension AppStore {
     /// and file evidence are then frozen before defaults or checkpoints change.
     func captureAnalysisRequest(video: VideoRecord, plan: AnalysisCheckpoint.Plan,
                                 profile: BrandProfile, config: AIConfig, podcast: PodcastSettings,
-                                language: String, freshSource: Bool = true, resolveType: Bool = false) async throws -> AnalysisRequest {
-        let spokenLocales = projectLanguages.spoken
+                                language: String, spokenLocales: [String]? = nil,
+                                freshSource: Bool = true, resolveType: Bool = false) async throws -> AnalysisRequest {
+        // A batch passes the languages it snapshotted when it started.
+        let spokenLocales = spokenLocales ?? projectLanguages.spoken
         var video = video
         guard let database else { throw ScriptError.invalid("No library is open.") }
         let people = try await database.fetchPeople()
         let markers = try await database.personMarkers(videoID: video.id)
         let notes = try await database.videoNotes(videoID: video.id)
-        let usesTranscript = plan.includeTranscript || video.type?.usesPodcastPass == true || (video.type == nil && video.duration >= 300)
-        // A transcript in the wrong language for the video, or too thin to
-        // be its transcript, is not reused: the pass transcribes again.
-        let transcripts = usesTranscript
-            ? try await database.fetchTranscripts(videoID: video.id).filter { !$0.isTranslation } : []
-        let usableTranscripts = TranscriptionLanguageRules.transcriptUsable(rows: transcripts, video: video) ? transcripts : []
-        let source = try await Task.detached(priority: .utility) {
-            try SourceIdentityCache.shared.fingerprint(of: video.url, force: freshSource)
-        }.value
+        // Classify first: whether the transcript is an input depends on the type.
         if resolveType, restoredAnalysisRequests[video.id] == nil, video.type == nil, video.duration >= 300 {
             let local = OnDevicePolicy.isEnabled(item: "long-recording", config: config)
             let features = local ? ((try? await database.fetchTranscriptFeatures(videoID: video.id)) ?? []) : []
@@ -32,6 +26,15 @@ extension AppStore {
                 try await database.setVideoType(id: video.id, type: type.rawValue)
             }
         }
+        let usesTranscript = plan.includeTranscript || video.type?.usesPodcastPass == true || (video.type == nil && video.duration >= 300)
+        // A transcript in the wrong language for the video, or too thin to
+        // be its transcript, is not reused: the pass transcribes again.
+        let transcripts = usesTranscript
+            ? try await database.fetchTranscripts(videoID: video.id).filter { !$0.isTranslation } : []
+        let usableTranscripts = TranscriptionLanguageRules.transcriptUsable(rows: transcripts, video: video) ? transcripts : []
+        let source = try await Task.detached(priority: .utility) {
+            try SourceIdentityCache.shared.fingerprint(of: video.url, force: freshSource)
+        }.value
         // Compare the video's sync natural key with freshly sampled bytes.
         // A replacement at the same path must never match the old request.
         let identity = source == video.hash ? video.hash : source
@@ -99,6 +102,27 @@ extension AppStore {
         return request.normalized
     }
 
+    /// The inputs a captured request reads that belong to no single video:
+    /// profile tagging and taste, AI routing and on-device choices, podcast
+    /// settings, project languages. A change makes every preview stale.
+    var analysisComparisonContextKey: String {
+        struct Context: Encodable {
+            var tags: [String: [String]]
+            var domain: String
+            var tasteRubric: String
+            var tasteExemplarFrames: [String]
+            var tasteCategories: [TasteCategory]
+            var ai: AIConfig
+            var podcast: PodcastSettings
+            var spoken: [String]
+        }
+        let profile = activeProfile
+        return AnalysisRequest.json(Context(tags: profile.effectiveTags, domain: profile.effectiveDomain,
+            tasteRubric: profile.tasteRubric, tasteExemplarFrames: profile.tasteExemplarFrames,
+            tasteCategories: profile.tasteCategories, ai: effectiveAIConfig, podcast: podcastEditingSettings,
+            spoken: projectLanguages.spoken))
+    }
+
     func refreshAnalysisComparisons() async {
         analysisComparisonVersion &+= 1
         let version = analysisComparisonVersion
@@ -107,6 +131,8 @@ extension AppStore {
         let planKey = AnalysisComparisonMemo.planKey(plan)
         let transcriptVersion = transcriptCountsVersion
         let peopleVersion = videoPeopleVersion
+        let context = analysisComparisonContextKey
+        let inputsVersion = analysisInputsVersion
         let presentVideos = videos.filter(\.isPresent)
         let presentIDs = Set(presentVideos.map(\.id))
         var previews = analysisRequestPreviews.filter { presentIDs.contains($0.key) }
@@ -114,7 +140,10 @@ extension AppStore {
         for video in presentVideos {
             guard !Task.isCancelled, generation == profileGeneration, version == analysisComparisonVersion else { return }
             let key = AnalysisComparisonMemo.Key(videoID: video.id, planKey: planKey, videoHash: video.hash,
-                transcriptCountsVersion: transcriptVersion, videoPeopleVersion: peopleVersion)
+                transcriptCountsVersion: transcriptVersion, videoPeopleVersion: peopleVersion,
+                inputsKey: AnalysisComparisonMemo.inputsKey(videoType: video.videoType, language: video.language,
+                                                            languageSource: video.languageSource, context: context),
+                analysisInputsVersion: inputsVersion)
             if keys[video.id] == key, previews[video.id] != nil { continue }
             do {
                 // Previews trust the size/date-validated identity cache; Analyze
@@ -129,16 +158,51 @@ extension AppStore {
                 keys[video.id] = nil // Failed captures remain retryable.
             }
         }
+        // Hash off the main actor before rows ask for "same settings".
+        let cached = analysisFingerprintCache, snapshot = previews
+        let fingerprints = await Task.detached(priority: .utility) {
+            var result: [Int64: (request: AnalysisRequest, fingerprint: String)] = [:]
+            for (id, request) in snapshot {
+                if let hit = cached[id], hit.request == request { result[id] = hit; continue }
+                result[id] = (request, request.fingerprint)
+            }
+            return result
+        }.value
         guard !Task.isCancelled, generation == profileGeneration, version == analysisComparisonVersion,
-              transcriptVersion == transcriptCountsVersion, peopleVersion == videoPeopleVersion else { return }
+              transcriptVersion == transcriptCountsVersion, peopleVersion == videoPeopleVersion,
+              inputsVersion == analysisInputsVersion else { return }
+        analysisFingerprintCache = fingerprints
         // Publish atomically; cancellation must not leave keys for partial work.
         if analysisRequestPreviews != previews { analysisRequestPreviews = previews }
         analysisComparisonKeys = keys
     }
 
+    /// Write captured requests as previews with their fingerprints, hashed
+    /// off the main actor so the Sources rows never hash them. False when
+    /// the profile changed meanwhile; nothing is written then.
+    @discardableResult
+    func publishAnalysisPreviews(_ requests: [Int64: AnalysisRequest], generation: Int) async -> Bool {
+        let hashed = await Task.detached(priority: .utility) {
+            requests.mapValues { (request: $0, fingerprint: $0.fingerprint) }
+        }.value
+        guard generation == profileGeneration else { return false }
+        for (id, entry) in hashed {
+            analysisFingerprintCache[id] = entry
+            analysisRequestPreviews[id] = entry.request
+        }
+        return true
+    }
+
     func duplicateAnalysis(for video: VideoRecord) -> AnalysisRun? {
         guard let request = analysisRequestPreviews[video.id] else { return nil }
-        return AnalysisDuplicates.duplicate(videoID: video.id, request: request, runs: analysisRuns, passes: analysisPasses)
+        let fingerprint: String
+        if let cached = analysisFingerprintCache[video.id], cached.request == request {
+            fingerprint = cached.fingerprint
+        } else {
+            fingerprint = request.fingerprint
+            analysisFingerprintCache[video.id] = (request, fingerprint)
+        }
+        return AnalysisDuplicates.duplicate(videoID: video.id, fingerprint: fingerprint, runs: analysisRuns, passes: analysisPasses)
     }
 
     func analysisRequestHelp(for video: VideoRecord) -> String {

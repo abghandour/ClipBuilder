@@ -19,7 +19,25 @@ nonisolated enum CaptionPresets {
     private static let originals = makeStyles()
 
     static var styles: [NamedCaptionStyle] {
-        originals.map { NamedCaptionStyle(name: $0.name, style: $0.style, family: $0.family) }
+        // Talking Head keeps its fixed id, so the starter recipe that names
+        // it finds the profile's copy once it is added.
+        originals.map { NamedCaptionStyle(id: $0.name == talkingHeadName ? talkingHeadID : UUID(),
+                                          name: $0.name, style: $0.style, family: $0.family) }
+    }
+
+    /// The Talking Head look's fixed id: the Talking Head starter recipe
+    /// stores it, and it resolves before the look is in the profile.
+    static let talkingHeadID = UUID(uuidString: "6F1C2A8E-3B7D-4E59-9A0C-7D2E5B1F4A30")!
+    static let talkingHeadName = "Talking Head"
+
+    /// The Talking Head look as a built-in, with its fixed id.
+    static var talkingHeadPreset: NamedCaptionStyle {
+        NamedCaptionStyle(id: talkingHeadID, name: talkingHeadName, style: talkingHead, family: .creator)
+    }
+
+    /// A built-in look a recipe may name by id before the profile has it.
+    static func builtIn(id: UUID) -> NamedCaptionStyle? {
+        id == talkingHeadID ? talkingHeadPreset : nil
     }
 
     /// The look a new profile starts with.
@@ -68,6 +86,7 @@ nonisolated enum CaptionPresets {
             Definition(name: "Iman", family: .creator, make: { iman }),
             Definition(name: "Ali", family: .creator, make: { ali }),
             Definition(name: "PG Preferred", family: .creator, make: { pgPreferred }),
+            Definition(name: talkingHeadName, family: .creator, make: { talkingHead }),
         ]
         return definitions.map { NamedCaptionStyle(name: $0.name, style: $0.make(), family: $0.family) }
     }
@@ -445,6 +464,34 @@ nonisolated enum CaptionPresets {
             style.emphasis2Font = original.emphasis2Font
             style.emphasis2Decor = original.emphasis2Decor
         }
+    }
+
+    /// One speaker to camera: heavy white words that build up two rows at a
+    /// time, the spoken word red, a white glow on every word, connecting
+    /// words smaller, and each phrase in its own place mid-frame.
+    private static var talkingHead: CaptionStyle {
+        var style = CaptionStyle()
+        style.font = "sans"
+        style.weight = "black"
+        style.color = "#ffffff"
+        style.strokeWidth = 0
+        style.text = CaptionWordDecor(
+            decor: TextDecor(shadowOn: true, shadowColor: "#ffffff", shadowOpacity: 0.6, shadowX: 0, shadowY: 0,
+                             shadowBlur: 0.14, shadowStyle: "glow", shadowStrength: 1),
+            size: 64, weight: "black", strokeWidth: 0)
+        style.highlight = "color"
+        style.highlightColor = "#e0201b"
+        // Emphasis is off; its colour stays apart from the highlight and the first speaker's.
+        style.emphasisColor = "#ff9f0a"
+        style.highlightHold = true
+        style.reveal = "word"
+        style.revealLayout = "fixed"
+        style.wordsPerPage = 6
+        style.minorWordScale = 0.6
+        style.phraseLayout = "varied"
+        style.position = "middle"
+        style.colorSpace = "srgb"
+        return style
     }
 
     private static var pgPreferred: CaptionStyle {

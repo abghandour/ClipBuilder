@@ -264,6 +264,20 @@ extension Database {
                                [.integer(vip ? 1 : 0), .text(source), .integer(videoID), .integer(personID)])
     }
 
+    /// A Talking Head's one speaker: on the video's roster as a VIP and
+    /// speaking for the whole video in one speaker turn, so captions, name
+    /// tags, dub voices and the voice clone sampler see them. Reuses
+    /// `setVideoPersonVIP` and `replaceSpeakerTurns`.
+    func assignWholeVideoSpeaker(videoID: Int64, personID: Int64, personKey: String,
+                                 transcriptionKey: String, duration: Double, source: String) throws {
+        try connection.execute("INSERT OR IGNORE INTO video_people (video_id, person_id) VALUES (?, ?)",
+                               [.integer(videoID), .integer(personID)])
+        try setVideoPersonVIP(videoID: videoID, personID: personID, vip: true, source: source)
+        try replaceSpeakerTurns(videoID: videoID, transcriptionKey: transcriptionKey, turns: [
+            SpeakerTurn(videoID: videoID, start: 0, end: max(duration, 0), cluster: 0, confidence: 1, personKey: personKey),
+        ])
+    }
+
     func vipVideoCount(personID: Int64) throws -> Int {
         Int(try connection.query("SELECT COUNT(*) AS count FROM video_people WHERE person_id = ? AND vip = 1",
                                  [.integer(personID)]).first?["count"]?.intValue ?? 0)

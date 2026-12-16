@@ -216,6 +216,8 @@ struct KeptClipsPlayer: View {
         player.setReviewSpeed(speed)
         player.actionAtItemEnd = .pause
         let observed = player
+        // An appear without a disappear in between must not add a second observer.
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.05, preferredTimescale: 600), queue: .main
         ) { current in
@@ -275,8 +277,8 @@ struct KeptClipsPlayer: View {
         return width > 0 && height > 0 ? width / height : nil
     }
 
-    /// Puts the current clip in the player at its start.
-    private func load(play: Bool) {
+    /// Puts the current clip in the player at its start, or at `at`.
+    private func load(play: Bool, at: Double? = nil) {
         loading += 1
         let request = loading
         guard let clip = current else {
@@ -299,8 +301,9 @@ struct KeptClipsPlayer: View {
                 sourceAspect = shape
             }
         }
-        time = clip.start
-        player.seek(to: CMTime(seconds: max(0, clip.start - offset), preferredTimescale: 600),
+        let target = at ?? clip.start
+        time = target
+        player.seek(to: CMTime(seconds: max(0, target - offset), preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero) { finished in
             Task { @MainActor in
                 // A seek a newer one replaced reports unfinished; the newest settles.
@@ -329,11 +332,9 @@ struct KeptClipsPlayer: View {
             // At the end (or outside the clip) Play starts the clip over.
             load(play: true)
         } else if pictureSource(clip).url != loadedURL {
-            // A take arrived while this clip was playing: pick it up where the playhead is.
-            let at = time
-            load(play: false)
-            seek(to: at)
-            player.play()
+            // A take arrived while this clip was playing: pick it up where the
+            // playhead is, playing once that one seek settles.
+            load(play: true, at: time)
         } else {
             player.play()
         }

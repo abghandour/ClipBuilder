@@ -116,6 +116,9 @@ nonisolated enum VideoType: String, CaseIterable, Sendable {
     case podcast
     case recap
     case screen
+    /// A short clip of one person speaking straight to camera. Analysis
+    /// only transcribes it.
+    case talkingHead = "talking_head"
     case other
 
     var label: String {
@@ -126,8 +129,31 @@ nonisolated enum VideoType: String, CaseIterable, Sendable {
         case .podcast: "Podcast"
         case .recap: "Fight Recap"
         case .screen: "Screen recording"
+        case .talkingHead: "Talking Head"
         case .other: "Other"
         }
+    }
+
+    /// Analysis only transcribes this type: no checkpoint, scenes, people
+    /// pass or fight scoring.
+    var transcriptOnly: Bool { self == .talkingHead }
+
+    /// A type as a model or a person writes it: case, spaces and hyphens
+    /// are forgiven, so "Talking Head" and "talking-head" both read as
+    /// `.talkingHead`.
+    static func parse(_ raw: String) -> VideoType? {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .replacingOccurrences(of: "-", with: "_").replacingOccurrences(of: " ", with: "_")
+        return VideoType(rawValue: normalized)
+    }
+
+    /// Recordings shorter than this start on Talking Head in the
+    /// pre-analysis type prompt instead of "Let analysis guess".
+    static let talkingHeadPromptMaxDuration: Double = 180
+
+    /// The type the pre-analysis prompt starts on; nil = let analysis guess.
+    static func promptDefault(duration: Double) -> VideoType? {
+        duration > 0 && duration < talkingHeadPromptMaxDuration ? .talkingHead : nil
     }
 
     /// Fight scoring and fan-reaction research only make sense for footage
@@ -803,6 +829,12 @@ nonisolated struct GeneratedVideoRecord: Identifiable, Sendable, Hashable {
     /// The full WizardPlan JSON this render used; nil for renders before
     /// highlight history and for Builder renders.
     var planJSON: String? = nil
+    /// The language this version speaks: a dub code, or the original's
+    /// spoken language. Nil for renders of a run without a dub.
+    var language: String? = nil
+    /// Shared by the language versions of one reel (original first); nil
+    /// for every render of a run without a dub.
+    var languageGroupID: String? = nil
 
     var url: URL { URL(fileURLWithPath: path) }
     var filename: String { url.lastPathComponent }

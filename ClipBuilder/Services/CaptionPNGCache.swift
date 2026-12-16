@@ -31,9 +31,7 @@ actor CaptionPNGCache {
         let key = Key(raster: raster, decor: renderer.style.renderingStates.map { renderer.style.resolvedTextDecor(for: $0) }
             + [renderer.style.pageDecor], style: renderer.style)
         if let hit = cache[key] { return hit }
-        let rendered = try renderer.render(text: raster.text, activeIndex: raster.activeIndex,
-                                          emphasis: raster.emphasis, alternateEmphasis: raster.alternateEmphasis, textColor: raster.textColor, highlightColor: raster.highlightColor,
-                                          frame: raster.frame, to: directory)
+        let rendered = try renderer.render(raster, to: directory)
         cache[key] = rendered
         return rendered
     }

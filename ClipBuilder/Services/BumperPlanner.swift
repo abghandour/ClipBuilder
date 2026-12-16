@@ -34,8 +34,7 @@ nonisolated struct BumperPlanner {
             case .outro: time = total()
             case .anywhere:
                 let end = total()
-                let boundaries = Set(document.videoTrack.filter { !$0.bumper && $0.track == 0 }
-                    .flatMap { [$0.startTime, $0.startTime + $0.duration] })
+                let boundaries = Set(cutBoundaries(of: document))
                     .filter { $0 >= end * 0.3 && $0 <= end * 0.7 }
                 guard let boundary = boundaries.sorted().min(by: { abs($0 - end * 0.5) < abs($1 - end * 0.5) }) else { continue }
                 time = boundary
@@ -48,6 +47,32 @@ nonisolated struct BumperPlanner {
             log.append("Bumper '\(bumper.displayName)' inserted at \(String(format: "%.2f", time))s (\(placement.rawValue))")
         }
         return log
+    }
+
+    /// Edges between cuts on the main lane. Contiguous pieces sharing an
+    /// origin (a podcast cut's feed switches, a composed layout) are one cut
+    /// extracted into one file, so the joins between them are not boundaries.
+    /// Cutaways (manual B-roll) sit on lane 0 over a cut's speech, so their
+    /// edges are never boundaries either.
+    static func cutBoundaries(of document: TimelineDocument) -> [Double] {
+        let main = document.videoTrack.filter { !$0.bumper && !$0.isCutaway && $0.track == 0 }
+            .sorted { $0.startTime < $1.startTime }
+        var edges: [Double] = []
+        for (index, clip) in main.enumerated() {
+            let end = clip.startTime + clip.duration
+            if let previous = main[safe: index - 1], previous.originKey == clip.originKey,
+               abs(previous.startTime + previous.duration - clip.startTime) < 0.01 {
+                // Internal join: not a start edge.
+            } else {
+                edges.append(clip.startTime)
+            }
+            if let next = main[safe: index + 1], next.originKey == clip.originKey,
+               abs(end - next.startTime) < 0.01 {
+                continue
+            }
+            edges.append(end)
+        }
+        return edges
     }
 
     /// The inverse of ``insertGap``: close the stretch `time..<time+duration`

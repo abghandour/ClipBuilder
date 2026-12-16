@@ -78,6 +78,16 @@ extension Database {
         }
     }
 
+    /// An analysis pass just built on set `key`: make it the active set, so a
+    /// pin on an older set does not keep showing that transcript (and the
+    /// podcast layout stored for `key` is not hidden as another set's). The
+    /// pin is cleared when `key` is the newest set, else moved to `key`.
+    func activateUsedTranscription(videoID: Int64, key: String) throws {
+        guard try activeTranscription(videoID: videoID).key != key else { return }
+        let newest = ActiveLayers.resolveTranscription(pinnedKey: nil, sets: try transcriptionSetRows(videoID: videoID)).key
+        try setActiveTranscriptionKey(videoID: videoID, key: newest == key ? nil : key)
+    }
+
     /// Express: use `key` for the video and bring what was chosen on it.
     /// The analysis batch built from that set (its Q&A sections and their
     /// kept marks) becomes the active one when there is one. Returns the
@@ -97,7 +107,7 @@ extension Database {
     /// Deletes one transcript set of a video, or every set with a nil
     /// `key` (which also takes rows from before sets existed), with what
     /// was derived from it: translations, speaker turns, the re-cut backup,
-    /// topics, cut proposals and the voices learned from it. A pin on a
+    /// topics, cut proposals, its reviews and the voices learned from it. A pin on a
     /// deleted set is cleared, so the newest remaining set becomes active.
     /// Picks, scenes and dub takes are left alone.
     func deleteTranscriptionSets(videoID: Int64, key: String?) throws {
@@ -106,13 +116,23 @@ extension Database {
             let values: [SQLValue] = [.integer(videoID)] + (key.map { [.text($0)] } ?? [])
             try deleteVoiceProfiles(where: filter, values)
             for table in ["transcripts", "speaker_turns", "transcript_backups", "transcript_features",
-                          "edit_proposals", "topic_ranges", "transcription_set_names"] {
+                          "edit_proposals", "topic_ranges", "transcription_set_names", "transcript_reviews"] {
                 try connection.execute("DELETE FROM \(table) WHERE \(filter)", values)
             }
             for column in ["active_transcription_key", "podcast_transcription_key"] {
                 try connection.execute("UPDATE videos SET \(column) = NULL WHERE id = ? AND \(column) IS NOT NULL"
                                        + (key == nil ? "" : " AND \(column) = ?"), values)
             }
+            // A language stamped from a transcript follows the sets that are
+            // left: the now-active set's, else none (a deleted
+            // wrong-language transcript must not stay the spoken language).
+            // The user's choice and detection are left alone.
+            let remaining = try originalTranscriptLanguage(videoID: videoID).flatMap { $0.isEmpty ? nil : $0 }
+            try connection.execute("""
+                UPDATE videos SET language = ?, language_source = ?
+                WHERE id = ? AND language_source = 'transcript'
+                """, [remaining.map { .text($0.replacingOccurrences(of: "_", with: "-")) } ?? .null,
+                      remaining == nil ? .null : .text("transcript"), .integer(videoID)])
         }
     }
 
@@ -188,6 +208,8 @@ extension Database {
     /// An optional interval also detects a missing section of a partial translation.
     func hasTranscriptTranslation(videoID: Int64, language: String,
                                   start: Double? = nil, end: Double? = nil) throws -> Bool {
+        // A "translation" into the spoken language is not one (SameLanguageTranslations).
+        if SameLanguageTranslations.isSame(language, spoken: try originalTranscriptLanguage(videoID: videoID)) { return false }
         var sql = "SELECT 1 FROM transcripts WHERE video_id = ? AND is_translation = 1 AND language = ? AND \(Self.activeTranscriptPredicate)"
         var values: [SQLValue] = [.integer(videoID), .text(language)]
         if let start, let end {
@@ -205,6 +227,11 @@ extension Database {
                             seconds: TimeInterval? = nil) throws -> String {
         // One transaction: long videos have thousands of segments, and the
         // delete + inserts must land atomically.
+        // Never a translation into the set's own spoken language: it would
+        // show as a second copy of the original (SameLanguageTranslations).
+        if isTranslation, SameLanguageTranslations.isSame(language, spoken: try spokenLanguage(videoID: videoID, transcriptionKey: transcriptionKey)) {
+            return transcriptionKey
+        }
         try connection.transaction {
             let key = transcriptionKey
             // A brand-new set becomes the active one on an unpinned video.
@@ -264,7 +291,9 @@ extension Database {
 
     func fetchTranscripts(videoID: Int64, transcriptionKey: String? = nil) throws -> [TranscriptRow] {
         let key = try transcriptionKey ?? activeTranscription(videoID: videoID).key
-        return try connection.query("SELECT * FROM transcripts WHERE video_id = ? AND transcription_key IS ? ORDER BY is_translation, start_time, id",
+        // Translations into the set's own spoken language (left by older
+        // runs) are not shown, counted or read anywhere (SameLanguageTranslations).
+        return SameLanguageTranslations.filtered(try connection.query("SELECT * FROM transcripts WHERE video_id = ? AND transcription_key IS ? ORDER BY is_translation, start_time, id",
                              [.integer(videoID), key.map(SQLValue.text) ?? .null]).map {
             TranscriptRow(id: $0["id"]?.intValue ?? 0,
                           videoID: $0["video_id"]?.intValue ?? 0,
@@ -282,7 +311,15 @@ extension Database {
                           speakerKey: $0["speaker_key"]?.stringValue,
                           transcriptionKey: $0["transcription_key"]?.stringValue,
                           transcriptionCreatedAt: $0["transcription_created_at"]?.stringValue)
-        }
+        })
+    }
+
+    /// The language a set is spoken in: its first original row's.
+    func spokenLanguage(videoID: Int64, transcriptionKey: String?) throws -> String? {
+        try connection.query("""
+            SELECT language FROM transcripts WHERE video_id = ? AND transcription_key IS ? AND is_translation = 0
+            ORDER BY start_time, id LIMIT 1
+            """, [.integer(videoID), transcriptionKey.map(SQLValue.text) ?? .null]).first?["language"]?.stringValue
     }
 
     /// Replace a video's original-language rows with their per-speaker
@@ -413,6 +450,9 @@ extension Database {
             guard try !connection.query("""
                 SELECT 1 FROM transcripts WHERE video_id = ? AND transcription_key = ? AND is_translation = 0 LIMIT 1
                 """, [.integer(videoID), .text(transcriptionKey)]).isEmpty else { return }
+            // Never a dub "translation" into the set's own spoken language.
+            guard try !SameLanguageTranslations.isSame(target, spoken: spokenLanguage(videoID: videoID, transcriptionKey: transcriptionKey))
+            else { return }
             for row in originals {
                 guard let text = answered[row.id] else { continue }
                 let values: [SQLValue] = [.integer(videoID), .text(transcriptionKey), .text(target),
@@ -464,7 +504,8 @@ extension Database {
     func transcriptSegments(videoID: Int64, start: Double, end: Double,
                             language: String? = nil) throws -> [TranscriptSegment] {
         let rows: [SQLRow]
-        if let language, !language.isEmpty {
+        if let language, !language.isEmpty,
+           try !SameLanguageTranslations.isSame(language, spoken: originalTranscriptLanguage(videoID: videoID)) {
             rows = try connection.query("""
                 SELECT start_time, end_time, text, NULL AS words FROM transcripts
                 WHERE video_id = ? AND is_translation = 1 AND language = ? AND \(Self.activeTranscriptPredicate)

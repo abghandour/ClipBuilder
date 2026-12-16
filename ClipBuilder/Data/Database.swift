@@ -401,8 +401,8 @@ actor Database {
         UNIQUE(project_id, video_id, kind, item_id)
     );
 
-    -- The AI Wizard's Neo tab: the reel being put together, per source
-    -- video per project (docs/Neo-Wizard-Plan.md). Never synced.
+    -- The AI Wizard's Nano tab: the reel being put together, per source
+    -- video per project (docs/Nano-Wizard-Plan.md). Never synced.
     CREATE TABLE IF NOT EXISTS neo_reels (
         id INTEGER PRIMARY KEY,
         project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -552,6 +552,21 @@ actor Database {
         ON transcripts(video_id, start_time, end_time);
     CREATE INDEX IF NOT EXISTS idx_transcripts_text
         ON transcripts(video_id, language);
+
+    -- One language of one transcript set marked reviewed while its text
+    -- hashed to content_hash (TranscriptReview.hash). The spoken language
+    -- is keyed by is_translation = 0; a NULL set is stored as ''. Shared
+    -- with the team. See Database+TranscriptReviews.
+    CREATE TABLE IF NOT EXISTS transcript_reviews (
+        video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+        transcription_key TEXT NOT NULL,
+        language TEXT NOT NULL,
+        is_translation INTEGER NOT NULL DEFAULT 0,
+        content_hash TEXT NOT NULL,
+        reviewed_at REAL NOT NULL,
+        reviewed_by TEXT,
+        PRIMARY KEY (video_id, transcription_key, language, is_translation)
+    );
 
     CREATE TABLE IF NOT EXISTS speaker_turns (
         id INTEGER PRIMARY KEY,
@@ -1009,6 +1024,13 @@ actor Database {
         if try !connection.columnNames(of: "fight_correction_originals").contains("added_siblings_json") {
             try connection.execute("ALTER TABLE fight_correction_originals ADD COLUMN added_siblings_json TEXT")
         }
+        // Talking Head phase 2: each language version of a reel and the group
+        // it belongs to. Local only (generated_videos is not synced); added
+        // after schema 58 reached Debug builds, so no version bump.
+        let generatedColumns = try connection.columnNames(of: "generated_videos")
+        for name in ["language", "language_group_id"] where !generatedColumns.contains(name) {
+            try connection.execute("ALTER TABLE generated_videos ADD COLUMN \(name) TEXT")
+        }
         // Added the day the table shipped to Debug builds; no version bump.
         if try !connection.columnNames(of: "fight_moments").contains("actions_key") {
             try connection.execute("ALTER TABLE fight_moments ADD COLUMN actions_key TEXT")
@@ -1130,6 +1152,17 @@ actor Database {
                 if stamped < 52, try !connection.columnNames(of: "transcript_picks").contains("group_key") {
                     try connection.execute("ALTER TABLE transcript_picks ADD COLUMN group_key TEXT")
                 }
+                // Schema 46: a transcript pick can be unchecked (kept in the
+                // list, left out of the footage). Schema 51: a pick records the
+                // transcript set it was made on (moved below). Both columns are
+                // synced, so they are added before the triggers are rebuilt;
+                // added after, the update trigger was left unguarded.
+                if stamped < 46, try !connection.columnNames(of: "transcript_picks").contains("kept") {
+                    try connection.execute("ALTER TABLE transcript_picks ADD COLUMN kept INTEGER NOT NULL DEFAULT 1")
+                }
+                if stamped < 51, try !connection.columnNames(of: "transcript_picks").contains("transcription_key") {
+                    try connection.execute("ALTER TABLE transcript_picks ADD COLUMN transcription_key TEXT")
+                }
                 try Self.migrateBrandSync(connection)
                 if stamped < 49 {
                     try Self.seedFootageSync(connection, tables: SyncTable.footage.filter {
@@ -1172,24 +1205,20 @@ actor Database {
                 // Schema 57: fighter fixes (fighter_bindings) join team sync.
                 // The table is new, so there is nothing to queue; the trigger
                 // pass above installs its triggers.
+                // Schema 58: per-language transcript reviews
+                // (transcript_reviews) join team sync. New table, nothing to
+                // queue; the trigger pass above installs its triggers.
                 if stamped < 28 { try Self.seedFootageSync(connection) }
                 // Schema 45: one scene per range on videos without a run (see
                 // Database+SceneIdentity). Needs the sync triggers above.
                 if stamped < 45 { try Self.mergeDuplicateScenes(connection) }
-                // Schema 46: a transcript pick can be unchecked (kept in the
-                // list, left out of the footage).
-                if stamped < 46, try !connection.columnNames(of: "transcript_picks").contains("kept") {
-                    try connection.execute("ALTER TABLE transcript_picks ADD COLUMN kept INTEGER NOT NULL DEFAULT 1")
-                }
                 // Schema 51: a pick records the transcript set it was made on in
-                // a synced column, so another Mac lists and removes one set's
-                // picks, not every set's. Unreleased builds kept the link in
-                // a local side table; its rows move over (the update trigger
-                // queues them on an attached profile) and the table goes.
+                // a synced column (added above), so another Mac lists and
+                // removes one set's picks, not every set's. Unreleased builds
+                // kept the link in a local side table; its rows move over (the
+                // update trigger queues them on an attached profile) and the
+                // table goes.
                 if stamped < 51 {
-                    if try !connection.columnNames(of: "transcript_picks").contains("transcription_key") {
-                        try connection.execute("ALTER TABLE transcript_picks ADD COLUMN transcription_key TEXT")
-                    }
                     if try !connection.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'transcript_pick_sets'").isEmpty {
                         try connection.execute("""
                             UPDATE transcript_picks SET transcription_key =
@@ -1219,11 +1248,15 @@ actor Database {
             // fail on them before the migration could run.
             try connection.execute("CREATE INDEX IF NOT EXISTS idx_scenes_run ON scenes(run_id)")
         }
+        // Libraries upgraded while `kept`/`transcription_key` were added after
+        // the trigger pass kept an unguarded transcript_picks update trigger.
+        // Idempotent and cheap; needs no version bump.
+        try Self.repairUnguardedSyncTriggers(connection)
     }
 
     /// Bump whenever `migrate` gains a step, so existing databases run it
     /// once more; the `CREATE … IF NOT EXISTS` schema script always runs.
-    static let schemaVersion: Int64 = 57
+    static let schemaVersion: Int64 = 58
 
     /// The library was last opened by a build with a newer schema.
     nonisolated struct NewerLibrary: LocalizedError, Equatable {

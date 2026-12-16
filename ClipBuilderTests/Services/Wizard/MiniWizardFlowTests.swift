@@ -32,7 +32,22 @@ struct MiniWizardFlowTests {
         #expect(flow.isFightOrTraining == fight)
         #expect(flow.showsAudioOptions == fight)
         #expect(flow.showsFootageKind == (podcast || fight))
-        #expect(flow.footageKinds == (podcast ? [.qa, .highlights] : fight ? [.fightMetrics, .highlights] : [.highlights]))
+        // A Talking Head clip offers only Transcript, and nothing before it has one.
+        #expect(flow.footageKinds == (type == .talkingHead ? [] : podcast ? [.qa, .highlights]
+                                      : fight ? [.fightMetrics, .highlights] : [.highlights]))
+    }
+
+    @Test("A Talking Head clip offers Transcript only, even with scenes or exchanges")
+    func talkingHeadTranscriptOnly() {
+        var video = Fixtures.video()
+        video.videoType = VideoType.talkingHead.rawValue
+        for exchanges in [false, true] {
+            let flow = MiniWizardFlow(video: video, hasPodcastExchangeScenes: exchanges, hasTranscript: true,
+                                      hasScenes: true, footageKind: .highlights)
+            #expect(flow.footageKinds == [.transcript])
+            #expect(flow.effectiveFootageKind == .transcript)
+            #expect(!flow.showsFootageKind && !flow.showsLength)
+        }
     }
 
     @Test("A transcribed source without scenes offers Transcript picks only", arguments: VideoType.allCases)
@@ -53,6 +68,10 @@ struct MiniWizardFlowTests {
         video.videoType = type.rawValue
         let flow = MiniWizardFlow(video: video, hasPodcastExchangeScenes: true, footageKind: .qa)
         let fight = type == .fight || type == .training
+        #expect(flow.showsCameraFocus)
+        #expect(flow.showsNameTags)
+        // Talking Head offers no Q&A (see talkingHeadTranscriptOnly).
+        guard type != .talkingHead else { return }
         #expect(flow.footageKinds == (fight ? [.qa, .fightMetrics, .highlights] : [.qa, .highlights]))
         #expect(flow.showsFootageKind)
         #expect(!flow.showsLength)
@@ -115,12 +134,16 @@ struct MiniWizardFlowTests {
         let podcast = type == .podcast || type == .interview
         let fight = type == .fight || type == .training
         let flow = MiniWizardFlow(video: video, hasTranscript: true, footageKind: .transcript)
-        #expect(flow.footageKinds == (podcast ? [.qa, .transcript, .highlights]
-                                      : fight ? [.transcript, .fightMetrics, .highlights] : [.transcript, .highlights]))
-        #expect(flow.showsFootageKind)
         #expect(flow.effectiveFootageKind == .transcript)
         #expect(!flow.showsLength)
-        #expect(flow.footageKinds.last == .highlights, "Highlights sits after Q&A and Transcript")
+        if type == .talkingHead {
+            #expect(flow.footageKinds == [.transcript])
+        } else {
+            #expect(flow.footageKinds == (podcast ? [.qa, .transcript, .highlights]
+                                          : fight ? [.transcript, .fightMetrics, .highlights] : [.transcript, .highlights]))
+            #expect(flow.showsFootageKind)
+            #expect(flow.footageKinds.last == .highlights, "Highlights sits after Q&A and Transcript")
+        }
         #expect(MiniWizardFlow(video: video, hasTranscript: false, footageKind: .transcript).effectiveFootageKind == .highlights)
         #expect(MiniWizardFlow.footageSummary(kind: .transcript, count: 3, keptCount: 2) == "3 selections · 2 kept")
         // Picks and the passages they hold are counted apart.

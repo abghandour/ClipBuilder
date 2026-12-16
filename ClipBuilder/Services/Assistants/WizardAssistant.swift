@@ -10,7 +10,7 @@ nonisolated struct WizardAssistantRequest: Equatable, Sendable {
 
 nonisolated struct WizardAssistant: PageAssistant {
     let page = "AI Wizard"
-    let examples = ["Vertical 30 s reel of the best counters, Portuguese captions, music, no source audio",
+    let examples = ["Vertical 30 s reel of the best counters, captions on, music, no source audio",
                     "Find the three best highlights about fight strategy",
                     "Square canvas, name tags on, keep the watermark"]
 
@@ -26,7 +26,7 @@ nonisolated struct WizardAssistant: PageAssistant {
         }
         if running { return .unavailable("The Wizard is already working.") }
         switch mode {
-        case .neo:
+        case .nano:
             return .unavailable("Ask AI works in Express and Full.")
         case .express:
             return hasVideo ? .send : .unavailable("Choose a source video in Express first.")
@@ -158,7 +158,6 @@ nonisolated struct WizardAssistant: PageAssistant {
         var musicTrack: String?
         var captionStyle: String?
         var captionPosition: String?
-        var captionLanguage: String?
         var dubLanguage: String?
         var overlayStyle: String?
         var branding: String?
@@ -244,7 +243,6 @@ nonisolated struct WizardAssistant: PageAssistant {
                 add("speakerCaptionPositions", "Per-speaker caption positions",
                     speakers.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
             }
-            if m.englishCaptions { add("captionLanguage", "Caption language", "English") }
         }
         if m.nameTags {
             add("nameTagContent", "Name tag content", m.nameTagContent)
@@ -302,7 +300,6 @@ nonisolated struct WizardAssistant: PageAssistant {
             add("captionStyle", "Caption style", p.captionStyle)
             add("captionPosition", "Caption position", p.captionPosition)
         }
-        add("captionLanguage", "Caption language", p.captionLanguage)
         add("dubLanguage", "Dub language", p.dubLanguage)
         if p.music { add("musicTrack", "Music track", p.musicTrack) }
         if p.muteSource { add("muteSource", "Source audio", "muted") }
@@ -709,7 +706,6 @@ nonisolated struct WizardAssistant: PageAssistant {
         settings += [
             choice("captionPosition", "Caption position", [(defaultChoice, "Auto"), ("bottom", "Bottom"), ("middle", "Middle"), ("top", "Top")]),
             choice("captionStyle", "Caption style", captionStyles),
-            choice("captionLanguage", "Caption language", [("native", "Native (spoken language)"), ("english", "English")]),
             AssistantSetting("nameTags", "Name tags", .bool),
             choice("nameTagStyle", "Name tag style", tagStyles),
             AssistantSetting("safeAreaOnly", "Safe area only (keep text clear of platform buttons)", .bool),
@@ -734,14 +730,14 @@ nonisolated struct WizardAssistant: PageAssistant {
     /// How the model reads a described reel against the Express form.
     static let expressGuidance = """
     This page is a form for one reel from one source. Translate every picture requirement (canvas, \
-    quality, effect, transition, framing, captions and their position, style and language, name tags, \
+    quality, effect, transition, framing, captions and their position and style, name tags, \
     watermark, overlay, intro, outro) and every audio requirement (mute source audio, music, dub and \
     its language) into the matching settings. Words like "vertical", "portrait", "TikTok" or "Reels" \
-    mean a 9:16 canvas; "square" 1:1; "landscape", "YouTube" or "widescreen" 16:9. captionLanguage \
-    has two values: native (captions in the language spoken in the footage) and english (captions \
-    translated to English). Captions asked in the footage's own language are native; English captions \
-    on footage in another language are english; captions asked in any other language cannot be set \
-    here, so leave captionLanguage out and say so in "reply". A language named for the voice is a dub \
+    mean a 9:16 canvas; "square" 1:1; "landscape", "YouTube" or "widescreen" 16:9. Captions are always \
+    in the language spoken in each version: the original in the footage's language, a dub in its dub \
+    language. They are never translated on their own; when the request asks for captions in another \
+    language, say in "reply" that they come only with a dub into it, and do not turn dub on for that \
+    alone. A language named for the voice is a dub \
     (dub plus dubLanguage). The part of the request that says which moments or topics to pick goes into \
     aiInstructions, in the user's words, without the settings already applied. Choose \
     \(findHighlightsAction) only when the request asks to find, make, build or generate the reel now; \
@@ -773,8 +769,15 @@ nonisolated struct WizardAssistant: PageAssistant {
 
     @MainActor
     func understandingGuidance(store: AppStore) -> String? {
-        store.wizardMode == .express ? Self.expressGuidance : nil
+        store.wizardMode == .express ? Self.expressGuidance : Self.fullGuidance
     }
+
+    /// How the model reads a described reel against the full Wizard's form.
+    static let fullGuidance = """
+    Captions are always in the language spoken in each version: the original in the footage's \
+    language, a dub in its dub language. They are never translated on their own; when the request \
+    asks for captions in another language, say so in "reply".
+    """
 
     @MainActor
     func apply(settings: [String: String], store: AppStore) -> AskAIOutcome {
@@ -846,7 +849,6 @@ nonisolated struct WizardAssistant: PageAssistant {
             case "framing": if let wanted = Framing.Subject(rawValue: value) { settings.framing.subject = wanted }
             case "captionPosition": settings.captionPosition = optional(value)
             case "captionStyle": settings.captionStyleID = optional(value)
-            case "captionLanguage": settings.englishCaptions = value == "english"
             case "nameTagStyle": settings.nameTagStyleID = optional(value)
             case "watermarkDesign": settings.watermarkOverlay = optional(value)
             case "watermarkOpacity": if let percent = Int(value) { settings.watermarkOpacity = Double(percent) / 100 }
@@ -859,7 +861,11 @@ nonisolated struct WizardAssistant: PageAssistant {
             case "muteSourceAudio": settings.muteSourceAudio = on
             case "music": settings.music = on
             case "dub": settings.dub = on
-            case "dubLanguage": settings.dubLanguage = optional(value)
+            case "dubLanguage":
+                // One language from the assistant replaces the list, which
+                // would otherwise win in effectiveDubLanguages.
+                settings.dubLanguage = optional(value)
+                settings.dubLanguages = settings.dubLanguage.map { [$0] }
             case "aiInstructions": instructions = value
             default: continue
             }

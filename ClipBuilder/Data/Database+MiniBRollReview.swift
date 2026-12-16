@@ -24,11 +24,13 @@ extension Database {
     }
 
     /// Pick identity survives relaunch, reordering, and repeated identical source ranges.
-    func miniBRollByPick(projectID: Int64, miniBatch: String) throws -> [Int64: [BRollCut]] {
-        var result: [Int64: [BRollCut]] = [:]
+    /// Every saved pick has an entry; its value stays nil while its B-roll was
+    /// never reviewed (automatic Layout B-roll), and `[]` means reviewed empty.
+    func miniBRollByPick(projectID: Int64, miniBatch: String) throws -> [Int64: [BRollCut]?] {
+        var result: [Int64: [BRollCut]?] = [:]
         for candidate in try miniSavedCandidates(projectID: projectID, miniBatch: miniBatch) {
             for clip in candidate.take.plan.clips {
-                if let pickID = clip.miniPickID { result[pickID] = clip.brollCuts ?? [] }
+                if let pickID = clip.miniPickID { result[pickID] = .some(clip.brollCuts) }
             }
         }
         return result

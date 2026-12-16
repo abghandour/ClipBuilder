@@ -62,7 +62,9 @@ struct DubCaptionTimingTests {
         #expect(DubCaptionTiming.speech(levels: [0, 0], step: 0.01).isEmpty)
     }
 
-    @Test func builderCaptionsFollowTheDubUnlessAnotherLanguageWasChosen() {
+    /// Captions are in the language heard: a dubbed timeline's follow the dub
+    /// even when an older build stored another caption language.
+    @Test func builderCaptionsFollowTheDub() {
         var document = TimelineDocument()
         #expect(!MultitrackRenderer.captionsFollowDub(document))
         document.dub = DubSettings(language: "en-US")
@@ -71,9 +73,24 @@ struct DubCaptionTimingTests {
         document.captionLanguage = "en"
         #expect(MultitrackRenderer.captionsFollowDub(document))
         document.captionLanguage = "pt"
-        #expect(!MultitrackRenderer.captionsFollowDub(document))
+        #expect(MultitrackRenderer.captionsFollowDub(document))
         document.captionLanguage = nil
         document.dub?.enabled = false
         #expect(!MultitrackRenderer.captionsFollowDub(document))
+    }
+
+    /// Review 12 #4: a stored caption language from an older timeline never
+    /// picks the dubbed captions' language; the dub's does.
+    @Test func dubbedCaptionsUseTheDubLanguageOverAStoredOne() {
+        var document = TimelineDocument()
+        document.captionLanguage = "en"
+        #expect(MultitrackRenderer.captionLanguage(document) == nil)
+        document.dub = DubSettings(language: "es")
+        document.dubLines = [line()]
+        #expect(MultitrackRenderer.captionLanguage(document) == "es")
+        document.captionLanguage = "pt"
+        #expect(MultitrackRenderer.captionLanguage(document) == "es")
+        document.dub?.enabled = false
+        #expect(MultitrackRenderer.captionLanguage(document) == nil)
     }
 }

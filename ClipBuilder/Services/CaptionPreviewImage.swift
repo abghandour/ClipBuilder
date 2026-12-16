@@ -22,7 +22,7 @@ nonisolated struct CaptionPreviewImage: Sendable {
 
     let data: Data
     let size: CGSize
-    let origin: CGPoint
+    var origin: CGPoint
     var start: Double = 0
     var end: Double = 3
 
@@ -87,17 +87,24 @@ nonisolated struct CaptionPreviewImage: Sendable {
             speakerTurns: [.init(videoID: 0, start: 0, end: length, cluster: 0, confidence: 1)])
         let plan = try CaptionOverlayPlan.plan(pages: pages, style: style)
         var cache: [CaptionOverlayPlan.Raster: Self] = [:]
+        // A moved phrase ("Move each phrase") stands where its page was put.
+        func origin(_ overlay: CaptionOverlayPlan.Overlay, size: CGSize) -> CGPoint {
+            let box = CaptionRenderer.RenderedCaption(pngURL: scratch, width: Int(size.width), height: Int(size.height))
+            let position = CustomPosition.isCustom(overlay.position)
+                ? renderer.position(for: box, positionOverride: overlay.position) : renderer.position(for: box)
+            return CGPoint(x: position.x, y: position.y)
+        }
         func image(_ overlay: CaptionOverlayPlan.Overlay) throws -> Self {
             try Task.checkCancellation()
             if var hit = cache[overlay.raster] {
                 hit.start = overlay.start
                 hit.end = overlay.end
+                hit.origin = origin(overlay, size: hit.size)
                 return hit
             }
             let raster = overlay.raster
-            let caption = try renderer.render(text: raster.text, activeIndex: raster.activeIndex,
-                emphasis: raster.emphasis, alternateEmphasis: raster.alternateEmphasis, textColor: raster.textColor, highlightColor: raster.highlightColor, frame: raster.frame, to: scratch)
-            let position = renderer.position(for: caption)
+            let caption = try renderer.render(raster, to: scratch)
+            let position = origin(overlay, size: CGSize(width: caption.width, height: caption.height))
             let image = Self(data: try Data(contentsOf: caption.pngURL),
                              size: CGSize(width: caption.width, height: caption.height),
                              origin: CGPoint(x: position.x, y: position.y), start: overlay.start, end: overlay.end)

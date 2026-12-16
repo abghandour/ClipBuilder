@@ -43,6 +43,7 @@ nonisolated enum WizardRoughCut {
         rough.musicTrack = nil
         rough.muteSource = false
         rough.dubLanguage = nil
+        rough.dubLanguages = nil
         rough.includeWatermark = false
         rough.includeHeadline = false
         rough.includeOutro = false
@@ -86,11 +87,10 @@ nonisolated enum WizardRoughCut {
             }
             settings.applyOverlayOptions(to: &step2)
             rough = WizardOptions.merge(step1: rough.step1, step2: step2, base: rough)
-            // A dubbed reel captions in the dub language; the rough cut has
-            // no dub, so the captions follow the same target on their own.
-            if overlays.settings.dub, rough.addCaptions {
-                rough.captionLanguage = overlays.settings.dubLanguage ?? DubLanguageChoices.defaultLanguage
-            }
+            // The rough cut plays the source audio with no dub, so its
+            // captions are in the spoken language (captions always match
+            // the audio heard), even for a run that dubs.
+            rough.captionLanguage = nil
         }
         return rough
     }
@@ -109,8 +109,8 @@ nonisolated enum WizardRoughCut {
             final.strikeSlowMotion = overlays.showsStrikeActions && overlays.settings.resolvedSlowIntoContact
                 ? overlays.settings.resolvedSlowIntoContactStrength : nil
             final.strikeFlash = overlays.showsStrikeActions && overlays.settings.resolvedFlashOnContact ? true : nil
-            final.dubLanguage = overlays.settings.dub
-                ? overlays.settings.dubLanguage ?? DubLanguageChoices.defaultLanguage : nil
+            final.dubLanguage = overlays.settings.dub ? overlays.settings.effectiveDubLanguages.first : nil
+            final.dubLanguages = overlays.settings.dub ? overlays.settings.effectiveDubLanguages : nil
         }
         if let transition = extras.transition {
             final.transitionChoice = transition
@@ -130,7 +130,8 @@ nonisolated enum WizardRoughCut {
     /// What the engine adds regardless of options, removed from the built
     /// document: overlay items and blocks, brand layers, sound, dub, clip
     /// effects, transitions, cutaways and generated cards; every clip's
-    /// captions off. Removing a leading card closes the gap it left. A
+    /// captions off. Removing a leading card closes the gap it left on
+    /// every lane. A
     /// chosen effect or transition stays on the clips, and with
     /// `extras.overlays` so do the overlay items, blocks, brand layers and
     /// captions the options asked for.
@@ -157,8 +158,10 @@ nonisolated enum WizardRoughCut {
                 rough.videoTrack[index].transOut = nil
             }
         }
+        // Every lane moves back with the footage: crop blocks and the kept
+        // overlays were timed against the reel with its leading card.
         if let first = rough.videoTrack.map(\.startTime).min(), first > 0 {
-            for index in rough.videoTrack.indices { rough.videoTrack[index].startTime -= first }
+            BumperPlanner.removeGap(in: &rough, at: 0, duration: first)
         }
         if let maxSeconds = extras.maxSeconds {
             rough.videoTrack = limited(rough.videoTrack, to: maxSeconds + previewHeadroom)
@@ -211,7 +214,13 @@ nonisolated enum WizardRoughCut {
             guard let start = clip.outputStart else { return clip }
             guard start < seconds else { return nil }
             var clip = clip
-            if let duration = clip.outputDuration, start + duration > seconds { clip.outputDuration = seconds - start }
+            if let duration = clip.outputDuration, start + duration > seconds {
+                let kept = seconds - start
+                // The source span shrinks with the output span, so a moment in
+                // the cut maps to the footage that actually plays there.
+                if duration > 0 { clip.end = clip.start + (clip.end - clip.start) * kept / duration }
+                clip.outputDuration = kept
+            }
             return clip
         }
     }

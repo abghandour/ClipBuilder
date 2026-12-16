@@ -897,7 +897,7 @@ extension WizardEngineTests {
         var options = WizardOptions()
         options.projectID = projectID
         options.addCaptions = true
-        options.captionLanguage = "en"
+        options.dubLanguage = "en"
         options.useMusic = false
         options.enableTextOverlays = false
         options.formatPreset = "custom"
@@ -966,7 +966,8 @@ extension WizardEngineTests {
                 Issue.record("Translation must not be requested")
                 throw CancellationError()
             })
-        for (enabled, language) in [(false, "pt"), (true, ""), (true, "en")] {
+        // A stored caption language never translates: captions follow the spoken language.
+        for (enabled, language) in [(false, "pt"), (true, ""), (true, "en"), (true, "pt"), (true, "es")] {
             var options = WizardOptions()
             options.addCaptions = enabled
             options.captionLanguage = language
@@ -1008,7 +1009,7 @@ extension WizardEngineTests {
         let engine = WizardEngine(ai: ai, render: RenderEngine(), captionOnDevice: { _, _ in [:] })
         var options = WizardOptions()
         options.addCaptions = true
-        options.captionLanguage = "en"
+        options.dubLanguage = "en"
         try await engine.prepareCaptionTranslations(plan: Fixtures.plan(clips: [Fixtures.planClip(sceneID: scene.id)]),
             options: options, sceneMap: [scene.id: scene], database: temp.database, emit: { _ in })
         let rows = try await temp.database.transcriptSegments(videoID: videoID, start: 0, end: 4, language: "en")
@@ -1029,7 +1030,7 @@ extension WizardEngineTests {
         let engine = WizardEngine(ai: stub.service(), render: RenderEngine(), captionOnDevice: { _, _ in [:] })
         var options = WizardOptions()
         options.addCaptions = true
-        options.captionLanguage = "en"
+        options.dubLanguage = "en"
         let plan = Fixtures.plan(clips: [Fixtures.planClip(sceneID: scene.id, start: 100, end: 140)])
         try await engine.prepareCaptionTranslations(plan: plan, options: options, sceneMap: [scene.id: scene],
             database: temp.database, emit: { stub.log($0) })
@@ -1071,7 +1072,7 @@ extension WizardEngineTests {
         let engine = WizardEngine(ai: stub.service(), render: RenderEngine(), captionOnDevice: { _, _ in [:] })
         var options = WizardOptions()
         options.addCaptions = true
-        options.captionLanguage = "en"
+        options.dubLanguage = "en"
         try await engine.prepareCaptionTranslations(plan: Fixtures.plan(clips: [cut, cut]), options: options,
             sceneMap: [first.id: first, second.id: second], database: temp.database, emit: { stub.log($0) })
         #expect(stub.calls().map(\.texts) == [["Second \(firstID)", "Area \(firstID)"], ["Area \(secondID)"]])

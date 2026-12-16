@@ -102,7 +102,7 @@ extension BRollReviewStorageTests {
         let picks = try await db.fetchTranscriptPicks(projectID: project, videoID: video)
         let rebuilt = try await db.replaceMiniTranscriptSelections(projectID: project, videoID: video,
             miniBatch: "persistent", picks: picks, rows: [], options: .init())
-        #expect(rebuilt.first?.take.plan.clips[0].brollCuts == [])
+        #expect(rebuilt.first?.take.plan.clips[0].brollCuts == nil, "an unreviewed pick keeps automatic B-roll")
         #expect(rebuilt.last?.take.plan.clips[0].brollCuts == [cut])
         try await db.setTranscriptPickRange(projectID: project, id: second.id, start: 4, end: 8)
         let trimmed = try await db.fetchTranscriptPicks(projectID: project, videoID: video)

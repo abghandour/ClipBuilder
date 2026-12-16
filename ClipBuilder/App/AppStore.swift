@@ -294,6 +294,36 @@ final class AppStore {
     /// transcript counts as a missing step (`transcriptUsable`).
     var transcriptFacts: [Int64: TranscriptFact] = [:] { didSet { transcriptCountsVersion &+= 1 } }
     private(set) var transcriptCountsVersion = 0
+    /// Goes up when a transcript review is marked, unmarked or re-stamped,
+    /// when transcript text changes, and when Team Sync pulls either; views
+    /// showing review state put it in their `.task(id:)`.
+    var transcriptReviewsVersion = 0
+    /// A Generate waiting on the unreviewed-transcript warning; the page that
+    /// asked shows it (`unreviewedTranscriptAlert`).
+    var unreviewedTranscriptPrompt: UnreviewedTranscriptPrompt?
+    /// A Generate held by the warning whose transcripts were reviewed since:
+    /// its generate panel offers "Transcripts reviewed. Generate now?".
+    var reviewedGenerateOffer: UnreviewedTranscriptPrompt?
+    /// A dubbing Generate (or Nano's step 2 Continue) waiting for people to
+    /// get a dub voice; the page that asked shows the voices sheet.
+    var dubVoicesPrompt: DubVoicesPrompt?
+    /// A Generate's voice or review check is reading; a second click waits for it.
+    @ObservationIgnored var generateCheckID: UUID?
+    /// The page whose check is reading and its task, so leaving the page,
+    /// the project or Nano's step cancels it (`cancelGenerateCheck`).
+    @ObservationIgnored var generateCheckPanel: GeneratePanel?
+    @ObservationIgnored var generateCheckTask: Task<Void, Never>?
+    /// Goes up for a page each time its generate panel goes away: a check,
+    /// recheck or delayed re-ask started before then belongs to the old page
+    /// (its closures capture that page's view) and drops itself.
+    @ObservationIgnored var generatePanelEpochs: [GeneratePanel: Int] = [:]
+    /// The open project's "Don't warn for this project" (ProjectUIState).
+    /// A project load restores it without saving it back.
+    var skipUnreviewedTranscriptWarning: Bool? {
+        didSet {
+            if oldValue != skipUnreviewedTranscriptWarning, !isLoadingProject { scheduleProjectStateSave() }
+        }
+    }
     var speakerNamingSummaries: [Int64: SpeakerClusterNaming.Summary] = [:] {
         didSet { speakerNamingVersion &+= 1 }
     }
@@ -314,9 +344,16 @@ final class AppStore {
             // Explicit Analyze captures and profile resets also write here.
             analysisComparisonKeys = [:]
             analysisComparisonVersion &+= 1
+            analysisPreviewsVersion &+= 1
         }
     }
+    /// Bumped on every preview write: Sources memo keys use it, since
+    /// "same settings" depends on the preview's content, not its presence.
+    private(set) var analysisPreviewsVersion = 0
     @ObservationIgnored var analysisComparisonKeys: [Int64: AnalysisComparisonMemo.Key] = [:]
+    /// Fingerprint per preview, so Sources rows do not normalize, encode and
+    /// hash a request on every render. Valid while the request is equal.
+    @ObservationIgnored var analysisFingerprintCache: [Int64: (request: AnalysisRequest, fingerprint: String)] = [:]
     @ObservationIgnored var analysisComparisonVersion = 0
     var restoredAnalysisRequests: [Int64: AnalysisRequest] = [:] {
         didSet {
@@ -325,6 +362,9 @@ final class AppStore {
         }
     }
     var pendingAnalysisDuplicate: AnalysisDuplicatePrompt?
+    /// Edit Plan… on the duplicate prompt: the plan sheet for this video
+    /// opens once the prompt has finished dismissing.
+    @ObservationIgnored var analysisDuplicateOpensPlan: VideoRecord?
     /// How many videos taught each person's voice fingerprint, by people.key.
     /// Loaded by the People page (refreshVoiceFingerprints).
     var voiceFingerprintCounts: [String: Int] = [:]
@@ -333,6 +373,13 @@ final class AppStore {
     private(set) var voiceFingerprintVersion = 0
     func noteVoiceFingerprintsChanged() { voiceFingerprintVersion &+= 1 }
     private(set) var videoPeopleVersion = 0
+    /// Bumped when a video's notes or person markers change: inputs of its
+    /// analysis request that live only in the database.
+    private(set) var analysisInputsVersion = 0
+    func noteAnalysisInputsChanged() {
+        analysisInputsVersion &+= 1
+        analysisComparisonKeys = [:]
+    }
     /// Roster rows changed outside the counts refresh (extensions cannot set the version).
     func noteVideoPeopleChanged() { videoPeopleVersion &+= 1 }
     var people: [PersonRecord] = [] {
@@ -340,9 +387,13 @@ final class AppStore {
             if oldValue != people {
                 analysisComparisonKeys = [:]
                 analysisComparisonVersion &+= 1
+                peopleVersion &+= 1
             }
         }
     }
+    /// Goes up when any person changes (a rename, a tag place, hiding);
+    /// previews that draw names put it in their inputs.
+    private(set) var peopleVersion = 0
     /// Saved fight research by video id — the Analyze page's column and the
     /// wizards' story/caption injection read from here.
     var fightResearch: [Int64: FightResearchRecord] = [:]
@@ -462,10 +513,11 @@ final class AppStore {
         }
     }
 
-    /// The Neo tab's reel, look and playback; kept here because a tab's
+    /// The Nano tab's reel, look and playback; kept here because a tab's
     /// views are rebuilt each time it opens.
-    let neo = NeoModel()
+    let nano = NanoModel()
     let overlayWords = OverlayWordsModel()
+    let overlayFill = OverlayFillModel()
 
     /// Sources → AI Wizard with one video selected: Express picks that
     /// source and opens its Footage card; the visible form consumes and
@@ -532,6 +584,10 @@ final class AppStore {
     /// Rough cut requests by id, so the review sheet can re-run one with
     /// edited framing (docs/Rough-Cut-Plan.md). Pruned when a new one starts.
     var roughCutRequests: [UUID: RoughCutRequest] = [:]
+    /// Folders rough cut jobs are writing into right now, in any project;
+    /// `pruneRoughCuts` never deletes them. A finished job's folder is kept
+    /// through its result instead.
+    @ObservationIgnored var roughCutDirectoriesInUse: Set<URL> = []
     /// Highlight history (docs/Highlight-History-Plan.md, Phase 2), newest
     /// first, per bar: Express keeps one list per source video, the full
     /// wizard one per project. Both pages stay alive, so each bar has its own
@@ -690,6 +746,9 @@ final class AppStore {
             if let refreshed = profiles.first(where: { $0.profileName == activeProfile.profileName }) {
                 activeProfile = refreshed
                 teamSync.configure(store: self)
+                // An imported profile may predate recipes or their dub pass.
+                recipesRevision += 1
+                Task { await ensureVideoRecipes() }
             }
         }
         if summary.preferencesApplied > 0 { WizardDefaults.migrateLegacy() }
@@ -793,6 +852,12 @@ final class AppStore {
     /// The person the People screen should select when it next shows (set
     /// with `requestedSection = .people`); the screen consumes and clears it.
     var requestedPersonID: Int64?
+    /// The recipe Resources › Recipes should select when it next shows (set
+    /// with `requestedSection = .recipes`); the page consumes and clears it.
+    var requestedRecipeID: String?
+    /// A picker's New Recipe for <Type>: Resources › Recipes opens a new
+    /// recipe of this kind when it next shows, then clears it.
+    var requestedNewRecipeKind: String?
 
     // Updates
     /// What an update check concluded; the main window presents it as one
@@ -809,6 +874,13 @@ final class AppStore {
     // Required command-line tools (ffmpeg, ffprobe, yt-dlp)
     var isInstallingTools = false
     private var hasCheckedToolsAtLaunch = false
+    /// `applyDubDefaults` has its keychain read or model list in flight.
+    @ObservationIgnored var applyingDubDefaults = false
+    /// A check asked for while one was in flight (a key saved in Settings):
+    /// the one in flight drops its answer and this runs when it ends.
+    /// `queuedDubAccount` is what Settings already read for the new key.
+    @ObservationIgnored var applyDubDefaultsQueued = false
+    @ObservationIgnored var queuedDubAccount: DubDefaults.Account?
     /// Optional AI provider CLIs currently installing (keys: "qwen", "kimi").
     var installingProviderCLIs: Set<String> = []
 
@@ -905,6 +977,8 @@ final class AppStore {
     /// The video whose people are being detected right now (its Sources
     /// row shows the spinner).
     var detectingPeopleVideoID: Int64?
+    /// The Sources batch `detectPeople(in:)` runs; a profile switch stops it.
+    var peopleDetectionTask: Task<Void, Never>?
 
     /// A framing-detection pass is running (one at a time).
     var isDetectingFraming = false
@@ -935,8 +1009,9 @@ final class AppStore {
     /// Each run captures this profile's cleanup policy before leaving the UI.
     var transcription: TranscriptionService { transcription(engine: nil) }
     /// `engine` is the user's choice for this run; nil uses the default from Settings.
-    func transcription(engine: TranscriptionEngine?) -> TranscriptionService {
-        TranscriptionService(podcastSettings: podcastEditingSettings, spokenLocales: projectLanguages.spoken,
+    /// `spokenLocales`: a batch's captured languages; nil reads the open project's.
+    func transcription(engine: TranscriptionEngine?, spokenLocales: [String]? = nil) -> TranscriptionService {
+        TranscriptionService(podcastSettings: podcastEditingSettings, spokenLocales: spokenLocales ?? projectLanguages.spoken,
                              engine: engine ?? defaultTranscriptionEngine,
                              corrections: activeProfile.transcriptCorrections ?? [],
                              onFirstTranscript: firstTranscriptHandler())
@@ -1033,8 +1108,8 @@ final class AppStore {
         self.ai = ai
         analyzer = Analyzer(ai: ai)
         podcastAnalysis = PodcastAnalysisService(ai: ai)
-        wizard = WizardEngine(ai: ai, render: renderEngine, reviewDub: { [dubReviews] prepared, projectID, profileName in
-            try await dubReviews.review(prepared, projectID: projectID, profileName: profileName)
+        wizard = WizardEngine(ai: ai, render: renderEngine, reviewDub: { [dubReviews] prepared, overlay, projectID, profileName in
+            try await dubReviews.reviewAll(prepared, overlay: overlay, projectID: projectID, profileName: profileName)
         }, strikeHighlightContext: { [wizardStrikeHighlightOwner] database in
             await wizardStrikeHighlightOwner.context(database: database)
         })
@@ -1297,6 +1372,11 @@ final class AppStore {
         SettingsStore.saveActiveProfileName(name)
         scriptPrerequisites?.cancelAll()
         profileGeneration &+= 1
+        // Video ids are per profile database: cached rows and turns of the
+        // old profile would read as the new profile's videos.
+        blurbTranscripts = [:]
+        blurbSpeakers = [:]
+        blurbSpeakerKeys = [:]
         // Person ids are per profile database.
         personPortraitVersions = [:]
         personPortraitSavedVersions = [:]
@@ -1307,6 +1387,20 @@ final class AppStore {
         jobs.profileDidChange()
         if restartWordTimingInstall { installWordTimingModel(automatic: wordTimingInstallAutomatic) }
         transcriptionChoiceRequest = nil
+        // In-place passes of the old profile stop here; their cleanup is
+        // skipped once the generation moves, so their row-id state goes too.
+        transcriptionTasks.values.forEach { $0.cancel() }
+        transcriptionTasks = [:]
+        transcribingVideoIDs = []
+        peopleDetectionTask?.cancel()
+        peopleDetectionTask = nil
+        isDetectingPeople = false
+        detectingPeopleVideoID = nil
+        peopleDetectionStage = nil
+        isAnalyzing = false
+        analyzingVideoIDs = []
+        analysisCheckpoints = [:]
+        analysisStepBatch = nil
         // Row ids belong to the profile's database.
         miniUndoStacks = [:]
         miniUndoStackSources = [:]
@@ -1318,8 +1412,10 @@ final class AppStore {
         sceneReferences = []
         analysisPasses = []
         analysisRequestPreviews = [:]
-        restoredAnalysisRequests = [:]
+        // A restored plan's one-shot defaults go with it.
+        dropRestoredAnalysisRequests(for: Array(restoredAnalysisRequests.keys))
         pendingAnalysisDuplicate = nil
+        analysisDuplicateOpensPlan = nil
         analysisRuns = []
         transcriptCounts = [:]
         speakerNamingSummaries = [:]
@@ -1334,6 +1430,18 @@ final class AppStore {
         languageTranslationInstall = nil
         languageEditorProject = nil
         activeProjectID = nil
+        // A held Generate, its voices sheet and the "Transcripts reviewed"
+        // bar run the old profile's closures; project ids repeat across
+        // profiles, so they must not survive the switch.
+        unreviewedTranscriptPrompt = nil
+        reviewedGenerateOffer = nil
+        dubVoicesPrompt = nil
+        cancelGenerateCheck()
+        skipUnreviewedTranscriptWarning = nil
+        requestedRecipeID = nil
+        requestedNewRecipeKind = nil
+        // Nano's videos, player, queue and finished reels are the old profile's.
+        nano.reset(generation: profileGeneration)
         timelines = []
         openTimelineID = nil
         isShowingProjectsHome = false
@@ -1393,8 +1501,19 @@ final class AppStore {
         // profile's database or writes through `activeProfile`, so letting it
         // finish would land its results in the new profile.
         isWizardRunning = false
+        isPlanningIntoBuilder = false
+        wizardStatus = nil
+        wizardProjectID = nil
+        wizardProjectName = nil
+        roughCutRequests = [:]
+        isDistillingLessons = false
+        isDistillingHouseStyle = false
         analysisTask?.cancel()
         pipelineTask?.cancel()
+        // The cancelled run's teardown skips these once the generation moves.
+        isPipelineRunning = false
+        pipelineStage = ""
+        pipelineProgress = 0
         pipelineOptions = nil
         pipelineTargets = []
         igFetchTask?.cancel()
@@ -1500,6 +1619,8 @@ final class AppStore {
     /// clears the row cache alone; it must not evict an Express tab in use.
     func transcriptEdited(videoID: Int64) {
         blurbTranscripts[videoID] = nil
+        // Review state follows the text: an AI rewrite turns it to "changed since review".
+        transcriptReviewsVersion &+= 1
         MiniWizardRunCache.invalidateTranscripts(&miniRuns, videoIDs: [videoID])
         if miniFootageVideoID == videoID {
             if miniFootageKind == .qa || miniFootageKind == .transcript { cancelMiniFootageLoad() }
@@ -1547,11 +1668,15 @@ final class AppStore {
     /// A video's speaker turns and roster, cached until the next refresh.
     func speakerTurns(videoID: Int64) async -> (turns: [SpeakerTurn], roster: [VideoPersonRecord]) {
         guard let database else { return ([], []) }
+        let generation = profileGeneration
         let key = try? await database.activeTranscription(videoID: videoID).key
+        guard generation == profileGeneration else { return ([], []) }
         if let cached = blurbSpeakers[videoID], blurbSpeakerKeys[videoID] == key { return cached }
         let turns = (try? await database.fetchSpeakerTurns(videoID: videoID, transcriptionKey: key)) ?? []
-        blurbSpeakerKeys[videoID] = key
         let roster = (try? await database.fetchVideoPeople(videoID: videoID)) ?? []
+        // A profile switch while reading: the rows belong to the old database.
+        guard generation == profileGeneration else { return ([], []) }
+        blurbSpeakerKeys[videoID] = key
         blurbSpeakers[videoID] = (turns, roster)
         return (turns, roster)
     }
@@ -1671,9 +1796,12 @@ final class AppStore {
     /// A video's transcript rows, cached until the next refresh.
     func transcriptRows(videoID: Int64) async -> [TranscriptRow] {
         guard let database else { return [] }
+        let generation = profileGeneration
         let key = try? await database.activeTranscription(videoID: videoID).key
+        guard generation == profileGeneration else { return [] }
         if let cached = blurbTranscripts[videoID], cached.first?.transcriptionKey == key { return cached }
         let rows = (try? await database.fetchTranscripts(videoID: videoID, transcriptionKey: key)) ?? []
+        guard generation == profileGeneration else { return [] }
         blurbTranscripts[videoID] = rows
         return rows
     }
@@ -2498,6 +2626,9 @@ final class AppStore {
                     sceneMap: sceneMap, database: database, emit: logSink(\.wizardLog, channel: "builder-prefill"))
                 let document = try await WizardEngine.timelineDocument(from: plan, sceneMap: sceneMap,
                     options: options, database: database, profile: profile, log: logSink(\.wizardLog, channel: "builder-prefill"))
+                guard self.database === database, generation == profileGeneration, !Task.isCancelled else {
+                    throw CancellationError()
+                }
                 if document.videoTrack.isEmpty {
                     presentError("The plan produced no usable clips")
                 } else {
@@ -2507,8 +2638,11 @@ final class AppStore {
             } catch is CancellationError {
                 appendLog(\.wizardLog, ["Pre-fill cancelled"], channel: "builder-prefill")
             } catch {
-                presentError("Timeline planning failed", error)
+                if generation == profileGeneration { presentError("Timeline planning failed", error) }
             }
+            // A profile switch already reset these, and the new profile may
+            // have started its own run.
+            guard generation == profileGeneration else { return }
             isWizardRunning = false
             wizardStatus = nil
             isPlanningIntoBuilder = false

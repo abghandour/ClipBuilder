@@ -25,10 +25,13 @@ nonisolated enum WizardSelectionRules {
     struct SceneIndex: Sendable {
         let byID: [Int64: SceneRecord]
         let byVideo: [Int64: [SceneRecord]]
+        /// The same file re-imported under a new video row.
+        let byPath: [String: [SceneRecord]]
 
         init(_ scenes: [SceneRecord]) {
             byID = Dictionary(scenes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             byVideo = Dictionary(grouping: scenes, by: \.videoID)
+            byPath = Dictionary(grouping: scenes, by: \.videoPath)
         }
     }
 
@@ -76,7 +79,8 @@ nonisolated enum WizardSelectionRules {
             if let own = index.byID[id], same(own) {
                 found = own
             } else {
-                let matching = reference.videoID.flatMap { index.byVideo[$0] }?.filter(same) ?? []
+                var matching = reference.videoID.flatMap { index.byVideo[$0] }?.filter(same) ?? []
+                if matching.isEmpty { matching = reference.videoPath.flatMap { index.byPath[$0] }?.filter(same) ?? [] }
                 found = matching.first(where: { $0.id == id }) ?? matching.max(by: { $0.id < $1.id })
             }
             guard let scene = found else { return nil }

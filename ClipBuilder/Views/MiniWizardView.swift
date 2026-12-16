@@ -186,7 +186,7 @@ struct MiniWizardView: View {
         return MiniStrikeStatusRequest(dataKey: transcriptKey, videoID: selectedVideo?.id,
             isFight: selectedVideo?.type == .fight,
             clips: MiniStrikeStatusRequest.clips(selectedVideo.map { reelClips(videoID: $0.id) } ?? [], runs: runs),
-            options: options, xfadeDuration: store.settings.transitions.xfadeDuration)
+            options: options, xfadeDuration: store.editingDefaults.transitions.xfadeDuration)
     }
 
     private var visibleStrikeStatuses: [String: StrikeClipStatus] {
@@ -313,6 +313,7 @@ struct MiniWizardView: View {
         }
         }
         .screenTitle("AI Wizard", subtitle: "Express")
+        .unreviewedTranscriptAlert([.express])
         .confirmationDialog("Remove all B-rolls from this reel?", isPresented: $confirmRemoveBRoll) {
             Button("Remove All B-Rolls", role: .destructive) {
                 guard let run = currentRun else { return }
@@ -347,6 +348,13 @@ struct MiniWizardView: View {
         .onChange(of: store.profileGeneration) { _, _ in restoreAnswers() }
         // The focus frame was dragged on the previous source's picture.
         .onChange(of: videoPath) { _, _ in miniSettings.framing.focusFrame = nil }
+        // Also once the profile's recipes arrive, and after a profile switch
+        // that lands on a video with the same id.
+        .onChange(of: DefaultRecipeKey(generation: store.profileGeneration, videoID: selectedVideo?.id,
+                                       videoType: selectedVideo?.type,
+                                       recipeID: store.profileTalkingHeadRecipe?.id), initial: true) { _, _ in
+            applyDefaultTalkingHeadRecipe()
+        }
         .onChange(of: miniSettings) { _, value in
             guard settingsProfile == profileName, store.activeProfile.profileName == profileName else { return }
             value.remember(profileName: profileName)
@@ -410,7 +418,10 @@ struct MiniWizardView: View {
         .onChange(of: autoLoadKey, initial: true) { _, key in autoLoad(key) }
         // A load skipped while another run was busy, or while sources were
         // still loading, happens once that finishes.
-        .onChange(of: store.isWizardRunning) { _, running in if !running { autoLoad(autoLoadKey) } }
+        // A recipe queued while the run was busy applies once it finishes.
+        .onChange(of: store.isWizardRunning) { _, running in
+            if !running { autoLoad(autoLoadKey); applyPendingRecipe() }
+        }
         .onChange(of: isLoading) { _, loading in if !loading { autoLoad(autoLoadKey) } }
         .onChange(of: instructionsFocused) { _, focused in
             if !focused { saveInstructions() }
@@ -450,7 +461,10 @@ struct MiniWizardView: View {
 
     /// The preview column's Summary tab, under the same condition as the footer.
     private var generateSummary: AnyView? {
-        guard let run = currentRun, flow.canExpand(.settings), settingsProfile == profileName else { return nil }
+        // A Reel holding only Highlights from another Length still generates,
+        // so the Summary uses the same stand-in run as the Settings card.
+        guard let run = currentRun ?? store.miniStandInRun(flow: flow), flow.canExpand(.settings),
+              settingsProfile == profileName else { return nil }
         return AnyView(MiniGenerateSummary(settings: miniSettings, flow: flow, run: run))
     }
 
@@ -534,7 +548,7 @@ struct MiniWizardView: View {
         case .footage: currentRun?.summary ?? flow.summary(for: .footage)
         case .settings:
             flow.canExpand(.settings)
-                ? flow.settingsSummary(miniSettings.effective(for: flow,
+                ? flow.settingsSummary(store.resolvingProjectDubs(miniSettings, flow: flow).effective(for: flow,
                     introAvailable: store.bumpers.contains { $0.placements.contains(.intro) },
                     outroAvailable: store.bumpers.contains { $0.placements.contains(.outro) }))
                 : flow.summary(for: .settings)
@@ -605,7 +619,7 @@ struct MiniWizardView: View {
         case .settings:
             if settingsProfile == profileName {
                 recipeShelf(.header, flow: flow)
-                if let run = currentRun, flow.canExpand(.settings) {
+                if let run = currentRun ?? store.miniStandInRun(flow: flow), flow.canExpand(.settings) {
                     MiniSettingsCard(settings: $miniSettings, tab: $settingsTab, flow: flow, run: run)
                     recipeShelf(.footer, flow: flow)
                 } else {
@@ -638,7 +652,11 @@ struct MiniWizardView: View {
                         loadedPreset = nil
                     },
                     preview: {
-                        store.generateMiniReel(settings: miniSettings, flow: flow,
+                        // Read now, not when the shelf was drawn: the recipe
+                        // just written (captions, language) shapes the flow,
+                        // and an overlay fill may have waited on the footage.
+                        guard recipePreviewBlocked == nil else { return }
+                        store.generateMiniReel(settings: miniSettings, flow: self.flow,
                                                mode: .quickPreview(seconds: RecipeShelf.previewSeconds))
                     },
                     previewBlocked: recipePreviewBlocked)
@@ -727,8 +745,9 @@ struct MiniWizardView: View {
             renderFlow.outputMode = miniSettings.outputMode
             // The reel now holds the opened candidates (the run change
             // reconciled it); Re-render makes that highlight again, from the
-            // reel's Highlights items alone.
-            store.generateMiniReel(settings: miniSettings, flow: renderFlow, only: [.highlights])
+            // reel's Highlights items of the opened batch alone, not those
+            // kept from other Lengths.
+            store.generateMiniReel(settings: miniSettings, flow: renderFlow, only: [.highlights], otherLengths: false)
         }
     }
 
@@ -1003,6 +1022,26 @@ struct MiniWizardView: View {
         miniSettings = next
     }
 
+    /// A Talking Head source with no recipe in use takes the newest
+    /// "Talking head" recipe in the profile, through the same path as
+    /// "Use in Express".
+    private struct DefaultRecipeKey: Equatable {
+        var generation: Int
+        var videoID: Int64?
+        /// The video re-typed to Talking Head keeps its id.
+        var videoType: VideoType?
+        var recipeID: String?
+    }
+
+    private func applyDefaultTalkingHeadRecipe() {
+        // No recipe in use, or one not made for Talking Head videos: never kept silently.
+        guard selectedVideo?.type == .talkingHead,
+              store.activeRecipe(express: true).map({ !VideoRecipes.pickable($0, type: .talkingHead) }) ?? true,
+              store.pendingRecipe == nil,
+              let recipe = store.profileTalkingHeadRecipe else { return }
+        store.pendingRecipe = AppStore.PendingRecipe(id: recipe.id, express: true)
+    }
+
     /// "Use in Express" from Resources › Recipes.
     private func applyPendingRecipe() {
         guard let pending = store.pendingRecipe, pending.express, !store.isWizardRunning,
@@ -1014,7 +1053,7 @@ struct MiniWizardView: View {
         applied.settings = shown
         writeRecipeSettings(VideoRecipes.applied(applied, over: WizardPresetBridge.wizardFields(from: miniSettings)))
         store.setActiveRecipe(recipe, express: true)
-        if currentRun != nil { open(.settings) }
+        if currentRun != nil || store.miniStandInRun(flow: flow) != nil { open(.settings) }
     }
 
     private func restoreAnswers() {

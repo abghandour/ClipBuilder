@@ -55,7 +55,7 @@ nonisolated enum WizardPresetStore {
 
     /// An explicit default replaces a previous choice; an absent key leaves it alone.
     static let nullableFields: Set<String> = [
-        "captionStyleID", "captionPosition", "speakerCaptionPositions", "captionLanguage",
+        "captionStyleID", "captionPosition", "speakerCaptionPositions",
         // Both null: Automatic on-screen text.
         "addCaptions", "enableTextOverlays",
         "strikeHighlights", "strikeImpactFreeze", "strikeSlowMotion", "strikeFlash", "slowIntoContact", "slowIntoContactStrength", "flashOnContact", "removeFillerWords", "drawnPauses", "strikeHighlightStyle", "pauseOnContact", "pauseOnContactSeconds",
@@ -63,13 +63,16 @@ nonisolated enum WizardPresetStore {
         "nameTagContent", "nameTagStyle", "nameTagStyleID", "nameTagPosition", "safe_area_platforms",
         "watermarkOverlayTemplate", "watermarkOpacity", "lookPreset", "musicTrack", "useBRoll",
         "fixedOverlayTemplate", "fixedOverlayDuration", "fixedOverlayTextsJoined", "fixedOverlayPosition", "fixedOverlayEdits",
-        "fixedOverlayAvoidOverlap",
+        "fixedOverlayAvoidOverlap", "trimEdges", "overlayTextLanguage", "dubLanguages", "dubLanguagesFrom",
     ]
 
     /// The preset shape of a settings dictionary: run and source fields and
     /// other unset values removed.
     static func presetFields(_ settings: [String: JSONSetting]) -> [String: JSONSetting] {
-        settings.filter { !excludedFields.contains($0.key) && ($0.value != .null || nullableFields.contains($0.key)) }
+        settings.filter {
+            !excludedFields.contains($0.key) && !RecipeFields.retiredKeys.contains($0.key)
+                && ($0.value != .null || nullableFields.contains($0.key))
+        }
     }
 
     static func cardTitle(loaded: Loaded?, current: [String: JSONSetting]) -> String {
@@ -151,12 +154,38 @@ nonisolated enum WizardPresetStore {
                                      forKey: WizardPresetStore.answersKey(profileName: profile.profileName))
     }
 
+    /// The profile's Full wizard answers without reading the live `wizard.*`
+    /// keys, which hold whichever profile's answers the Full wizard last
+    /// adopted: its remembered answers over the profile's defaults (render
+    /// settings, pacing and its own caption choices; Dub off).
+    static func answers(profile: BrandProfile, defaults: UserDefaults = .standard) -> [String: JSONSetting] {
+        var options = WizardOptions()
+        options.renderSettings = profile.defaultRenderSettings
+        options.pacing = profile.defaultPacing
+        var result = JSONSetting.dictionary(options)
+        result.removeValue(forKey: "framing")
+        let captions = WizardCaptionChoices.load(profileName: profile.profileName, defaults: defaults)
+        result["captionPosition"] = captions.captionPosition.map(JSONSetting.string) ?? .null
+        result["speakerCaptionPositions"] = captions.speakerCaptionPositions.map(JSONSetting.dictionaryValue) ?? .null
+        result["captionStyleID"] = captions.captionStyleID.map(JSONSetting.string) ?? .null
+        if let stored = AISettingsJSON.decode([String: JSONSetting].self,
+                                              defaults.string(forKey: WizardPresetStore.answersKey(profileName: profile.profileName))) {
+            result.merge(WizardOptions.normalizeSettings(stored)) { _, new in new }
+        }
+        return result
+    }
+
     /// Nil when this profile has never been remembered: the live answers stand.
     @discardableResult
     static func restore(profileName: String, defaults: UserDefaults = .standard) -> (renderSettings: RenderSettings?, pacing: EditPacing?)? {
         guard let stored = AISettingsJSON.decode([String: JSONSetting].self,
                                                  defaults.string(forKey: WizardPresetStore.answersKey(profileName: profileName)))
         else { return nil }
+        // The whole profile's answers: a dub it did not have (Dub off, or a
+        // fixed list) must not stay on from the profile active before, which
+        // a preset that leaves dub alone would rightly keep.
+        if stored["dubLanguage"] == nil { defaults.removeObject(forKey: "wizard.dubLanguage") }
+        if stored[WizardPresetBridge.dubLanguagesFromKey] == nil { defaults.removeObject(forKey: "wizard.dubLanguagesFrom") }
         return apply(stored, profileName: profileName, defaults: defaults)
     }
 }

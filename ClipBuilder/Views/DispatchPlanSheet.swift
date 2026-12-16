@@ -113,6 +113,10 @@ struct DispatchPlanSheet: View {
     @State private var panelMarkers: [PersonMarker] = []
     @State private var pendingNewPersonMarker: PersonMarker?
     @State private var newPersonName = ""
+    /// Set by Start. Closing the sheet any other way drops a batch's
+    /// restored options ("Edit & Re-run Analysis…") so they cannot leak into
+    /// the next ordinary Analyze of the same video.
+    @State private var started = false
 
     private static let samplingChoices: [(label: String, value: Double)] = [
         ("Automatic (1–3s by length)", 0),
@@ -253,6 +257,10 @@ struct DispatchPlanSheet: View {
             availableProviders = await ModelPicker.probeAvailability(ai: store.ai)
             seedChoices()
 
+        }
+        .onDisappear {
+            guard !started, operation == .analyze else { return }
+            store.dropRestoredAnalysisRequests(for: videos.map(\.id))
         }
         .onAppear {
             if let video = videos.first, videos.count == 1, let request = store.restoredAnalysisRequests[video.id] {
@@ -667,7 +675,8 @@ struct DispatchPlanSheet: View {
                     Button(operation == .analyze ? "Analyze Scenes" : "Generate Video") { start() }
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
-                        .disabled(operation == .analyze && !peopleGateSatisfied)
+                        // Analyze would not start while another run is going.
+                        .disabled(operation == .analyze && (!peopleGateSatisfied || store.isAnalyzing))
                 }
             }
             .padding()
@@ -902,6 +911,7 @@ struct DispatchPlanSheet: View {
             store.settings.ai.mutedDispatchPlans.append(operation.rawValue)
         }
         store.saveSettings()
+        started = true
         dismiss()
         onStart()
     }

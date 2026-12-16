@@ -201,12 +201,16 @@ extension AppStore {
         let videoID = run.video.id
         let shownSet = TranscriptPickSet.shown(run.transcript?.setKey)
         let generation = profileGeneration
+        // Ids any history still names: a pick that comes back under a new id
+        // must not take one of them.
+        let reserved = miniUndoStacks.values.reduce(into: Set<Int64>()) { $0.formUnion($1.transcriptPickIDs) }
         // In the same queue as every other pick write, so order is kept.
         let previous = transcriptPickSaveTask
         let write = Task { () throws -> (picks: [TranscriptPick], remapped: [Int64: Int64]) in
             _ = try? await previous?.value
             return try await database.restoreTranscriptPicks(projectID: projectID, videoID: videoID,
-                                                             expected: expected, picks: picks, set: shownSet)
+                                                             expected: expected, picks: picks, set: shownSet,
+                                                             reservedIDs: reserved)
         }
         transcriptPickSaveTask = Task { _ = try await write.value }
         do {

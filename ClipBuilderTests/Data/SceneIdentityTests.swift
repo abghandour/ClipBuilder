@@ -49,6 +49,22 @@ struct SceneIdentityTests {
         #expect(story?.id == scenes.first?["id"]?.intValue)
     }
 
+    @Test("A range whose raw key is held by a trimmed scene gets its own scene with the exact range")
+    func trimmedSceneDoesNotAnswerItsRawRange() async throws {
+        let temp = try await TempDatabase()
+        let database = temp.database
+        let videoID = try await videoWithoutRun(in: temp)
+        let trimmed = try #require(try await database.storyScene(videoID: videoID, start: 10, end: 25))
+        try await database.setSceneEditRange(trimmed.id, start: 12, end: 20)
+        let pick = try #require(try await database.storyScene(videoID: videoID, start: 10, end: 25))
+        #expect(pick.id != trimmed.id, "the trimmed scene no longer covers 10-25")
+        #expect(pick.startTime == 10 && pick.endTime == 25)
+        let again = try await database.storyScene(videoID: videoID, start: 10, end: 25)
+        #expect(again?.id == pick.id, "the lookup finds the new scene by its effective range")
+        let edited = try await database.storyScene(videoID: videoID, start: 12, end: 20)
+        #expect(edited?.id == trimmed.id, "the trimmed range finds the trimmed scene")
+    }
+
     @Test("Pulling an identity a local duplicate already holds updates that row and keeps the batch")
     func pullOntoDuplicateKeepsGoing() async throws {
         let temp = try await TempDatabase()

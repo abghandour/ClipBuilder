@@ -198,4 +198,11 @@ struct GazeMeterTests {
         #expect(GazeMeter.spans(drift).isEmpty)
     }
 
+    @Test func onlyAShortFinalChunkMayDecodeNothing() {
+        #expect(GazeAnalysis.skipsEmptyChunk(start: 120, end: 121.5, duration: 121.5, measuredBefore: true))
+        // A whole final minute (a drive gone mid-pass) fails the pass.
+        #expect(!GazeAnalysis.skipsEmptyChunk(start: 60, end: 120, duration: 120, measuredBefore: true))
+        #expect(!GazeAnalysis.skipsEmptyChunk(start: 0, end: 1, duration: 1, measuredBefore: false))
+        #expect(!GazeAnalysis.skipsEmptyChunk(start: 60, end: 61, duration: 120, measuredBefore: true))
+    }
 }

@@ -11,8 +11,6 @@ struct MiniOverlayRows: View {
     var videoIDs: [Int64]
     /// Podcast and interview footage shows the Name tags rows.
     var showsNameTags: Bool
-    /// A non-English transcript with captions on shows Native / English.
-    var showsCaptionLanguage: Bool
     var showsStrikeActions: Bool = false
 
     private var safeAreaPlatforms: Binding<[SocialPlatform]> {
@@ -41,21 +39,10 @@ struct MiniOverlayRows: View {
                 }
                 CaptionSpeakerStylesEditor(people: nil, videoIDs: videoIDs,
                     runStyleID: settings.captionStyleID, profile: store.activeProfile, positions: $settings.speakerCaptionPositions)
+                // Captions are always in the language heard (user rule
+                // 2026-12-15); only a dub makes that worth saying.
                 if settings.dub {
-                    FormCaption("Captions follow the dub language.")
-                } else if showsCaptionLanguage {
-                    MiniRow("Caption language") {
-                        HStack(spacing: Theme.spaceS) {
-                            Picker("Caption language", selection: $settings.englishCaptions) {
-                                Text("Native").lineLimit(1).fixedSize().tag(false)
-                                Text("English").lineLimit(1).fixedSize().tag(true)
-                            }
-                            .pickerStyle(.segmented)
-                            .accessibilityLabel("Caption language")
-                            // Lines macOS cannot translate on device go to this model.
-                            MiniModelButton(tasks: ["translate"])
-                        }
-                    }
+                    FormCaption("Captions are in the language spoken in each version.")
                 }
             }
         }
@@ -149,9 +136,14 @@ struct MiniOverlayRows: View {
     private var overlayRows: some View {
         let templates = overlayTemplates
         MiniRow("Overlay") {
-            Toggle("Overlay", isOn: $settings.overlay)
+            HStack(spacing: Theme.spaceS) {
+                Toggle("Overlay", isOn: $settings.overlay)
+                Spacer(minLength: 0)
+                fillButton
+            }
         }
         .disabled(templates.isEmpty)
+        .overlayFillFlash(form, OverlayFieldCatalog.enabledKey)
         if templates.isEmpty {
             FormCaption("No overlays yet. Add one in Resources → Overlays.")
                 .lineLimit(nil)
@@ -167,6 +159,7 @@ struct MiniOverlayRows: View {
                     }
                     .pickerStyle(.menu)
                 }
+                .overlayFillFlash(form, OverlayFieldCatalog.templateKey)
                 overlayTextRows(in: templates)
                 MiniRow("Layout") {
                     HStack(spacing: Theme.spaceS) {
@@ -182,6 +175,7 @@ struct MiniOverlayRows: View {
                         .help("Put every text and image back where the design has it")
                     }
                 }
+                .overlayFillFlash(form, OverlayFieldCatalog.positionKey)
                 FormCaption("Each text and image of the design is its own object in the preview: drag it to move it, drag its edges to resize it. Text wraps to its box.")
                 MiniRow("Starts at") {
                     HStack(spacing: Theme.spaceXS) {
@@ -193,6 +187,7 @@ struct MiniOverlayRows: View {
                         Text("s").foregroundStyle(.secondary)
                     }
                 }
+                .overlayFillFlash(form, OverlayFieldCatalog.startKey)
                 MiniRow("Duration") {
                     HStack(spacing: Theme.spaceS) {
                         Picker("Duration", selection: Binding(
@@ -216,6 +211,7 @@ struct MiniOverlayRows: View {
                         }
                     }
                 }
+                .overlayFillFlash(form, OverlayFieldCatalog.durationKey)
                 FormCaption("The overlay starts this many seconds into the finished video and stays on for the whole video unless you give it a length.")
                     .lineLimit(nil)
                 MiniRow("Avoid overlaps") {
@@ -277,6 +273,7 @@ struct MiniOverlayRows: View {
                     }
                 }
             }
+            .overlayFillFlash(form, OverlayFieldCatalog.textKey(index))
         }
         if !texts.isEmpty {
             if let key = Self.wordsKey(settings: settings, videoIDs: videoIDs, profile: store.activeProfile.profileName) {
@@ -293,6 +290,20 @@ struct MiniOverlayRows: View {
               let template = OverlayTextFill.template(named: settings.overlayTemplate, in: OverlayTemplateStore.list()) else { return nil }
         let design = WizardFixedOverlay.dynamicTexts(in: template.composition)
         return design.isEmpty ? nil : .init(profile: profile, template: template.name, design: design, videoIDs: videoIDs)
+    }
+
+    private let form = "express"
+
+    /// Fill with AI for the overlay rows; one write of the whole overlay, so
+    /// the design and its texts arrive together and `.onAppear` keeps them.
+    private var fillButton: some View {
+        let recipe = store.activeRecipe(express: true)
+        return OverlayFillButton(form: form, state: OverlayFieldCatalog.state(mini: settings), videoIDs: videoIDs,
+                                 recipeName: recipe?.name, recipeKind: recipe?.kindsLabel) { state in
+            var next = settings
+            OverlayFieldCatalog.write(state, to: &next)
+            settings = next
+        }
     }
 
     private var overlayTemplates: [OverlayTemplate] {

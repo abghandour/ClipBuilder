@@ -59,4 +59,17 @@ struct WizardOrdinaryTimelineTests {
         #expect(result.cropBlocks[0].duration == 2)
         #expect(result.videoTrack[1].muted)
     }
+
+    @Test("retiming scales image track keys and ignores a non-finite speed")
+    func retimedImageTrack() {
+        var source = Fixtures.timelineDocument(clips: [Fixtures.timelineClip(sourceStart: 10, duration: 3)])
+        var image = ImageOverlayItem(path: "/tmp/overlay.png")
+        image.startTime = 0; image.endTime = 3
+        image.track = [.init(time: 0, xFrac: 0, yFrac: 0, wFrac: 0.1), .init(time: 3, xFrac: 0.8, yFrac: 0, wFrac: 0.1)]
+        source.imageOverlays = [image]
+        let result = WizardOrdinaryTimeline.retimed(source, speed: 1.5)
+        #expect(result.imageOverlays[0].track?.map(\.time) == [0, 2])
+        #expect(WizardOrdinaryTimeline.retimed(source, speed: .infinity) == source)
+        #expect(WizardOrdinaryTimeline.retimed(source, speed: .nan) == source)
+    }
 }

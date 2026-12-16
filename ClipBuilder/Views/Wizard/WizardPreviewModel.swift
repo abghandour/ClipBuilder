@@ -28,6 +28,9 @@ nonisolated struct PreviewKey: Hashable, Sendable {
     var lookIntensity: Double?
     var chosenSubject: Framing.Subject?
     var overlayShift: Double
+    /// A recipe step preview's time and elements (`WizardPreviewComposite.StepDraw`);
+    /// empty for the ordinary still.
+    var step = ""
 
     init(options: WizardOptions, scene: SceneRecord, profile: BrandProfile,
          contentRevision: Int, overlayTexts: [String], time: Double? = nil,
@@ -38,7 +41,6 @@ nonisolated struct PreviewKey: Hashable, Sendable {
         var visual = MiniWizardSettings()
         visual.preset = options.renderSettings.preset
         visual.captions = options.addCaptions
-        visual.englishCaptions = options.captionLanguage == "en"
         visual.captionPosition = options.captionPositionOverride
         visual.speakerCaptionPositions = options.speakerCaptionPositions
         self.shownSpeakers = shownSpeakers
@@ -64,7 +66,8 @@ nonisolated struct PreviewKey: Hashable, Sendable {
         visual.overlayEdits = options.fixedOverlayEdits ?? OverlayEdits()
         look = options.lookPreset ?? "none"
         lookIntensity = options.lookIntensity
-        captionLanguage = options.effectiveCaptionLanguage
+        // The preview is the original reel: never a dub's captions.
+        captionLanguage = options.previewCaptionLanguage
         self.visual = visual
         width = options.renderSettings.width
         height = options.renderSettings.height
@@ -263,7 +266,9 @@ nonisolated struct PreviewKey: Hashable, Sendable {
             var taggedPeople = people
             if let snapshotForWorker {
                 let segments = snapshotForWorker.segments
-                segment = segments.first { $0.start <= time && time < $0.end } ?? segments.first
+                // In a pause, the clip's own first line, never the recording's.
+                segment = segments.first { $0.start <= time && time < $0.end }
+                    ?? segments.first { $0.end > record.startTime && $0.start < record.endTime }
                 roster = snapshotForWorker.roster
                 video = snapshotForWorker.video
                 turns = snapshotForWorker.turns
@@ -337,7 +342,9 @@ nonisolated struct PreviewKey: Hashable, Sendable {
                 sources: snapshotForWorker?.layoutSources ?? [], scenes: snapshotForWorker?.layoutScenes ?? [], brollCuts: brollCuts,
                 sentenceEnds: options.requestedFraming.vipSentences == true
                     ? VIPFocusPlanning.sentenceEnds(segments: snapshotForWorker?.segments ?? []) : [],
-                chosenSubject: chosenSubject)
+                // Manual B-roll counts only when this clip really has cutaways,
+                // as the render reads it (WizardPodcastTimeline).
+                chosenSubject: chosenSubject, manualCuts: reviewedBRoll?.isEmpty == false)
             scene.framing = framing.framing
             scene.framingWarning = framing.warning
             let templates = OverlayTemplateStore.list()

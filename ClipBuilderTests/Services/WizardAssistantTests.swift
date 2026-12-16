@@ -44,7 +44,8 @@ struct WizardAssistantTests {
         #expect(kind == .highlights && length == .thirty)
         #expect(settings.quality == .compact && settings.preset == .square1080 && settings.look == "vintage")
         #expect(settings.transition == "Dissolve" && settings.framing.subject == .centerStage)
-        #expect(settings.captions && settings.captionPosition == "top" && settings.captionStyleID == nil && settings.englishCaptions)
+        #expect(settings.captions && settings.captionPosition == "top" && settings.captionStyleID == nil)
+        #expect(!settings.englishCaptions, "captions follow the spoken language: a caption language is ignored")
         #expect(settings.nameTags && settings.nameTagPosition == nil && settings.nameTagStyleID == "ABCDEF")
         #expect(settings.safeAreaOnly && !settings.watermark && settings.watermarkOverlay == "Lower third" && settings.watermarkOpacity == 0.4)
         #expect(settings.overlay && settings.overlayTemplate == "Promo" && settings.introVideo && !settings.outroVideo)
@@ -196,7 +197,6 @@ struct WizardAssistantTests {
             ("music", { $0.music = true }),
             ("look", { $0.look = "vintage" }),
             ("captionStyle", { $0.captions = true; $0.captionStyleID = "style-1" }),
-            ("captionLanguage", { $0.captions = true; $0.englishCaptions = true }),
             ("overlayTemplate", { $0.overlay = true; $0.overlayTemplate = "Lower third" }),
             ("broll", { $0.includeBRoll = true }),
             ("muteSourceAudio", { $0.muteSourceAudio = true }),
@@ -211,6 +211,8 @@ struct WizardAssistantTests {
         // Off or default fields stay out of the context.
         #expect(base.value("dub") == nil)
         #expect(base.value("look") == nil)
+        #expect(express { $0.settings.captions = true; $0.settings.englishCaptions = true }.value("captionLanguage") == nil,
+                "a stored English captions choice is not offered")
         #expect(express { $0.settings.captions = true; $0.settings.captionStyleID = "s"; $0.captionStyleName = "Bold" }
                     .value("captionStyle") == "Bold")
     }
@@ -221,7 +223,6 @@ struct WizardAssistantTests {
             ("captions", { $0.captions = true }),
             ("headlines", { $0.headlines = true }),
             ("dubLanguage", { $0.dubLanguage = "fr" }),
-            ("captionLanguage", { $0.captionLanguage = "de" }),
             ("musicTrack", { $0.musicTrack = "Song.mp3" }),
             ("overlayStyle", { $0.overlayStyle = "bold" }),
             ("branding", { $0.branding = "Minimal" }),
@@ -408,5 +409,15 @@ struct WizardAssistantTests {
     @Test func setActionIDs() {
         #expect(WizardAssistant.setActionID("captions", on: true, express: true) == "express.set.captions.on")
         #expect(WizardAssistant.setActionID("nameTags", on: false, express: false) == "full.set.nameTags.off")
+    }
+
+    /// Review 12 #9: no built-in example asks for a caption language, which
+    /// the assistant now declines (captions follow the spoken language).
+    @Test func examplesNeverAskForACaptionLanguage() {
+        for example in WizardAssistant().examples {
+            for language in ["Portuguese", "English", "Spanish", "French"] {
+                #expect(!example.contains("\(language) captions"), "\(example)")
+            }
+        }
     }
 }

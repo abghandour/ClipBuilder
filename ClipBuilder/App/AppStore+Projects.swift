@@ -51,6 +51,13 @@ extension AppStore {
         isLoadingProject = true
         defer { isLoadingProject = false }
         let generation = profileGeneration
+        // A held Generate belongs to the project left; the new one's "Don't
+        // warn" is restored below (not saved back while loading).
+        unreviewedTranscriptPrompt = nil
+        reviewedGenerateOffer = nil
+        dubVoicesPrompt = nil
+        cancelGenerateCheck()
+        skipUnreviewedTranscriptWarning = nil
         timelineViewStates = [:]
         activeProjectID = id
         isShowingProjectsHome = false
@@ -103,6 +110,7 @@ extension AppStore {
             sceneSearchText = state.sceneSearchText
             sceneShowHidden = state.sceneShowHidden
             sceneFavoritesOnly = state.sceneFavoritesOnly
+            skipUnreviewedTranscriptWarning = state.skipUnreviewedTranscriptWarning
             sceneSortByScore = state.sceneSortByScore
             sceneMinimumScore = state.sceneMinimumScore
             sceneShowSequenceParts = state.sceneShowSequenceParts
@@ -422,7 +430,8 @@ extension AppStore {
             timelineSelection: builder.selection,
             timelineFocusedTrack: builder.focusedTrack,
             timelineScrollX: timelineScrollX,
-            timelineScrollY: timelineScrollY
+            timelineScrollY: timelineScrollY,
+            skipUnreviewedTranscriptWarning: skipUnreviewedTranscriptWarning
         )
         guard let data = try? JSONEncoder().encode(state) else { return nil }
         return String(data: data, encoding: .utf8)

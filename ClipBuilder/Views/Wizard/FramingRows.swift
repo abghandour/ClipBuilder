@@ -145,7 +145,8 @@ struct FramingRows: View {
                 FormCaption("No VIP yet: pick one below, or everyone stays in the picture.")
             }
         }
-        if showsVIPPicker, !roster.isEmpty {
+        // Layout's VIPs grid shows its VIP row under the Layout picker.
+        if showsVIPPicker, framing.subject != .layout, !roster.isEmpty {
             vipRow
         }
         if framing.subject == .layout {
@@ -262,7 +263,8 @@ struct FramingRows: View {
             }
         }
         Color.clear.frame(height: 0)
-            .task(id: "\(videoIDs)|\(store.videoPeopleVersion)|\(store.transcriptCountsVersion)") {
+            // The profile too: another profile's video can share the id and versions.
+            .task(id: "\(store.profileGeneration)|\(videoIDs)|\(store.videoPeopleVersion)|\(store.transcriptCountsVersion)") {
                 hasTurns = false
                 var feeds: [Int] = []
                 var people: [(record: VideoPersonRecord, videoURL: URL)] = []

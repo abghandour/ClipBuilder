@@ -208,18 +208,24 @@ nonisolated enum OverlayAvoidancePreview {
             for cut in cuts where cut.start < window.upperBound && cut.start + cut.duration > window.lowerBound {
                 guard !Task.isCancelled, cut.duration > 0, cut.clip.duration > 0 else { continue }
                 let video = cut.clip.scene.videoID
+                // The captions the preview draws (the original's spoken
+                // language, never a dub's), so the overlay avoids those.
                 let segments = (try? await database.transcriptSegments(videoID: video, start: cut.clip.start, end: cut.clip.end,
-                                                                       language: options.effectiveCaptionLanguage)) ?? []
+                                                                       language: options.previewCaptionLanguage)) ?? []
                 let evidence = await CaptionSpeakerEvidence.load(database: database, videoID: video)
                 let ordinals = CaptionSpeakerOrder.ordinals(turns: evidence.turns, rows: evidence.rows, roster: evidence.rosterKeys)
                 let pages = CaptionOverlayPlan.pages(segments: segments, renderers: renderers, sourceStart: cut.clip.start,
                     speed: cut.clip.duration / cut.duration, duration: cut.duration, position: run,
-                    language: options.effectiveCaptionLanguage ?? "", speakerTurns: evidence.turns, speakerRows: evidence.rows,
+                    language: options.previewCaptionLanguage ?? "", speakerTurns: evidence.turns, speakerRows: evidence.rows,
                     speakerPositions: { person in
                         CaptionSpeakerOrder.position(forPerson: person, ordinals: ordinals,
                                                      positions: options.speakerCaptionPositions, runPosition: run)
                     })
-                let planned = (try? CaptionOverlayPlan.plan(pages: pages, style: style, styles: renderers.styles))?.overlays ?? []
+                // The render plans phrase-layout pages around exact-placement
+                // overlays; measure the places it will really draw.
+                let bands = CaptionPhraseLayout.bands(of: [block].filter(\.exactPlacement)).map { $0.shifted(by: -cut.start) }
+                let planned = (try? CaptionOverlayPlan.plan(pages: pages, style: style, styles: renderers.styles,
+                                                            bands: bands))?.overlays ?? []
                 obstacles += await measure.boxes(of: planned.map { overlay in
                     var overlay = overlay
                     overlay.start += cut.start

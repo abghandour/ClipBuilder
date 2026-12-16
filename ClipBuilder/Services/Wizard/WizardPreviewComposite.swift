@@ -95,6 +95,33 @@ nonisolated enum WizardPreviewComposite {
         var cellFrames: [String: Data] = [:]
         /// How far "Avoid overlaps" moves the overlay down, as a fraction of the height.
         var overlayShift: Double = 0
+        /// Recipe step previews: draw the reel at one time with only the
+        /// elements on screen then. Nil keeps the single still that samples
+        /// each overlay at its busiest moment (rough cut, drag layout).
+        var step: StepDraw? = nil
+    }
+
+    /// One step of a recipe's preview (`RecipePreviewSteps`).
+    struct StepDraw: Sendable, Hashable {
+        /// Reel time drawn; overlay blocks are drawn exactly here.
+        var reelTime: Double
+        /// The reel's length: the fixed overlay and watermark blocks are
+        /// placed over it as the render places them over the finished cut.
+        var reelLength: Double
+        var shows: Set<RecipePreviewSteps.Element>
+        /// The headline card's words; nil draws a sample.
+        var headline: String? = nil
+        /// A still of the profile's B-roll for a B-roll step; nil dims the
+        /// frame and says where B-roll cuts in.
+        var bRollFrame: Data? = nil
+        /// What the fixed overlay and a template watermark are placed over:
+        /// the reel plus its end card (`RecipePreviewSteps.overlayLength`);
+        /// nil is `reelLength`.
+        var overlayLength: Double? = nil
+
+        static let sampleHeadline = "Your headline here"
+        static let bRollLabel = "B-roll cuts in here"
+        static let pauseLabel = "Pause on contact"
     }
 
     enum PreviewError: LocalizedError {
@@ -174,10 +201,29 @@ nonisolated enum WizardPreviewComposite {
             }
             let textRenderer = TextOverlayRenderer(videoWidth: settings.width, videoHeight: settings.height, textStyles: input.profile.textStyles ?? [])
             let imageRenderer = ImageOverlayRenderer(videoWidth: settings.width, videoHeight: settings.height)
-            func drawBlock(_ block: OverlayBlockItem, at time: Double) throws {
+            /// Draws the block at its busiest moment from `requested` on (a step:
+            /// at `requested` itself) and returns the moment drawn.
+            @discardableResult
+            func drawBlock(_ block: OverlayBlockItem, at requested: Double) throws -> Double {
                 var document = TimelineDocument()
                 document.overlayBlocks = [block]
                 let expanded = document.expandingOverlayBlocks()
+                // The block's start is rounded to 0.01 s, possibly past the
+                // requested start, and a design's items may start late or one
+                // after another: sample at the moment the most of them show
+                // (the earliest such moment), so a staggered item is drawn
+                // under the drag handle the layout gives it.
+                let windows = expanded.imageOverlays.map { ($0.startTime, $0.endTime) }
+                    + expanded.textOverlays.map { ($0.startTime, $0.endTime) }
+                let time: Double
+                if input.step != nil {
+                    // A step draws the block exactly at its reel time.
+                    time = requested
+                } else {
+                    let floor = max(requested, block.startTime)
+                    let candidates = Set([floor] + windows.map(\.0).filter { $0 > floor }).sorted()
+                    time = WizardPreviewComposite.busiestMoment(candidates, windows: windows) ?? floor
+                }
                 // Production draws image overlays before text overlays.
                 for item in expanded.imageOverlays where item.startTime <= time && time < item.endTime {
                     try draw(imageRenderer.render(item, to: scratch))
@@ -185,24 +231,49 @@ nonisolated enum WizardPreviewComposite {
                 for item in expanded.textOverlays where item.startTime <= time && time < item.endTime {
                     try draw(textRenderer.render(item, to: scratch))
                 }
+                return time
             }
             let options = input.options
-            let previewTime = max(0, options.fixedOverlayStart ?? 0)
-            let duration = previewTime + max(3, options.fixedOverlayDuration ?? 3)
-            if options.includeWatermark {
+            let step = input.step
+            func shows(_ element: RecipePreviewSteps.Element) -> Bool { step?.shows.contains(element) ?? true }
+            if let step, step.shows.contains(.endCard) {
+                // The end card follows the last clip, full frame. The render lays
+                // the fixed overlay and a template watermark over the whole cut,
+                // end card included, so those still draw below (per `shows`).
+                context.setFillColor(CGColor(gray: 0, alpha: 1))
+                context.fill(canvas)
+                if let card = BrandRenderer.outroCard(profile: input.profile, to: scratch) { try draw(card) }
+            }
+            if let step, step.shows.contains(.bRoll) {
+                if let data = step.bRollFrame, let source = CGImageSourceCreateWithData(data as CFData, nil),
+                   let still = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+                    context.draw(still, in: coverRect(source: CGSize(width: still.width, height: still.height),
+                                                      canvas: canvas.size, face: nil))
+                } else {
+                    context.setFillColor(CGColor(gray: 0, alpha: 0.6))
+                    context.fill(canvas)
+                    drawBanner(WizardPreviewComposite.StepDraw.bRollLabel, in: context, canvas: canvas.size, centered: true)
+                }
+            }
+            let previewTime = step?.reelTime ?? max(0, options.fixedOverlayStart ?? 0)
+            // The fixed overlay as drawn, so "Move each phrase" captions avoid it as the render does.
+            var fixedOverlayDrawn: (block: OverlayBlockItem, time: Double)?
+            let duration = step.map { $0.overlayLength ?? $0.reelLength } ?? previewTime + max(3, options.fixedOverlayDuration ?? 3)
+            if options.includeWatermark, shows(.watermark) {
                 if let block = WizardFixedOverlay.watermarkBlock(options: options, templates: input.templates,
                                                                  totalDuration: duration) {
                     try drawBlock(block, at: previewTime)
-                } else if options.watermarkOverlayTemplate?.isEmpty != false,
-                          let logo = input.profile.logoURL,
+                } else if let logo = input.profile.logoURL,
                           let png = BrandRenderer.watermark(logoURL: logo, to: scratch,
                               opacity: WizardFixedOverlay.effectiveWatermarkOpacity(options: options)) {
                     try draw(png)
                 }
             }
-            if var block = WizardFixedOverlay.block(options: options, templates: input.templates, totalDuration: duration) {
+            if step?.shows.contains(where: \.isTitle) != false,
+               var block = WizardFixedOverlay.block(options: options, templates: input.templates, totalDuration: duration) {
                 block.composition = WizardFixedOverlay.moved(block.composition, dx: 0, dy: input.overlayShift)
-                try drawBlock(block, at: previewTime)
+                let drawnAt = try drawBlock(block, at: previewTime)
+                fixedOverlayDrawn = (block, drawnAt)
                 if let box = WizardFixedOverlay.bounds(of: block.composition, canvasAspect: settings.aspectRatio) {
                     layout.overlay = CGRect(x: box.minX * canvas.width, y: box.minY * canvas.height,
                                             width: box.width * canvas.width, height: box.height * canvas.height)
@@ -222,7 +293,7 @@ nonisolated enum WizardPreviewComposite {
                 } + block.composition.images.enumerated().map { index, item in
                     let aspect = imageAspect(item.url)
                     return ComponentBox(component: .image(index),
-                                        rect: pixels(WizardFixedOverlay.designBox(of: item, aspect: aspect)), aspect: aspect)
+                                        rect: pixels(WizardFixedOverlay.designBox(of: item, aspect: aspect, canvasAspect: settings.aspectRatio)), aspect: aspect)
                 }
                 if let custom = CustomPosition(options.fixedOverlayPosition),
                    let template = input.templates.first(where: { $0.name.caseInsensitiveCompare(block.name) == .orderedSame }) {
@@ -232,8 +303,16 @@ nonisolated enum WizardPreviewComposite {
                 }
                 layout.overlayShift.y += input.overlayShift * canvas.height
             }
+            if let step, step.shows.contains(.headline) {
+                let accent = input.profile.accentColor.isEmpty ? BrandRenderer.defaultAccent : input.profile.accentColor
+                let words = step.headline?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let card = BrandRenderer.headline(words.flatMap { $0.isEmpty ? nil : $0 } ?? StepDraw.sampleHeadline,
+                                                     brandName: input.profile.brandName, accent: accent, to: scratch) {
+                    try draw(card)
+                }
+            }
             let style = input.profile.renderCaptionStyle(id: options.captionStyleID)
-            if options.addCaptions {
+            if options.addCaptions, shows(.captions) {
                 let base = CaptionRenderer(videoWidth: settings.width, videoHeight: settings.height, style: style,
                     safeArea: options.resolvedSafeArea, safeAreaOnly: options.safeAreaOnly == true)
                 let renderers = CaptionRendererSet(base: base,
@@ -274,8 +353,11 @@ nonisolated enum WizardPreviewComposite {
                         positions: options.speakerCaptionPositions, runPosition: options.captionPositionOverride ?? "auto")
                     // The production plan supplies emphasis, emoji and word reveal as well as highlighting.
                     let plan = try CaptionOverlayPlan.plan(pages: [.init(caption: page, position: position,
-                        language: options.effectiveCaptionLanguage ?? "", textColor: color, styleID: styleID)],
-                        style: style, styles: renderers.styles)
+                        language: options.previewCaptionLanguage ?? "", textColor: color, styleID: styleID)],
+                        style: style, styles: renderers.styles,
+                        bands: fixedOverlayDrawn.map {
+                            CaptionPhraseLayout.stillBands(of: $0.block, at: $0.time, start: page.start, end: page.end)
+                        } ?? [])
                     let middleTime = (page.start + page.end) / 2
                     let current = isTalking ? plan.overlays.first(where: {
                         $0.start <= input.scene.time && input.scene.time < $0.end
@@ -284,9 +366,10 @@ nonisolated enum WizardPreviewComposite {
                         ?? plan.overlays.first(where: { $0.start <= middleTime && middleTime < $0.end })
                         ?? plan.overlays.first {
                         let raster = overlay.raster
-                        let caption = try renderer.render(text: raster.text, activeIndex: raster.activeIndex,
-                            emphasis: raster.emphasis, textColor: raster.textColor, highlightColor: raster.highlightColor, frame: raster.frame, to: scratch)
-                        let origin = renderer.position(for: caption, positionOverride: position)
+                        var drawn = raster
+                        drawn.alternateEmphasis = []
+                        let caption = try renderer.render(drawn, to: scratch)
+                        let origin = renderer.position(for: caption, positionOverride: overlay.position)
                         layout.captions.append(CaptionBox(
                             rect: CGRect(x: origin.x, y: origin.y, width: caption.width, height: caption.height),
                             personKey: person, name: person.map { input.scene.roster[$0] ?? $0 } ?? "Caption", isTalking: isTalking))
@@ -306,7 +389,7 @@ nonisolated enum WizardPreviewComposite {
                 }
             }
 
-            if options.usesNameTags {
+            if options.usesNameTags, shows(.nameTag) {
                 let geometry = tagGeometry(scene: input.scene, canvas: canvas.size, options: input.options)
                 let tagStyle = input.profile.tagStyle(id: options.nameTagStyleID)
                 let imageAspects = TextOverlayRenderer.tagImages(tagStyle).mapValues { CGFloat($0.width) / CGFloat($0.height) }
@@ -319,11 +402,33 @@ nonisolated enum WizardPreviewComposite {
                     try draw(textRenderer.render(NameTagPlanner.overlay(tag, canvas: canvas.size, style: tagStyle), to: scratch))
                 }
             }
+            if let step, step.shows.contains(.pause) {
+                drawBanner(StepDraw.pauseLabel, in: context, canvas: canvas.size, centered: false)
+            }
             try Task.checkCancellation()
             guard let image = context.makeImage() else { throw PreviewError.contextCreationFailed }
             return image
         }
         return (image, layout)
+    }
+
+    /// A plain label on a dark band: what a step stands for that a still
+    /// cannot show (B-roll the AI picks later, a held frame).
+    private static func drawBanner(_ text: String, in context: CGContext, canvas: CGSize, centered: Bool) {
+        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, max(14, canvas.width * 0.045), nil)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1)]))
+        let bounds = CTLineGetBoundsWithOptions(line, [])
+        let pad = max(8, canvas.width * 0.02)
+        // Core Graphics y is up: centred, or in the upper third.
+        let y = centered ? (canvas.height - bounds.height) / 2 : canvas.height * 0.7
+        let origin = CGPoint(x: (canvas.width - bounds.width) / 2, y: y)
+        context.setFillColor(CGColor(gray: 0, alpha: 0.65))
+        context.fill(CGRect(x: origin.x - pad, y: origin.y - pad + bounds.minY,
+                            width: bounds.width + pad * 2, height: bounds.height + pad * 2))
+        context.textPosition = origin
+        CTLineDraw(line, context)
     }
 
     struct BaseFrame: Sendable {
@@ -445,10 +550,16 @@ nonisolated enum WizardPreviewComposite {
         return image
     }
 
+    /// The source window `fitSpec` draws from.
+    private static func fitWindow(scene: Scene, options: WizardOptions) -> FreeCropRect {
+        let framing = options.requestedFraming
+        return FocusFrame.sourceWindow(framing.subject == .layout ? FreeCropRect() : framing.focusFrame ?? FreeCropRect(),
+                                       contentBox: scene.contentBox)
+    }
+
     private static func fitSpec(_ input: Input, frame: CGImage, canvas: CGSize) -> FitSpec {
         let framing = input.options.requestedFraming
-        return FitSpec(sourceWindow: FocusFrame.sourceWindow(framing.subject == .layout ? FreeCropRect() : framing.focusFrame ?? FreeCropRect(),
-                contentBox: input.scene.contentBox),
+        return FitSpec(sourceWindow: fitWindow(scene: input.scene, options: input.options),
             sourceSize: CGSize(width: frame.width, height: frame.height),
             destination: CGRect(origin: .zero, size: canvas), canvasSize: canvas,
             fit: framing.fit, feather: framing.feather, blur: framing.blur)
@@ -466,7 +577,7 @@ nonisolated enum WizardPreviewComposite {
             sourceSize = CGSize(width: width.doubleValue, height: height.doubleValue)
         }
         let framing = input.options.requestedFraming
-        guard framing.subject != .layout else { return nil }
+        guard framing.subject != .layout, sourceSize.width > 0, sourceSize.height > 0 else { return nil }
         var window = FocusFrame.sourceWindow(framing.focusFrame ?? FreeCropRect(), contentBox: input.scene.contentBox)
         var destination = CGRect(origin: .zero, size: canvas)
         var staticCrop = false
@@ -495,9 +606,21 @@ nonisolated enum WizardPreviewComposite {
             drawn = CGRect(x: destination.midX - size.width / 2, y: destination.midY - size.height / 2,
                 width: size.width, height: size.height)
         }
+        guard window.wFrac > 0, window.hFrac > 0 else { return nil }
         return CGRect(x: drawn.minX - window.xFrac / window.wFrac * drawn.width,
             y: drawn.minY - window.yFrac / window.hFrac * drawn.height,
             width: drawn.width / window.wFrac, height: drawn.height / window.hFrac)
+    }
+
+    /// The earliest of `candidates` at which the most `windows` (start, end)
+    /// are showing; nil when there are no candidates.
+    static func busiestMoment(_ candidates: [Double], windows: [(Double, Double)]) -> Double? {
+        var best: (time: Double, count: Int)?
+        for time in candidates {
+            let count = windows.filter { $0.0 <= time && time < $0.1 }.count
+            if best == nil || count > best!.count { best = (time, count) }
+        }
+        return best?.time
     }
 
     private static func containRect(source: CGSize, canvas: CGSize) -> CGRect {
@@ -525,8 +648,9 @@ nonisolated enum WizardPreviewComposite {
         case .original:
             let drawn = options == nil ? containRect(source: scene.sourceSize, canvas: canvas)
                 : CGRect(origin: .zero, size: canvas)
-            let source = options?.requestedFraming.focusFrame.map { FocusFrame.rect(FocusFrame.sourceWindow($0, contentBox: scene.contentBox)) }
-                ?? WizardPreviewFraming.full
+            // The window the frame is drawn from (fitSpec): the focus frame
+            // inside the content box, or the content box alone.
+            let source = options.map { FocusFrame.rect(fitWindow(scene: scene, options: $0)) } ?? WizardPreviewFraming.full
             cells = [Cell(source: source,
                 area: CGRect(x: drawn.minX / canvas.width, y: drawn.minY / canvas.height,
                     width: drawn.width / canvas.width, height: drawn.height / canvas.height),
@@ -537,10 +661,14 @@ nonisolated enum WizardPreviewComposite {
                           area: WizardPreviewFraming.full, person: scene.person, face: scene.faceRect)]
         case .cover(let face):
             // Match the same cover transform used to draw the base frame.
-            let source = scene.sourceSize
-            let drawn = options?.requestedFraming.fit == .blurredFill
-                ? CGRect(origin: .zero, size: canvas)
-                : coverRect(source: source, canvas: canvas, face: face)
+            if let options, options.requestedFraming.fit == .blurredFill {
+                // Blurred fill draws through fitSpec: the same window as
+                // .original, fitted below to its foreground.
+                cells = [Cell(source: FocusFrame.rect(fitWindow(scene: scene, options: options)),
+                              area: WizardPreviewFraming.full, person: scene.person, face: scene.faceRect)]
+                break
+            }
+            let drawn = coverRect(source: scene.sourceSize, canvas: canvas, face: face)
             let crop = CGRect(x: -drawn.minX / drawn.width, y: (drawn.maxY - canvas.height) / drawn.height,
                               width: canvas.width / drawn.width, height: canvas.height / drawn.height)
             cells = [Cell(source: crop, area: WizardPreviewFraming.full, person: scene.person, face: scene.faceRect)]
@@ -570,7 +698,9 @@ nonisolated enum WizardPreviewComposite {
             names.append(.init(key: key, name: person?.tagName ?? "Alex Morgan", role: person?.descriptor ?? "Guest",
                                position: person?.tagPosition))
             let source: CGRect
-            if case .original = scene.framing, options?.requestedFraming.focusFrame != nil {
+            if case .original = scene.framing, options?.requestedFraming.focusFrame != nil,
+               options?.requestedFraming.fit == .fill {
+                // A static focus frame is stretched into the canvas exactly.
                 source = cell.source
             } else { source = visibleSource(cell.source, frame: scene.sourceSize, canvas: rect.size) }
             let face = cell.face.map {
@@ -585,6 +715,8 @@ nonisolated enum WizardPreviewComposite {
 
     /// The drawn source rect in Core Graphics coordinates, clamped so cover never exposes an edge.
     static func coverRect(source: CGSize, canvas: CGSize, face: CGRect?) -> CGRect {
+        // A frame with no size yet must not turn the geometry into NaN.
+        let source = CGSize(width: max(1, source.width), height: max(1, source.height))
         let scale = max(canvas.width / source.width, canvas.height / source.height)
         let size = CGSize(width: source.width * scale, height: source.height * scale)
         let center = face.map { CGPoint(x: $0.midX, y: $0.midY) } ?? CGPoint(x: 0.5, y: 0.5)

@@ -176,8 +176,12 @@ struct WizardFixedOverlayTests {
         #expect(abs(box.minX - 0.2) < 0.0001 && abs(box.minY - 0.25) < 0.0001)
         let defaulted = WizardFixedOverlay.designBox(of: second)
         #expect(abs(defaulted.width - 0.6) < 0.0001 && abs(defaulted.height - 0.1) < 0.0001, "unset fractions use the defaults")
-        let image = WizardFixedOverlay.designBox(of: logo, aspect: 0.5)
+        let image = WizardFixedOverlay.designBox(of: logo, aspect: 0.5, canvasAspect: 1)
         #expect(abs(image.width - 0.2) < 0.0001 && abs(image.height - 0.1) < 0.0001 && abs(image.midY - 0.8) < 0.0001)
+        // On a 1080x1920 canvas a 0.2-wide image half as tall as wide is
+        // 108 px tall, 0.05625 of the canvas height.
+        let portrait = WizardFixedOverlay.designBox(of: logo, aspect: 0.5, canvasAspect: 1080.0 / 1920.0)
+        #expect(abs(portrait.height - 0.05625) < 0.0001 && abs(portrait.midY - 0.8) < 0.0001)
 
         var edits = OverlayEdits()
         edits.text(0) { $0.alignment = "left" }

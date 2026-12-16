@@ -1142,10 +1142,12 @@ actor MultitrackRenderer {
         // Wizard's extraction does, so B-roll or layout boundaries never
         // change paging or the input-limit fallback; segments take their
         // slice. Builder documents keep planning per segment.
+        // Where the placed overlays (a title) sit, for "Move each phrase".
+        let phraseBands = CaptionPhraseLayout.bands(of: document)
         let cutCaptions: [CutCaptionPlan]? = if let wizardCaptions {
             try await planCutCaptions(Self.captionCuts(clips), document: document, scenes: scenes, database: database,
                 captionLanguage: captionLanguage, captionRenderers: captionRenderers,
-                wizardCaptions: wizardCaptions,
+                wizardCaptions: wizardCaptions, phraseBands: phraseBands,
                 captionStyle: captionProfile.captions.applyingSharedStyle(profile.textStyles ?? []),
                 captionEvidence: captionEvidence, emit: emit)
         } else { nil }
@@ -1265,7 +1267,7 @@ actor MultitrackRenderer {
                                          scratch: scratch, database: database,
                                          captionLanguage: captionLanguage,
                                          captionRenderers: captionRenderers, wizardCaptions: wizardCaptions,
-                                         cutCaptions: cutCaptions, dubCaptions: dubCaptions,
+                                         cutCaptions: cutCaptions, dubCaptions: dubCaptions, phraseBands: phraseBands,
                                          captionCache: captionCache, captionEvidence: captionEvidence,
                                          dedupe: segmentDedupe,
                                          captionStyle: captionProfile.captions.applyingSharedStyle(profile.textStyles ?? []),
@@ -2674,11 +2676,10 @@ actor MultitrackRenderer {
     private static func captionSetup(document: TimelineDocument, profile: BrandProfile)
         -> (profile: BrandProfile, language: String?, renderers: CaptionRendererSet, placement: WizardCaptionPlacement?) {
         let captionProfile = document.captionStyleID.map { profile.withCaptionStyle(id: $0) } ?? profile
-        let captionLanguage: String? = if let language = document.captionLanguage {
-            language.isEmpty ? nil : language
-        } else {
-            profile.captionLanguages.first
-        }
+        // Captions are in the language heard: the dub's when the timeline is
+        // dubbed, otherwise the video's own spoken language (nil reads the
+        // original transcript). Never a profile default or a translation.
+        let captionLanguage = Self.captionLanguage(document)
         let captionSafeArea = document.captionSafeAreaOnly == true
             ? PlatformSafeArea.resolve(platforms: document.captionSafeAreaPlatforms ?? document.renderSettings.platformSafeArea.platforms,
                                        aspectRatio: document.renderSettings.aspectRatio)
@@ -2705,7 +2706,9 @@ actor MultitrackRenderer {
         guard let placement = setup.placement else { return ([], setup.renderers) }
         let plans = try await planCutCaptions(Self.captionCuts(Self.resolveClips(document: document, scenes: scenes)),
             document: document, scenes: scenes, database: database, captionLanguage: setup.language, captionRenderers: setup.renderers,
-            wizardCaptions: placement, captionStyle: setup.renderers.base.style,
+            wizardCaptions: placement,
+            phraseBands: CaptionPhraseLayout.bands(of: document),
+            captionStyle: setup.renderers.base.style,
             captionEvidence: CaptionSpeakerEvidenceMemo(database: database), emit: emit)
         return (plans.flatMap(\.overlays), setup.renderers)
     }
@@ -2829,13 +2832,19 @@ actor MultitrackRenderer {
         }
     }
 
-    /// A dubbed document's captions say the dub, unless the document's own
-    /// caption language is a different one.
+    /// A dubbed document's captions say the dub: captions are always in the
+    /// language heard (a stored caption language never translates them).
     nonisolated static func captionsFollowDub(_ document: TimelineDocument) -> Bool {
         guard let dub = document.dub, dub.enabled, document.dubLines?.isEmpty == false else { return false }
-        guard let language = document.captionLanguage, !language.isEmpty else { return true }
-        func base(_ code: String) -> String? { Locale(identifier: code).language.languageCode?.identifier }
-        return base(language) == base(dub.language)
+        return true
+    }
+
+    /// The language a document's captions are drawn in: the dub's on a
+    /// dubbed timeline, otherwise nil (the video's own spoken language). A
+    /// legacy stored `captionLanguage` never overrides it.
+    nonisolated static func captionLanguage(_ document: TimelineDocument) -> String? {
+        guard captionsFollowDub(document), let language = document.dub?.language, !language.isEmpty else { return nil }
+        return language
     }
 
     /// One cut's planned captions in timeline seconds; `complete` is false
@@ -2851,6 +2860,7 @@ actor MultitrackRenderer {
     /// Wizard's extraction), else from the transcript.
     private func planCutCaptions(_ cuts: [CaptionCut], document: TimelineDocument, scenes: [SceneRecord], database: Database, captionLanguage: String?,
                                  captionRenderers: CaptionRendererSet, wizardCaptions: WizardCaptionPlacement,
+                                 phraseBands: [CaptionPhraseLayout.Band] = [],
                                  captionStyle: CaptionStyle, captionEvidence: CaptionSpeakerEvidenceMemo,
                                  emit: @escaping @Sendable (String) -> Void) async throws -> [CutCaptionPlan] {
         let dub = await DubCaptions(document: document, scenes: scenes, database: database)
@@ -2896,7 +2906,9 @@ actor MultitrackRenderer {
                 position: position, language: captionLanguage ?? "",
                 speakerTurns: evidence.turns, speakerRows: evidence.rows, streamID: cut.originKey,
                 speakerPositions: speakerPositions)
-            let plan = try CaptionOverlayPlan.plan(pages: pages, style: captionStyle, styles: captionRenderers.styles)
+            // The pages are on the cut's own clock.
+            let plan = try CaptionOverlayPlan.plan(pages: pages, style: captionStyle, styles: captionRenderers.styles,
+                                                   bands: phraseBands.map { $0.shifted(by: -cut.start) })
             if plan.usedRevealFallback { emit("Captions: input limit reached; simplified word reveal or motion for this clip") }
             if plan.usedPageFallback { emit("Captions: over 400 inputs; using static page overlays for this clip") }
             plans.append(CutCaptionPlan(cut: cut, overlays: cut.timing.captions(plan.overlays).map { overlay in
@@ -2930,6 +2942,7 @@ actor MultitrackRenderer {
                                wizardCaptions: WizardCaptionPlacement? = nil,
                                cutCaptions: [CutCaptionPlan]? = nil,
                                dubCaptions: DubCaptions? = nil,
+                               phraseBands: [CaptionPhraseLayout.Band] = [],
                                captionCache: CaptionPNGCache,
                                captionEvidence: CaptionSpeakerEvidenceMemo,
                                dedupe: SegmentDedupe,
@@ -3038,7 +3051,8 @@ actor MultitrackRenderer {
         if cutCaptions != nil {
             plannedCaptions = cutOverlays
         } else {
-            let captionPlan = try CaptionOverlayPlan.plan(pages: captionPages, style: captionStyle, styles: captionRenderers.styles)
+            let captionPlan = try CaptionOverlayPlan.plan(pages: captionPages, style: captionStyle, styles: captionRenderers.styles,
+                                                          bands: phraseBands.map { $0.shifted(by: -segment.start) })
             if captionPlan.usedRevealFallback { emit("Captions: input limit reached; simplified word reveal or motion for this segment") }
             if captionPlan.usedPageFallback { emit("Captions: over 400 inputs; using static page overlays for this segment") }
             plannedCaptions = captionPlan.overlays

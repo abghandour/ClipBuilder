@@ -12,7 +12,7 @@ struct WizardFieldHelpTests {
         ("canvas", WizardFieldHelp.canvas), ("customSize", WizardFieldHelp.customSize),
         ("encodeQuality", WizardFieldHelp.encodeQuality), ("customCRF", WizardFieldHelp.customCRF),
         ("audio", WizardFieldHelp.audio), ("musicFolder", WizardFieldHelp.musicFolder),
-        ("onScreenText", WizardFieldHelp.onScreenText), ("captionLanguage", WizardFieldHelp.captionLanguage),
+        ("onScreenText", WizardFieldHelp.onScreenText),
         ("quality", WizardFieldHelp.quality),
         ("modelOverride", WizardFieldHelp.modelOverride), ("styleReference", WizardFieldHelp.styleReference),
         ("layouts", WizardFieldHelp.layouts), ("bumperIntro", WizardFieldHelp.bumperIntro),

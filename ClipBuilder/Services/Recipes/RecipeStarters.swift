@@ -22,16 +22,27 @@ nonisolated enum RecipeStarters {
     /// Every starter, for the gallery's Add Starter menu.
     static let names = ["Fight Highlights", "Fight Analysis", "Podcast · Rotating Talker", "Podcast · Split Screen",
                         "Training Cut", "Quote Card", "Dubbed to English", "Fighter Hype", "Teaser",
-                        "Press Conference", "Clean Interview Cut", "Square Feed Post", "Landscape YouTube Clip"]
+                        "Press Conference", "Clean Interview Cut", "Square Feed Post", "Landscape YouTube Clip",
+                        talkingHeadName]
+
+    /// The Talking Head starter: added only by hand (Add Starter, or Add
+    /// Talking Head Recipe for a Talking Head video), never seeded.
+    static let talkingHeadName = "Talking Head · Captions + Title"
 
     /// The Add Starter menu: starters grouped by kind, in this order.
     static var menuSections: [(kind: String, names: [String])] {
-        let kinds = ["Fight", "Training", "Podcast", "Interview"]
+        let kinds = ["Fight", "Training", "Podcast", "Interview", VideoRecipes.talkingHeadKind]
         let all = names.compactMap { recipe(named: $0) }
         return kinds.compactMap { kind in
-            let inKind = all.filter { $0.kind == kind }.map(\.name)
+            let inKind = all.filter { $0.matches(kind: kind) }.map(\.name)
             return inKind.isEmpty ? nil : (kind, inKind)
         }
+    }
+
+    /// The starters made for videos of `type`, in menu order.
+    static func names(for type: VideoType) -> [String] {
+        let kind = VideoRecipes.kind(for: type)
+        return names.filter { recipe(named: $0)?.matches(kind: kind) == true }
     }
 
     /// The starters the current set gives a domain.
@@ -67,15 +78,26 @@ nonisolated enum RecipeStarters {
     /// starter to another never leaves the first one's dub, intro, strike
     /// effects, name tags or framing behind.
     static let baseline: [String: JSONSetting] = [
-        "framing": framing(Framing()), "dubLanguage": .string(""), "captionLanguage": .null,
+        "framing": framing(Framing()), "dubLanguage": .string(""),
         "nameTags": .bool(false), "includeIntroBumper": .bool(false), "removeFillerWords": .bool(false),
         "strikeHighlights": .bool(false), "strikeImpactFreeze": .null, "strikeSlowMotion": .null,
         "strikeFlash": .bool(false), "drawnPauses": .bool(false), "captionPosition": .null,
+        "fixedOverlayEnabled": .bool(false), "captionStyleID": .null,
+        "trimEdges": .null, "overlayTextLanguage": .null, "dubLanguages": .null,
     ]
 
-    static func recipe(named name: String, now: Date = Date()) -> VideoRecipe? {
+    /// Every starter dubs into the project's languages with lip sync
+    /// (docs/Dub-All-Recipes-Plan.md), except one that mutes the source. `dubSnapshot` is the list written
+    /// for older builds, which do not follow the project: the profile's dub
+    /// languages when a profile adds it. A starter that names its own
+    /// language (Dubbed to English) keeps it as the snapshot.
+    static func recipe(named name: String, now: Date = Date(),
+                       dubSnapshot: [String] = [DubLanguageChoices.defaultLanguage]) -> VideoRecipe? {
         guard var recipe = ownSettings(named: name, now: now) else { return nil }
-        recipe.settings = baseline.merging(recipe.settings) { _, own in own }
+        let settings = baseline.merging(recipe.settings) { _, own in own }
+        // A music-only starter (Fighter Hype) mutes the speech: nothing to dub.
+        recipe.settings = RecipeDubAll.mutesSource(settings) ? settings
+            : RecipeDubAll.applying(settings, snapshot: dubSnapshot)
         return recipe
     }
 
@@ -149,7 +171,7 @@ nonisolated enum RecipeStarters {
                 settings: [
                     "renderSettings": portrait, "formatPreset": .string("podcast"),
                     "framing": framing(Framing(subject: .speakerFocus)),
-                    "dubLanguage": .string("en-US"), "captionLanguage": .string("en"),
+                    "dubLanguage": .string("en-US"),
                     "addCaptions": .bool(true), "enableTextOverlays": .bool(false),
                     "useMusic": .bool(false), "muteSource": .bool(false), "targetDurationSeconds": .number(45),
                 ],
@@ -205,6 +227,24 @@ nonisolated enum RecipeStarters {
                     "useMusic": .bool(false), "muteSource": .bool(false), "targetDurationSeconds": .number(45),
                 ],
                 asks: ["targetDurationSeconds"], createdAt: now)
+        case talkingHeadName:
+            return VideoRecipe(id: id, name: name, kind: VideoRecipes.talkingHeadKind,
+                description: "One person to camera, the whole clip: word-by-word captions with the spoken word in red, small connecting words, each phrase in its own place, and an AI title for the first seconds.",
+                settings: [
+                    "renderSettings": portrait, "formatPreset": .string("podcast"),
+                    "framing": framing(Framing(subject: .centerStage)),
+                    "targetDurationSeconds": .null, "trimEdges": .bool(true), "removeFillerWords": .bool(false),
+                    "useBRoll": .bool(false), "useMusic": .bool(false), "muteSource": .bool(false),
+                    "nameTags": .bool(false), "includeWatermark": .bool(false), "transitionChoice": .string("cut"),
+                    "addCaptions": .bool(true), "enableTextOverlays": .bool(false),
+                    "captionStyleID": .string(CaptionPresets.talkingHeadID.uuidString),
+                    "fixedOverlayEnabled": .bool(true),
+                    "fixedOverlayTemplate": .string(OverlayTemplateStore.talkingHeadTitleName),
+                    "fixedOverlayStart": .number(0), "fixedOverlayDuration": .number(3.5),
+                    // Captions move clear of the title; the title never moves for them.
+                    "fixedOverlayAvoidOverlap": .bool(false),
+                ],
+                createdAt: now)
         case "Landscape YouTube Clip":
             return VideoRecipe(id: id, name: name, kind: "Podcast",
                 description: "A 16:9 clip for YouTube: the original framing, captions and name tags, a longer cut.",

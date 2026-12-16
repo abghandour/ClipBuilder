@@ -3,8 +3,25 @@ import Foundation
 /// Coverage comes from saved runs and content, never a visual-analysis timestamp.
 nonisolated enum AnalysisCoverage {
     /// Fight coverage is independent of visual/podcast pipeline versions.
+    /// The note older builds wrote on a cancelled scoring receipt for a
+    /// video that is not fight footage. Nothing was attempted, so such rows
+    /// are not scoring history (no receipt is written for the skip now).
+    static let unsupportedFightNote = "Video does not support fight scoring"
+
+    static func isTypeSkip(_ pass: AnalysisPassRecord) -> Bool {
+        pass.pass == .fightScore && pass.status == .cancelled && pass.note == unsupportedFightNote
+    }
+
+    /// True when the latest receipt of some pass kind did not complete. A
+    /// failure that a later attempt fixed is history, not unfinished work.
+    static func hasUnfinishedPasses(videoID: Int64, passes: [AnalysisPassRecord]) -> Bool {
+        var latest: [AnalysisPassRecord.Pass: AnalysisPassRecord.Status] = [:]
+        for pass in passes where pass.videoID == videoID && !isTypeSkip(pass) { latest[pass.pass] = pass.status }
+        return latest.values.contains { $0 != .completed }
+    }
+
     static func fightMessage(videoID: Int64, passes: [AnalysisPassRecord], legacyEvents: [FightEventRecord]) -> String {
-        let rows = passes.filter { $0.videoID == videoID }
+        let rows = passes.filter { $0.videoID == videoID && !isTypeSkip($0) }
         var parts: [String] = []
         for pass in [AnalysisPassRecord.Pass.fightScore, .strikePose] {
             let matching = rows.filter { $0.pass == pass }
@@ -50,12 +67,15 @@ nonisolated enum AnalysisCoverage {
 
     nonisolated enum Action: Equatable, Sendable {
         case analyze, runExchanges, setType
+        /// A transcript-only type (Talking Head) needs only its transcript.
+        case transcribe
 
         var title: String {
             switch self {
             case .analyze: "Analyze"
             case .runExchanges: "Run exchanges"
             case .setType: "Set type"
+            case .transcribe: "Transcribe"
             }
         }
     }
@@ -74,7 +94,12 @@ nonisolated enum AnalysisCoverage {
         let qaCount = scenes.count { $0.videoID == video.id && (activeRun == nil || $0.runID == activeRun?.id) && !$0.ignored && $0.tags.contains("q&a") }
         let pipeline = AISettingsJSON.decode(AnalysisRunSettings.self, latest?.settingsJSON)?.pipeline
         let state: State
-        if latest == nil {
+        if video.type?.transcriptOnly == true {
+            // Only the transcript is analyzed, so a usable one is up to date
+            // with or without a run, including a run from before the video
+            // was re-typed.
+            state = transcriptCount > 0 && transcriptUsable ? .upToDate : .needsAnalysis
+        } else if latest == nil {
             state = transcriptCount > 0 ? .transcriptOnly : .needsAnalysis
         } else if video.type == nil && qaCount == 0 {
             // A run exists and the type is still unknown: the classifier
@@ -83,7 +108,7 @@ nonisolated enum AnalysisCoverage {
             state = .untyped
         } else if typeChanged(run: latest, type: video.type) {
             state = .outdated(stage: typeChangedStage)
-        } else if video.type?.usesPodcastPass == true && qaCount == 0 {
+        } else if video.type?.usesPodcastPass == true && qaCount == 0 && !exchangesCompleted(run: latest, passes: passes) {
             state = .missingExchanges
         } else if video.type?.usesPodcastPass == true, exchangesFromOtherTranscript(run: latest, transcriptKey: transcriptKey) {
             state = .outdated(stage: "Podcast exchanges")
@@ -94,11 +119,21 @@ nonisolated enum AnalysisCoverage {
         }
         return Report(qaCount: qaCount, hasTranscript: transcriptCount > 0, transcriptUsable: transcriptUsable, hasRun: latest != nil,
                       latestPipeline: pipeline,
-                      unfinishedWork: hasCheckpoint || passes.contains { $0.videoID == video.id && $0.status != .completed },
+                      // A transcript-only file (Talking Head) never resumes an analysis.
+                      unfinishedWork: video.type?.transcriptOnly != true
+                          && (hasCheckpoint || hasUnfinishedPasses(videoID: video.id, passes: passes)),
                       sameAsActive: duplicateOf.map { $0.id == activeRun?.id }, ranAs: runType(latest), state: state)
     }
 
     static let typeChangedStage = "Type changed"
+
+    /// The run's own exchanges receipt completed: a Q&A pass that found no
+    /// exchanges is done, as `AnalysisDuplicates.missingPasses` counts it,
+    /// not missing. Receipts are in write order, so the last one is current.
+    static func exchangesCompleted(run: AnalysisRun?, passes: [AnalysisPassRecord]) -> Bool {
+        guard let run, let runKey = run.runKey else { return false }
+        return passes.last { $0.videoID == run.videoID && $0.pass == .exchanges && $0.runKey == runKey }?.status == .completed
+    }
 
     /// The type the run was captured as, when its request recorded one.
     static func runType(_ run: AnalysisRun?) -> VideoType? {
@@ -122,8 +157,9 @@ nonisolated enum AnalysisCoverage {
         return runKey != transcriptKey
     }
 
-    static func action(for state: State) -> Action? {
-        switch state {
+    static func action(for state: State, type: VideoType? = nil) -> Action? {
+        if type?.transcriptOnly == true { return state == .upToDate ? nil : .transcribe }
+        return switch state {
         case .upToDate: nil
         case .needsAnalysis, .transcriptOnly: .analyze
         case .missingExchanges: .runExchanges
@@ -133,7 +169,10 @@ nonisolated enum AnalysisCoverage {
     }
 
     static func message(for state: State, type: VideoType?) -> String {
-        switch state {
+        if let type, type.transcriptOnly, state != .upToDate {
+            return "A \(type.label.lowercased()) video is only transcribed, and this one has no usable transcript yet. Choose Transcribe to make one."
+        }
+        return switch state {
         case .upToDate:
             "Analysis is up to date."
         case .needsAnalysis:
@@ -158,8 +197,12 @@ nonisolated enum AnalysisCoverage {
 
     /// A state alone cannot distinguish an old pass from a current pass with no candidates.
     static func message(for report: Report, type: VideoType?) -> String {
+        if type?.transcriptOnly == true { return message(for: report.state, type: type) }
         if report.sameAsActive == true { return "Up to date, same settings." }
         if report.state == .outdated(stage: typeChangedStage) { return typeChangedMessage(ran: report.ranAs, now: type) }
+        if report.state == .upToDate, type?.usesPodcastPass == true, report.qaCount == 0 {
+            return "Analysis is up to date. Its Q&A pass ran and found no exchanges."
+        }
         if report.state == .missingExchanges,
            (report.latestPipeline ?? 0) >= AnalysisPipeline.current(for: type) {
             return "No exchanges were found for this \(type?.label.lowercased() ?? "recording"). Choose Run exchanges to try podcast exchanges again."

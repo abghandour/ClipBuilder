@@ -100,6 +100,8 @@ extension AppStore {
                     try await requireProjectRecognizers(languages: ProjectLanguages(spoken: ProjectLanguageResolver.unique(needed)))
                     guard generation == profileGeneration, self.database === database else { throw CancellationError() }
                 } catch {
+                    // A profile switch already reset the bar for the new profile.
+                    guard generation == profileGeneration else { return }
                     isPipelineRunning = false
                     pipelineStage = "stopped"
                     appendLog(\.pipelineLog, [error.userMessage])
@@ -312,8 +314,12 @@ extension AppStore {
                     let storedScenes = (try? await database.fetchScenes(
                         videoID: current.id, projectID: pipelineProjectID
                     )) ?? []
+                    // The project's dub languages as the pipeline started, for a look that follows them.
                     var wizard = Self.wizardOptionsFromForm(transcriptsAvailable: transcriptsAvailable,
-                                                            profileDubLanguage: editingDefaults.footage.dubLanguage, log: log)
+                                                            profileDubLanguages: editingDefaults.footage.profileDubLanguages,
+                                                            projectLanguages: languages,
+                                                            spoken: runSpokenLanguages(videos: [current], languages: languages),
+                                                            log: log)
                     wizard.projectID = pipelineProjectID
                     wizard.accountBenchmarks = igBenchmarks
                     // The pipeline's selected videos own its source scope, even
@@ -414,6 +420,9 @@ extension AppStore {
             }
 
             await refreshAllNow()
+            // After a profile switch the bar, prompts and results belong to
+            // the new profile, which may run a pipeline of its own.
+            guard generation == profileGeneration else { return }
             swallowPrompts()
             if Task.isCancelled {
                 pipelineStage = "stopped"
@@ -441,7 +450,8 @@ extension AppStore {
     /// and the pipeline sheet. The running pipeline supplies its own per-video
     /// source scope, Automatic workflow, and critique choice.
     static func wizardOptionsFromForm(transcriptsAvailable: Bool, defaults: UserDefaults = .standard,
-                                      profileDubLanguage: String? = nil,
+                                      profileDubLanguages: [String] = [],
+                                      projectLanguages: ProjectLanguages? = nil, spoken: [String] = [],
                                       log: (String) -> Void = { _ in }) -> WizardOptions {
         WizardDefaults.migrateLegacy(defaults: defaults)
         let copied = AISettingsJSON.decode(WizardOptions.self, defaults.string(forKey: AISettingsPreferences.snapshotKey))
@@ -501,15 +511,32 @@ extension AppStore {
         step2.pinnedOverlayTemplate = defaults.string(forKey: "wizard.pinnedOverlayTemplate").flatMap { $0.isEmpty ? nil : $0 }
         step2.overlayAnimation = defaults.string(forKey: "wizard.overlayAnimation").flatMap { $0.isEmpty ? nil : $0 }
         step2.overlayPlacement = defaults.string(forKey: "wizard.overlayPlacement").flatMap { $0.isEmpty ? nil : $0 }
-        step2.captionLanguage = defaults.string(forKey: "wizard.captionLanguage").flatMap { $0.isEmpty ? nil : $0 }
-        step2.dubLanguage = (defaults.string(forKey: "wizard.dubLanguage") ?? profileDubLanguage)
-            .flatMap { $0.isEmpty ? nil : $0 }
+        // "wizard.captionLanguage" is never read: captions follow the spoken language.
+        step2.captionLanguage = nil
+        let storedDub = defaults.string(forKey: "wizard.dubLanguage")
+        let profileList = LanguageTarget.cleaned(profileDubLanguages)
+        step2.dubLanguage = (storedDub ?? profileList.first).flatMap { $0.isEmpty ? nil : $0 }
+        // Several dub languages: the list, laid over the one language; the
+        // profile's list when the wizard never chose one.
+        if let single = step2.dubLanguage {
+            let json = defaults.string(forKey: WizardDubLanguagesStorage.key)
+                ?? (storedDub == nil && profileList.count > 1 ? WizardDubLanguagesStorage.encode(profileList) : nil)
+            let list = WizardDubLanguagesStorage.resolved(json: json, single: single)
+            step2.dubLanguages = list
+            step2.dubLanguage = list.first
+        }
+        step2.dubLanguagesFrom = step2.dubLanguage != nil
+            && LanguageTarget.followsProject(defaults.string(forKey: "wizard.dubLanguagesFrom")) ? LanguageTarget.fromProject : nil
         step2.lipSync = step2.dubLanguage != nil && defaults.bool(forKey: "wizard.lipSync") ? true : nil
         step2.useBRoll = defaults.object(forKey: "wizard.useBRoll") == nil || defaults.bool(forKey: "wizard.useBRoll")
         step2.brollInstructions = defaults.string(forKey: "wizard.brollInstructions") ?? ""
         var options = WizardOptions.merge(step1: step1, step2: step2, base: base)
         options.readBumperDefaults(defaults)
         WizardExpressExtras.apply(to: &options, defaults: defaults)
+        // Following the project: its languages now, captured by the caller.
+        if let projectLanguages {
+            options = LanguageTarget.resolvingProjectDubs(options, project: projectLanguages, spoken: spoken)
+        }
         return options
     }
 

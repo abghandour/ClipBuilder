@@ -106,6 +106,9 @@ nonisolated enum TechniqueFrames {
             }
             pictures.append(who)
         }
+        // A boxed fighter no mark refers to has no picture; it must not make
+        // the whole-frame picture read as a close-up.
+        crops = crops.filter { pictures.contains($0.key) }
         let prompt = crops.isEmpty
             ? TechniqueAnalysis.pointPrompt(moment: moment, targets: targets, fighters: fighters)
             : TechniqueAnalysis.zoomPrompt(moment: moment, targets: targets, fighters: fighters, pictures: pictures)

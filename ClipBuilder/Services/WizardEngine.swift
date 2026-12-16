@@ -15,7 +15,9 @@ import Foundation
 //   House style / Lessons     distillation (task .distill)
 //   Builder pre-fill          plan → TimelineDocument for the Builder (shared podcast cuts
 //                             in Services/Wizard/WizardPodcastTimeline.swift)
-//   Assembly                  accepted plan → finished reel, persisted with its take link:
+//   Assembly                  accepted plan → finished reel(s), persisted with its take link;
+//                             assembleLanguages makes one version per LanguageTarget
+//                             (original first, one dub review for every language):
 //                             prepareAssembly (the editable document and burn-ins, no encode)
 //                             then renderPrepared; editorDocument (Open in Editor) stops after
 //                             prepareAssembly. The document records caption, brand, content-box,
@@ -25,7 +27,7 @@ import Foundation
 
 nonisolated struct WizardOptions: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
-        case dubLanguage, manualBRoll, lipSync
+        case dubLanguage, dubLanguages, dubLanguagesFrom, manualBRoll, lipSync
         case voiceOverBedLevel
         case removeFillerWords, drawnPauses, strikeHighlightStyle
         case strikeStats, strikeHighlights, strikeImpactFreeze, strikeSlowMotion, strikeFlash, strikeUnits, strikeSpeedCallouts, strikeGrapplingCard, strikeRoundCard
@@ -39,6 +41,7 @@ nonisolated struct WizardOptions: Codable, Sendable {
         case recipeID, recipeVersion
         case fixedOverlayEdits
         case fixedOverlayAvoidOverlap
+        case trimEdges, overlayTextLanguage
         case interviewZoomMoves
         case interviewCuts
         case interviewPunchIn
@@ -48,6 +51,8 @@ nonisolated struct WizardOptions: Codable, Sendable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(dubLanguage, forKey: .dubLanguage)
+        try c.encodeIfPresent(dubLanguages, forKey: .dubLanguages)
+        try c.encodeIfPresent(dubLanguagesFrom, forKey: .dubLanguagesFrom)
         try c.encodeIfPresent(lipSync, forKey: .lipSync)
         try c.encodeIfPresent(manualBRoll, forKey: .manualBRoll)
         try c.encodeIfPresent(strikeStats, forKey: .strikeStats)
@@ -127,6 +132,8 @@ nonisolated struct WizardOptions: Codable, Sendable {
         try c.encodeIfPresent(requestedFraming, forKey: .framing)
         try c.encodeIfPresent(fixedOverlayEdits, forKey: .fixedOverlayEdits)
         try c.encodeIfPresent(fixedOverlayAvoidOverlap, forKey: .fixedOverlayAvoidOverlap)
+        try c.encodeIfPresent(trimEdges, forKey: .trimEdges)
+        try c.encodeIfPresent(overlayTextLanguage, forKey: .overlayTextLanguage)
         try c.encodeIfPresent(fixedOverlayTemplate, forKey: .fixedOverlayTemplate)
         try c.encodeIfPresent(fixedOverlayStart, forKey: .fixedOverlayStart)
         try c.encodeIfPresent(fixedOverlayDuration, forKey: .fixedOverlayDuration)
@@ -157,10 +164,39 @@ nonisolated struct WizardOptions: Codable, Sendable {
     var captionStyleID: String?
     var captionLanguage: String?
     var dubLanguage: String?
+    /// Every dub language Generate makes (docs/Talking-Head-Plan.md, phase 2):
+    /// one render per language plus the original. Nil reads the single
+    /// `dubLanguage`. Each language's render gets a copy with this nil and
+    /// `dubLanguage` set (`LanguageTarget.options(for:)`).
+    var dubLanguages: [String]?
+    /// "project": the run dubs into its project's languages, resolved when
+    /// Generate starts (`LanguageTarget.resolvingProjectDubs`); `dubLanguages`
+    /// is then the snapshot older builds read. Nil is the fixed list.
+    var dubLanguagesFrom: String?
+    /// The dub languages this run asks for, cleaned and in order.
+    var effectiveDubLanguages: [String] {
+        LanguageTarget.cleaned(dubLanguages ?? [dubLanguage].compactMap { $0 })
+    }
+    /// Set on every language's copy when the run renders any dub, so the
+    /// original cuts and pauses like its dubs and the versions match. Not saved.
+    var runIncludesDub = false
+    /// This render is a dub, or a language version of a run with one.
+    var dubbedRun: Bool {
+        runIncludesDub || dubLanguage.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+            || !(dubLanguages.map(LanguageTarget.cleaned) ?? []).isEmpty
+    }
     /// Re-time the speakers' mouths to the dub after the render (Sync Labs, paid); nil is off.
     var lipSync: Bool?
-    /// A dubbed reel is captioned in the dub's language; the caption choice only applies without a dub.
-    var effectiveCaptionLanguage: String? { dubLanguage.flatMap { $0.isEmpty ? nil : $0 } ?? captionLanguage }
+    /// Captions are in the language heard in this version (user rule
+    /// 2026-12-15): a dub's language, or nil for the original, whose captions
+    /// come from the spoken-language transcript. `captionLanguage` is stored
+    /// for older settings only and never changes captions.
+    var effectiveCaptionLanguage: String? {
+        dubLanguage.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+    }
+    /// The captions a preview draws: the original reel's, in the language
+    /// spoken in the video, never a dub's. Always nil.
+    var previewCaptionLanguage: String? { nil }
     var workflow: WizardWorkflow?
     var resolvedWorkflow: WizardWorkflow { workflow ?? .automatic }
     var muteSource = false
@@ -313,6 +349,11 @@ nonisolated struct WizardOptions: Codable, Sendable {
     /// Moves the design up or down clear of captions and other text on
     /// screen at the same time; nil leaves it where it was placed.
     var fixedOverlayAvoidOverlap: Bool?
+    /// Talking Head: cut the silence before the first word and after the
+    /// last (`TalkingHeadRange.trimmed`); nil leaves the clip whole.
+    var trimEdges: Bool?
+    /// The fixed overlay's words in a dub: "translate" or "original"; nil translates.
+    var overlayTextLanguage: String?
     /// A saved overlay template used as the watermark instead of the brand
     /// logo (faded, no boxes or effects, over the whole video). Only applies
     /// when `includeWatermark` is on.
@@ -608,7 +649,8 @@ actor WizardEngine {
     typealias CaptionTranslation = @Sendable (Int64, [TranscriptRow], String, Database) async throws -> Int
     private let translateCaptions: CaptionTranslation?
     private let captionOnDevice: TranscriptTranslator.InstalledTranslation
-    typealias DubReviewer = @Sendable (DubPreparation.Prepared, Int64?, String) async throws -> DubPreparation.Prepared
+    /// Every dub language of a run reviewed at once, with the overlay's translated words when new.
+    typealias DubReviewer = @Sendable ([DubPreparation.Prepared], DubOverlayTexts?, Int64?, String) async throws -> DubReviewOutcome
     private let reviewDub: DubReviewer?
     private let strikeHighlightContext: @Sendable (Database) async -> WizardStrikeHighlightContext
 
@@ -637,7 +679,14 @@ actor WizardEngine {
         if interpretRequest {
             options.highlightMaxCount = Self.podcastHighlightMaxCount(in: requestText) ?? options.highlightMaxCount
             let controls = WizardRequestParser.parse(requestText, tags: [], templates: []).request
-            if let kind = controls.highlightFraming { options.framing = Framing(subject: Framing.Subject.legacy(kind)) }
+            if let kind = controls.highlightFraming {
+                // Keep the rest of the request (pull back, moves, fit); the
+                // parsed shot becomes Speaker focus's shot.
+                var framing = options.requestedFraming
+                framing.subject = Framing.Subject.legacy(kind)
+                framing.speakerShot = Framing.speakerShots.contains(kind) ? kind : nil
+                options.framing = framing
+            }
             options.useBRoll = controls.useBRoll ?? options.useBRoll
         }
         options.formatPreset = ReelRecipe.podcastHighlights.id
@@ -646,11 +695,10 @@ actor WizardEngine {
             .filter { !$0.ignored }
         let videos = try await database.fetchVideos(projectID: options.projectID)
         var exchanges = scenes.filter { $0.tags.contains("podcast-exchange") }
-        if options.sourcesRestricted { exchanges = exchanges.filter { options.includesCopiedSource($0) } }
-        if !options.selectedRunIDs.isEmpty { exchanges = exchanges.filter { $0.runID.map(options.selectedRunIDs.contains) ?? false } }
-        if !options.sourcePeople.isEmpty {
-            let tags = Set(options.sourcePeople.map { "person:\($0)" })
-            exchanges = exchanges.filter { !tags.isDisjoint(with: $0.tags) }
+        // A podcast recording's sources are recordings: neutralizing cleared
+        // runs, people and scene picks, so only chosen recordings restrict.
+        if options.sourcesRestricted, !options.sourceVideoPaths.isEmpty {
+            exchanges = exchanges.filter { options.sourceVideoPaths.contains($0.videoPath) }
         }
         let ids = Set(exchanges.map(\.videoID))
         var eligible = videos.filter { ids.contains($0.id) }
@@ -680,7 +728,7 @@ actor WizardEngine {
         let roster = try await database.fetchVideoPeople(videoID: video.id)
         let framingContext = FramingContext(video: evidence?.video ?? video, range: 0...video.duration,
             canvasAspect: options.renderSettings.aspectRatio, roster: roster, turns: evidence?.turns ?? turns,
-            hasBRoll: options.useBRoll && scenes.contains { $0.videoID != video.id })
+            hasBRoll: options.requestsBRollBreaks && scenes.contains { $0.videoID != video.id })
         let explicitSubject = options.requestedFraming.subject
         // Candidates still carry a recipe kind; a layout request is the grid kind for them.
         let explicitRecipe: CropRecipe.Kind? = explicitSubject == .auto ? nil
@@ -1600,7 +1648,7 @@ actor WizardEngine {
         \(researchJSON)\(buzzBlock)
 
         ## Available Scenes
-        \(videoTypes.isEmpty ? "" : "Scenes are annotated with their source video's type (fight, training, interview, recap, other) — match the footage to the reel's intent: fight/recap footage for action reels, interview footage for talking moments, and don't pass off training footage as a real fight.\n")\(sceneList)\(subjectsBlock)\(topicBlock)\(cleanupBlock)
+        \(videoTypes.isEmpty ? "" : "Scenes are annotated with their source video's type (fight, training, interview, talking_head, podcast, screen, recap, other) — match the footage to the reel's intent: fight/recap footage for action reels, interview, talking_head and podcast footage for talking moments, and don't pass off training footage as a real fight.\n")\(sceneList)\(subjectsBlock)\(topicBlock)\(cleanupBlock)
 
         \(screenCropBlock)
         \(tasteRubricBlock)## Training Signals (CRITICAL — what this user has taught you)
@@ -1779,6 +1827,7 @@ actor WizardEngine {
             if let rawLayout = clipObject["layout"] as? String,
                let layout = allowedLayouts[rawLayout.trimmingCharacters(in: .whitespaces).lowercased()] {
                 let prefix = layout.name.lowercased() + "/"
+                let ownCrop = screenCrop
                 if screenCrop?.lowercased().hasPrefix(prefix) != true { screenCrop = layout.references.first }
                 var usedAreas = Set<String>()
                 if let own = screenCrop { usedAreas.insert(String(own.dropFirst(prefix.count)).lowercased()) }
@@ -1808,6 +1857,12 @@ actor WizardEngine {
                                                         end: areaEnd.rounded(toPlaces: 2)))
                 }
                 layoutName = areaClips.isEmpty ? nil : layout.name
+                // A layout with no usable areas falls back to a plain clip; it
+                // must not keep the layout's half-frame area as its crop,
+                // whether this pass chose it or the model named it.
+                if areaClips.isEmpty {
+                    screenCrop = ownCrop?.lowercased().hasPrefix(prefix) == true ? nil : ownCrop
+                }
             }
             clips.append(WizardPlanClip(sceneID: sceneID,
                                         start: start,
@@ -1828,7 +1883,10 @@ actor WizardEngine {
         // repetition isn't trimmed away. One replay per reel.
         var expanded: [WizardPlanClip] = []
         var replayUsed = false
-        for clip in clips {
+        for var clip in clips {
+            // Only the first replay expands; later ones become plain clips so
+            // pacing, beat sync and filler cuts do not treat them as pairs.
+            if clip.replay, replayUsed { clip.replay = false }
             expanded.append(clip)
             if clip.replay, !replayUsed {
                 replayUsed = true
@@ -1936,12 +1994,14 @@ actor WizardEngine {
     func run(options: WizardOptions,
              profile: BrandProfile,
              database: Database,
+             languages: [LanguageTarget]? = nil,
              emit: @escaping @Sendable (String) -> Void) async {
         let options = options.neutralized(for: ReelRecipe.recipe(id: options.formatPreset) ?? .custom)
         await AIRunCapture.context.withValue(AIRunCapture.current ?? AIRunCapture()) {
         await RenderContext.$settings.withValue(options.renderSettings) {
             do {
-                try await runAutomatic(options: options, profile: profile, database: database, emit: emit)
+                try await runAutomatic(options: options, profile: profile, database: database,
+                                       languages: languages, emit: emit)
                 emit("DONE:ok")
             } catch is CancellationError {
                 emit("Cancelled.")
@@ -2443,7 +2503,18 @@ actor WizardEngine {
 
                 Produce a corrected COMPLETE plan (same JSON schema as above) that fixes every finding — keep what already worked.
                 """
-                if let retry = try? await requestPlan(retryPrompt), let retryPlan = retry.plan {
+                // Stop during the re-plan must not keep the rejected plan.
+                let retry: (plan: WizardPlan?, response: String)?
+                do { retry = try await requestPlan(retryPrompt) } catch {
+                    if error is CancellationError || Task.isCancelled {
+                        // The record shows the stopped attempt, not the last run's.
+                        recorder.accept(nil)
+                        saveRecord()
+                        throw CancellationError()
+                    }
+                    retry = nil
+                }
+                if let retry, let retryPlan = retry.plan {
                     let retryReport = ReelQualityGate.evaluatePlan(retryPlan, scenes: inputs.sceneMap,
                                                                   options: selectionOptions)
                     let retryFindings = WizardPlanRules.templateAdherenceFindings(retryPlan, options: options)
@@ -2537,11 +2608,12 @@ actor WizardEngine {
             let next = plan.clips[index + 1]
             let isReplayPair = next.sceneID == clip.sceneID
                 && abs(next.start - clip.start) < 0.01 && next.speed < 1
-            guard !isReplayPair, !clip.replay, clip.layout == nil,
+            // A filler-word join is not a cut: trimming it would eat speech.
+            guard !isReplayPair, !clip.replay, clip.layout == nil, next.continuesPrevious != true,
                   clip.speakerIntroductions.isEmpty else { continue }
 
-            guard let beat = beats.min(by: { abs($0 - boundary) < abs($1 - boundary) }),
-                  abs(beat - boundary) <= tolerance, abs(beat - boundary) > 0.02 else { continue }
+            guard let beat = WizardPlanRules.beatSnapTarget(boundary: boundary, beats: beats,
+                                                            tolerance: tolerance) else { continue }
             let delta = beat - boundary
             let newEnd = clip.end + delta * clip.speed
             let sceneEnd = sceneMap[clip.sceneID]?.endTime ?? newEnd
@@ -2653,6 +2725,9 @@ actor WizardEngine {
             recorder.accept(nil)
             throw AIError.unusableResponse("The planner did not return a candidates array.")
         }
+        var editorialOptions = options
+        editorialOptions.enableTextOverlays = true
+        editorialOptions.pinnedOverlayTemplate = nil
         let validated = candidates.compactMap { raw -> WizardPlan? in
             guard var plan = validatePlan(raw, scenes: inputs.sceneMap, musicNames: [], options: options,
                 podcastSentenceEnds: inputs.podcastSentenceEnds,
@@ -2661,6 +2736,11 @@ actor WizardEngine {
                 plan.rationale = reason
             }
             plan.provenance = reply.provenance
+            // Same pinned words and automatic introductions as makePlan.
+            plan = WizardPlanRules.enforcePinnedOverlays(plan, options: editorialOptions)
+            plan = WizardPlanRules.addAutomaticLowerThirds(plan, options: editorialOptions, people: inputs.people,
+                                                           sceneMap: inputs.sceneMap,
+                                                           speakerTurns: inputs.podcastSpeakerTurns)
             return WizardSelectionRules.snapshot(plan, scenes: inputs.scenes)
         }
         let plans = Array(WizardPlanRules.candidatesWithoutOverlap(validated).prefix(count))
@@ -2671,12 +2751,9 @@ actor WizardEngine {
         emit("Kept \(plans.count) candidates from \(candidates.count) proposals after validation and overlap checks.")
         try Task.checkCancellation()
         let batch = UUID().uuidString
-        var takes: [WizardSelectionTake] = []
-        for (index, plan) in plans.enumerated() {
-            try Task.checkCancellation()
-            takes.append(try await database.recordWizardTake(projectID: projectID, options: options.step1,
-                plan: plan, miniBatch: batch, fallbackName: "Candidate \(index + 1)"))
-        }
+        // One transaction: a failure never leaves part of the batch saved.
+        let takes = try await database.recordWizardTakes(projectID: projectID, options: options.step1,
+            plans: plans.enumerated().map { ($0.element, "Candidate \($0.offset + 1)") }, miniBatch: batch)
         return (batch, takes)
     }
 
@@ -2844,7 +2921,7 @@ actor WizardEngine {
                 : AIProvenance(provider: "local", model: "speaker-count", task: "framing", at: Date(),
                                fellBack: true, technique: "speaker-count")
             try Task.checkCancellation()
-            try await database.updateWizardSelectionTakePlan(id: exchange.id, plan: result[index].plan)
+            try await database.updateWizardSelectionTakeFraming(id: exchange.id, plan: result[index].plan)
             emit("Camera focus: \(kind.label(type: exchange.type)) — \(choice?.reason ?? "chosen by rule (the model did not answer)")")
         }
         return result
@@ -2860,6 +2937,7 @@ actor WizardEngine {
                   profile: BrandProfile, database: Database,
                   batchID: String? = nil, tagTextPrepared: Bool = false, preparedTagFields: [PersonTagField] = [],
                   deferFinish: Bool = false, pauseEligibilityOptions: WizardOptions? = nil,
+                  languages: [LanguageTarget]? = nil,
                   emit: @escaping @Sendable (String) -> Void,
                   renderPlan: (@Sendable (WizardPlan, WizardOptions) async throws -> Void)? = nil,
                   renderTake: (@Sendable (WizardSelectionTake, WizardOptions) async throws -> Void)? = nil,
@@ -2898,6 +2976,7 @@ actor WizardEngine {
                                                  profile: profile, database: database, batchID: batchID,
                                                  tagTextPrepared: tagTextPrepared, preparedTagFields: preparedTagFields,
                                                  deferFinish: deferFinish, pauseEligibilityOptions: eligibilityOptions,
+                                                 languages: languages,
                                                  emit: emit, renderPlan: renderPlan, editorSink: editorSink)
             }
         }
@@ -2958,7 +3037,7 @@ actor WizardEngine {
         do {
             let rows = try await database.fetchTranscripts(videoID: scene.videoID)
             let originals = WizardCaptionChoices.rowsNeedingTranslation(
-                originals: rows.filter { !$0.isTranslation && $0.language != target },
+                originals: rows.filter { !$0.isTranslation && !SameLanguageTranslations.isSame(target, spoken: $0.language) },
                 translations: rows.filter { $0.isTranslation && $0.language == target },
                 ranges: ranges, padding: 1)
             guard !originals.isEmpty else { return }
@@ -2992,7 +3071,7 @@ actor WizardEngine {
                          emit: @escaping @Sendable (String) -> Void) async throws -> [TranscriptSegment] {
         try Task.checkCancellation()
         if let language, !language.isEmpty,
-           try await database.originalTranscriptLanguage(videoID: videoID) != language,
+           try await !SameLanguageTranslations.isSame(language, spoken: database.originalTranscriptLanguage(videoID: videoID)),
            try await !database.hasTranscriptTranslation(videoID: videoID, language: language, start: start, end: end) {
             let originals = try await database.transcriptSegments(videoID: videoID, start: start, end: end)
             if !originals.isEmpty, await fallbacks.shouldLog(videoID: videoID, language: language) {
@@ -3009,6 +3088,7 @@ actor WizardEngine {
                                  profile: BrandProfile, database: Database,
                                  batchID: String? = nil, tagTextPrepared: Bool = false, preparedTagFields: [PersonTagField] = [],
                                  deferFinish: Bool = false, pauseEligibilityOptions: WizardOptions? = nil,
+                                 languages: [LanguageTarget]? = nil,
                                  emit rawEmit: @escaping @Sendable (String) -> Void,
                                  renderPlan: (@Sendable (WizardPlan, WizardOptions) async throws -> Void)? = nil,
                                  editorSink: (@Sendable (TimelineDocument) async throws -> Void)? = nil) async throws -> WizardReelBatch.Finish? {
@@ -3020,6 +3100,13 @@ actor WizardEngine {
         guard !selection.clips.isEmpty else {
             throw AIError.unusableResponse("Accept at least one proposed cut before rendering.")
         }
+        // One plan, one render per language (docs/Talking-Head-Plan.md,
+        // phase 2b). No targets: the one render this options asks for. The
+        // shared preparation below runs with the first target's options.
+        let askedTargets = LanguageTarget.ordered(languages ?? LanguageTarget.legacy(for: options))
+        let requested = options
+        options = LanguageTarget.options(requested, for: askedTargets[0],
+                                         runIncludesDub: askedTargets.contains(where: \.isDub))
         let recorder = LogRecorder()
         let emit: @Sendable (String) -> Void = { line in
             recorder.append(line)
@@ -3041,9 +3128,56 @@ actor WizardEngine {
             }
             let people = try await database.fetchPeople()
             let videoIDs = Set(ids.compactMap { sceneMap[$0]?.videoID })
+            // Never a dub into the language the reel is already spoken in
+            // (docs/Dub-All-Recipes-Plan.md): the run's options should have
+            // left it out, and this is the last guard before paid voices
+            // and lip sync.
+            // Read as the run's options were (`ProjectLanguageResolver.spokenLanguage`:
+            // the user's choice, the active transcript, detection, the
+            // project's one language), and one only when every source agrees.
+            // Only the clips heard count: a layout block's other areas are
+            // muted (`areaClips`), so their videos' languages are not the
+            // reel's and must not make it look mixed.
+            var spokenCodes = Set<String>()
+            var runLanguages: ProjectLanguages?
+            if askedTargets.contains(where: \.isDub) {
+                var project: ProjectRecord?
+                if let id = options.projectID { project = try await database.fetchProjects().first { $0.id == id } }
+                // The editing defaults the store resolves with (`AppStore.resolvedLanguages`).
+                var resolving = profile
+                resolving.editing = editing
+                let languages = ProjectLanguageResolver.resolve(project: project?.languages, profile: resolving)
+                runLanguages = languages
+                let audibleVideoIDs = Set(selection.clips.compactMap { sceneMap[$0.sceneID]?.videoID })
+                spokenCodes = Set(try await database.runSpokenLanguages(videoIDs: audibleVideoIDs.sorted(), project: languages))
+            }
+            let kept = LanguageTarget.droppingSpoken(askedTargets, spokenCodes: spokenCodes)
+            for code in kept.dropped {
+                emit("\(DubLanguageChoices.languageName(code)): not dubbed or lip-synced, the reel is already spoken in it")
+            }
+            var keptTargets = kept.targets
+            // Muted source sound leaves no speech to dub: each dub could only
+            // fail after its paid preparation. The original renders.
+            if requested.muteSource, keptTargets.contains(where: \.isDub) {
+                emit("Dub: skipped, this reel mutes the source sound, so there is no speech to dub")
+                keptTargets = [.native]
+            }
+            let targets = keptTargets
+            let runIncludesDub = targets.contains(where: \.isDub)
+            let targetOptions = targets.map { LanguageTarget.options(requested, for: $0, runIncludesDub: runIncludesDub) }
+            options = targetOptions[0]
             let fightResearch = options.useFightResearch
                 ? try await database.fetchFightResearch().filter { videoIDs.contains($0.videoID) } : []
-            let originalTiming = WizardStrikePauses.contactsRequested(options) ? pauseEligibilityOptions : nil
+            // A rough cut times its pauses from the final reel's options when
+            // it has contact pauses or saved drawings that pause it.
+            var drawingsBySource: [String: [Telestration]]?
+            var pausesRequested = WizardStrikePauses.contactsRequested(options)
+            if !pausesRequested, pauseEligibilityOptions != nil, options.drawnPauses != false {
+                let found = try await WizardStrikePauses.drawings(plan: selection, sceneMap: sceneMap, database: database)
+                drawingsBySource = found
+                pausesRequested = found.values.contains { !$0.isEmpty }
+            }
+            let originalTiming = pausesRequested ? pauseEligibilityOptions : nil
             var timingOptions = WizardStrikePauses.eligibilityOptions(options, original: originalTiming)
             if timingOptions.formatPreset == ReelRecipe.podcastHighlights.id { timingOptions.formatPreset = "podcast" }
             timingOptions = timingOptions.neutralized(for: ReelRecipe.recipe(id: timingOptions.formatPreset) ?? .custom)
@@ -3053,13 +3187,20 @@ actor WizardEngine {
             plan.transitions = WizardStrikePauses.renderTransitions(plan: plan, options: timingOptions)
             var roughTransitions = originalTiming != nil
                 ? WizardStrikePauses.renderTransitions(plan: plan, options: options) : nil
-            if WizardPlanRules.choosesEffects(timingOptions.transitionChoice), timingOptions.drawnPauses != false {
+            let sparesFinal = WizardPlanRules.choosesEffects(timingOptions.transitionChoice) && timingOptions.drawnPauses != false
+            let sparesRough = roughTransitions != nil
+                && WizardPlanRules.choosesEffects(options.transitionChoice) && options.drawnPauses != false
+            if sparesFinal || sparesRough {
                 // Random or a mix must not pick an effect that drops a clip's drawing.
-                let drawn = WizardStrikePauses.drawnClips(plan: plan, sceneMap: sceneMap,
-                    drawings: try await WizardStrikePauses.drawings(plan: plan, sceneMap: sceneMap, database: database))
+                // Each transition list is spared by the options that drew it.
+                let drawings: [String: [Telestration]]
+                if let drawingsBySource { drawings = drawingsBySource } else {
+                    drawings = try await WizardStrikePauses.drawings(plan: plan, sceneMap: sceneMap, database: database)
+                }
+                let drawn = WizardStrikePauses.drawnClips(plan: plan, sceneMap: sceneMap, drawings: drawings)
                 plan.transitions = WizardStrikePauses.sparingDrawings(plan.transitions, drawn: drawn, options: timingOptions)
                 roughTransitions = roughTransitions.map {
-                    WizardStrikePauses.sparingDrawings($0, drawn: drawn, options: timingOptions)
+                    WizardStrikePauses.sparingDrawings($0, drawn: drawn, options: options)
                 }
             }
             plan.musicName = nil
@@ -3080,8 +3221,9 @@ actor WizardEngine {
                                                                tracks: tracks, duration: duration)
                 }
             }
-            plan = WizardPlanRules.overlayStyle(plan: plan, style: options.pinnedOverlayTemplate ?? options.overlayStyle)
-            for index in plan.clips.indices {
+            plan = WizardPlanRules.overlayStyle(plan: plan, style: options.pinnedOverlayTemplate ?? options.overlayStyle,
+                                                overridesLowerThirds: options.pinnedOverlayTemplate != nil)
+            for index in plan.clips.indices where plan.clips[index].overlayStyle != "lower-third" {
                 plan.clips[index].overlayAnimation = options.overlayAnimation
                     .flatMap { WizardTextStyle.animations.contains($0) ? $0 : nil }
                 plan.clips[index].overlayPlacement = options.overlayPlacement
@@ -3092,23 +3234,28 @@ actor WizardEngine {
             // Tag text and caption translation read the same plan and wait on
             // separate model calls: they run side by side.
             let preparing = plan
+            // Every language's captions, once per caption language.
+            var captionLanguages = Set<String>()
+            let translating = targetOptions.filter { captionLanguages.insert($0.effectiveCaptionLanguage ?? "").inserted }
             async let translated: Void = WizardTiming.measure("caption translation", emit: emit, minimumSeconds: 0.05) {
-                try await self.prepareCaptionTranslations(plan: preparing, options: options, sceneMap: sceneMap,
-                                                          database: database, emit: emit)
+                for languageOptions in translating {
+                    try await self.prepareCaptionTranslations(plan: preparing, options: languageOptions, sceneMap: sceneMap,
+                                                              database: database, emit: emit)
+                }
             }
             let tagFields = try await WizardTiming.measure("tag text", emit: emit, minimumSeconds: 0.05) {
                 try await prepareTagText(plan: preparing, options: options, profile: profile,
                                          sceneMap: sceneMap, database: database, writeMissing: !tagTextPrepared, emit: emit)
             }
             try await translated
-            if options.formatPreset != "podcast" {
-                plan = await snapCutsToBeats(plan, music: music, sceneMap: sceneMap, emit: emit)
-            }
             // Under a dub the original speech is ducked and the lines are timed
             // to the clips, so cutting fillers would only shorten dubbed lines.
-            let dubbed = options.dubLanguage.map { !$0.isEmpty } ?? false
+            // A rough cut has no dub of its own; it follows the final reel's.
+            // Every language of a run with a dub shares the dub's cuts.
+            let dubbed = options.dubbedRun || (pauseEligibilityOptions?.dubbedRun ?? false)
             if options.removeFillerWords == true, dubbed {
-                emit("Filler words: not cut on a dubbed reel")
+                emit(targets.count > 1 ? "Filler words: not cut, because this run includes a dub"
+                                       : "Filler words: not cut on a dubbed reel")
             }
             if options.removeFillerWords == true, !dubbed {
                 // WizardEngine is an actor: transcript decoding and the pure rules
@@ -3128,6 +3275,11 @@ actor WizardEngine {
                 // option off: its joins stay hard cuts.
                 plan.transitions = FillerCutRules.cutJoins(plan.transitions, clips: plan.clips)
                 roughTransitions = roughTransitions.map { FillerCutRules.cutJoins($0, clips: plan.clips) }
+            }
+            // Beats snap after filler cuts, which would otherwise shift every
+            // later cut off its beat.
+            if options.formatPreset != "podcast" {
+                plan = await snapCutsToBeats(plan, music: music, sceneMap: sceneMap, emit: emit)
             }
             // Measurement is a recording pass. Rendering only reads its synced
             // spans, and a database failure must not prevent a reel rendering.
@@ -3162,53 +3314,70 @@ actor WizardEngine {
                 return nil
             }
             var brollCache = WizardPodcastBRoll.Cache()
+            var share = LanguageShare()
             // Open in Editor: the document assemble would build and render, cards
-            // encoded where it points, and no video.
+            // encoded where it points, and no video. One language: the first.
             if let editorSink {
                 emit("Preparing the editable timeline...")
                 let scratch = try await render.makeScratchDirectory()
                 defer { try? FileManager.default.removeItem(at: scratch) }
                 var prepared = try await prepareAssembly(plan: plan, options: options, profile: profile,
                     database: database, sceneMap: sceneMap, brollCache: &brollCache, batchID: batchID,
-                    scratch: scratch, reviewsDub: false, pauseEligibility: pauseEligibility, emit: emit)
-                try await materializeCards(prepared)
-                try await clearOverlayOverlaps(&prepared, voice: nil, options: options, database: database,
-                                               sceneMap: sceneMap, scratch: scratch, emit: emit)
-                try await editorSink(prepared.document)
+                    scratch: scratch, reviewsDub: false, pauseEligibility: pauseEligibility, share: &share, emit: emit)
+                do {
+                    try await materializeCards(prepared)
+                    try await clearOverlayOverlaps(&prepared, voice: nil, options: options, database: database,
+                                                   sceneMap: sceneMap, scratch: scratch, emit: emit)
+                    Self.removeIfEmpty(prepared.cards)
+                    try await editorSink(prepared.document)
+                } catch {
+                    try? FileManager.default.removeItem(at: prepared.cards)
+                    throw error
+                }
                 return nil
             }
             emit("Phase 3: Assembling the approved cuts...")
-            let result = try await assemble(plan: plan, music: music, options: options,
+            let renders = try await assembleLanguages(plan: plan, music: music, targets: targets,
+                targetOptions: targetOptions, runIncludesDub: runIncludesDub, spokenLanguages: runLanguages,
                 profile: profile, database: database, sceneMap: sceneMap,
-                brollCache: &brollCache, batchID: batchID, selectionTakeID: takeID,
+                brollCache: &brollCache, share: &share, batchID: batchID, selectionTakeID: takeID,
                 pauseEligibility: pauseEligibility, emit: emit)
-            if options.requestedFraming.subject == .auto,
-               let provenance = plan.framingProvenance {
-                try await database.recordOutputRole(id: result.recordID, role: "Camera focus", provenance: provenance)
-            }
-            for field in tagFields + preparedTagFields {
-                if let provenance = field.provenance {
-                    try await database.recordOutputRole(id: result.recordID,
-                        role: "Name tag text · \(field.personKey) · \(field.field)", provenance: provenance)
+            for item in renders {
+                if options.requestedFraming.subject == .auto,
+                   let provenance = plan.framingProvenance {
+                    try await database.recordOutputRole(id: item.result.recordID, role: "Camera focus", provenance: provenance)
                 }
+                for field in tagFields + preparedTagFields {
+                    if let provenance = field.provenance {
+                        try await database.recordOutputRole(id: item.result.recordID,
+                            role: "Name tag text · \(field.personKey) · \(field.field)", provenance: provenance)
+                    }
+                }
+                // The reel is playable now; traits, the report and the
+                // presentation critique only annotate it.
+                emit("VIDEO:\(item.result.url.lastPathComponent):\(item.result.duration.formatted(.number.precision(.fractionLength(1))))")
             }
-            // The reel is playable now; traits, the report and the
-            // presentation critique only annotate it.
-            emit("VIDEO:\(result.url.lastPathComponent):\(result.duration.formatted(.number.precision(.fractionLength(1))))")
+            let lead = renders[0]
+            let siblings = Array(renders.dropFirst())
             // Everything after the file exists needs only its own log sink:
-            // Express runs it while the next reel renders.
+            // Express runs it while the next reel renders. The language
+            // versions share the first one's traits and critique.
             let finish: WizardReelBatch.Finish = { [self] rawEmit in
                 let emit: @Sendable (String) -> Void = { line in
                     recorder.append(line)
                     rawEmit(line)
                 }
                 try await RenderContext.$transitions.withValue(editing.transitions) {
-                try await RenderContext.$settings.withValue(options.renderSettings) {
-                    try await self.finishReel(result: result, plan: plan, selection: selection, takeID: takeID,
-                                              options: options, profile: profile, database: database,
+                try await RenderContext.$settings.withValue(lead.options.renderSettings) {
+                    try await self.finishReel(result: lead.result, plan: plan, selection: selection, takeID: takeID,
+                                              options: lead.options, profile: profile, database: database,
                                               scenes: scenes, sceneMap: sceneMap, music: music, people: people,
                                               fightResearch: fightResearch,
                                               recorder: recorder, emit: emit)
+                    try await self.finishLanguageSiblings(siblings, lead: lead.result, plan: plan, selection: selection,
+                                                          takeID: takeID, profile: profile, database: database,
+                                                          scenes: scenes, sceneMap: sceneMap, music: music, people: people,
+                                                          fightResearch: fightResearch, recorder: recorder, emit: emit)
                 }
                 }
             }
@@ -3229,6 +3398,28 @@ actor WizardEngine {
     func writePostText(video: GeneratedVideoRecord, note: String?, options: WizardOptions,
                        profile: BrandProfile, database: Database,
                        emit: @escaping @Sendable (String) -> Void) async throws -> AIResponse {
+        // A dub version's post text is the original's, translated: written
+        // once for the reel, then once per language.
+        let steering = !(note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+        if !steering, video.caption.isEmpty, let code = video.language,
+           let lead = try? await database.languageSiblings(of: video).first, lead.id < video.id,
+           lead.language?.caseInsensitiveCompare(code) != .orderedSame {
+            var original = lead.caption
+            if original.isEmpty {
+                original = try await writePostText(video: lead, note: nil, options: options, profile: profile,
+                                                   database: database, emit: emit).text
+            }
+            emit("Post text — translating the original's into \(DubLanguageChoices.languageName(code))")
+            let response = try await WizardTiming.measure("post text", emit: emit) {
+                try await ai.call(prompt: DubOverlayTranslation.postTextPrompt(original, language: code),
+                                  task: .translate, timeout: 60, log: emit)
+            }
+            let text = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            try await database.updateGeneratedCaption(id: video.id, caption: text,
+                                                      provider: response.provider, model: response.model)
+            emit("Post text written for \(video.filename)")
+            return response
+        }
         var plan = WizardPlan(targetDuration: video.duration, rationale: video.rationale ?? "", musicName: nil,
                               musicVolume: 0, clips: [], transitions: [], headline: nil, introTitle: nil, fileName: nil)
         if let takeID = video.selectionTakeID, let take = try? await database.wizardSelectionTake(id: takeID) {
@@ -3306,7 +3497,10 @@ actor WizardEngine {
                 try await database.updateGeneratedCritique(id: result.recordID, critiqueJSON: json)
                 emit("Critique: \(critique.score)/100 — \(critique.summary)")
             } catch is CancellationError { throw CancellationError() }
-            catch { emit("Critique failed (\(error.userMessage)) — keeping the rendered reel.") }
+            catch {
+                try Task.checkCancellation()
+                emit("Critique failed (\(error.userMessage)) — keeping the rendered reel.")
+            }
         }
         emit("Video complete! \(result.url.lastPathComponent)")
     }
@@ -3322,6 +3516,7 @@ actor WizardEngine {
 
     /// Automatic composes step 1's proxy loop with exactly one step 2 render.
     func runAutomatic(options: WizardOptions, profile: BrandProfile, database: Database,
+                      languages: [LanguageTarget]? = nil,
                       emit: @escaping @Sendable (String) -> Void,
                       renderTake: (@Sendable (WizardSelectionTake, WizardOptions) async throws -> Void)? = nil,
                       renderProxy: ProxyRenderer? = nil, reviewContent: ContentReviewer? = nil) async throws {
@@ -3334,9 +3529,10 @@ actor WizardEngine {
                     emit: emit, renderProxy: renderProxy, reviewContent: reviewContent)
                 try Task.checkCancellation()
                 emit("Making the reel from Take \(best.ordinal)...")
+                let targets = languages ?? LanguageTarget.all(for: options)
                 try await makeReel(take: best, options: options, profile: profile, database: database,
-                    batchID: UUID().uuidString, emit: emit, renderTake: renderTake)
-                emit("\nAll done! Generated 1 video")
+                    batchID: UUID().uuidString, languages: targets, emit: emit, renderTake: renderTake)
+                emit(targets.count > 1 ? "\nAll done!" : "\nAll done! Generated 1 video")
             }
         }
     }
@@ -3402,6 +3598,14 @@ actor WizardEngine {
                 try FileManager.default.moveItem(at: proxy.url, to: destination)
                 do { try await database.updateWizardSelectionTakeProxy(id: take.id, path: destination.path) }
                 catch { try? FileManager.default.removeItem(at: destination); throw error }
+                // A re-reviewed take replaces its proxy: remove the superseded
+                // file, only inside the proxy cache.
+                if let old = take.proxyPath, old != destination.path {
+                    let url = URL(fileURLWithPath: old).standardizedFileURL.resolvingSymlinksInPath()
+                    if url.deletingLastPathComponent() == directory.standardizedFileURL.resolvingSymlinksInPath() {
+                        try? FileManager.default.removeItem(at: url)
+                    }
+                }
                 take.proxyPath = destination.path
                 try Task.checkCancellation()
                 let critique: ReelCritique
@@ -4043,6 +4247,22 @@ actor WizardEngine {
 
     /// Extracted clips must keep the same resolved joins as concatenate,
     /// including its default fade. Bumper joins keep their own transitions.
+    /// Where each planned cut starts on the document's timeline, by its
+    /// place in the jobs: the main track's cuts in order, one per origin
+    /// (a cut split by a bumper counts once), after the intro card.
+    nonisolated static func jobTimelineStarts(document: TimelineDocument, jobCount: Int, introCard: Bool) -> [Double] {
+        let main = document.videoTrack.filter { $0.track == 0 && !$0.isCutaway && !$0.bumper }
+            .sorted { $0.startTime < $1.startTime }
+        var starts: [Double] = []
+        var lastOrigin: String?
+        for clip in main where clip.originKey != lastOrigin {
+            starts.append(clip.startTime)
+            lastOrigin = clip.originKey
+        }
+        let cuts = Array(starts.dropFirst(introCard ? 1 : 0).prefix(jobCount))
+        return cuts.count == jobCount ? cuts : []
+    }
+
     nonisolated static func preparedDocument(from document: TimelineDocument, clipURLs: [URL],
                                              transitions: [String]) -> TimelineDocument {
         var prepared = TimelineDocument()
@@ -4065,22 +4285,32 @@ actor WizardEngine {
             }
         }
         var sourceIndex = 0
+        // A cut split by a bumper keeps playing its one extracted file from
+        // where the piece before the bumper stopped.
+        var lastOrigin: String?
+        var consumed: Double = 0
         for (index, clip) in main.enumerated() {
             if clip.bumper {
                 prepared.videoTrack.append(clip)
                 continue
             }
-            guard sourceIndex < clipURLs.count else { continue }
+            let continues = clip.originKey == lastOrigin && sourceIndex > 0
+            let fileIndex = continues ? sourceIndex - 1 : sourceIndex
+            guard fileIndex < clipURLs.count else { continue }
+            let offset = continues ? consumed : 0
             var normalized = TimelineClip()
-            normalized.videoFile = clipURLs[sourceIndex].path
-            normalized.sourceStart = 0
-            normalized.sourceEnd = clip.duration
+            normalized.videoFile = clipURLs[fileIndex].path
+            normalized.sourceStart = offset
+            normalized.sourceEnd = offset + clip.duration
             normalized.duration = clip.duration
             normalized.startTime = clip.startTime
-            normalized.transIn = sourceIndex > 0 && main[safe: index - 1]?.bumper != true
-                ? (transitions[safe: sourceIndex - 1] ?? "fade") : clip.transIn
-            normalized.transOut = sourceIndex + 1 < clipURLs.count && main[safe: index + 1]?.bumper != true
-                ? (transitions[safe: sourceIndex] ?? "fade") : clip.transOut
+            // Joins between cuts only: a later piece of the same file (left
+            // unmerged by a gap) gets no inter-cut transition from its sibling.
+            let nextContinues = main[safe: index + 1].map { !$0.bumper && $0.originKey == clip.originKey } ?? false
+            normalized.transIn = !continues && fileIndex > 0 && main[safe: index - 1]?.bumper != true
+                ? (transitions[safe: fileIndex - 1] ?? "fade") : clip.transIn
+            normalized.transOut = !nextContinues && fileIndex + 1 < clipURLs.count && main[safe: index + 1]?.bumper != true
+                ? (transitions[safe: fileIndex] ?? "fade") : clip.transOut
             normalized.captions = "none"
             normalized.originKey = clip.originKey
             // The extracted movie contains the pauses already, but its final
@@ -4088,7 +4318,9 @@ actor WizardEngine {
             normalized.strikeImpactsFrozen = clip.strikeImpactsFrozen
             normalized.timedAssembly = clip.timedAssembly
             prepared.videoTrack.append(normalized)
-            sourceIndex += 1
+            consumed = offset + clip.duration
+            lastOrigin = clip.originKey
+            if !continues { sourceIndex += 1 }
         }
         // Cutaways render in this pass with the whole frame, as before content
         // windows were recorded on the editable document.
@@ -4103,12 +4335,55 @@ actor WizardEngine {
         return prepared
     }
 
+    /// The reviewed dub lines each cut speaks, by the cut's position in the
+    /// reel. A cut owns its main-lane pieces (one origin; a podcast cut's
+    /// feed changes play other files under it) and, within its window, any
+    /// other lane or cutaway. Matching by file instead gives a feed file no
+    /// lines and gives a replayed range both plays' lines. Nil when the main
+    /// lane does not hold exactly `cutCount` cuts.
+    nonisolated static func dubLinesByCut(document: TimelineDocument, cutCount: Int) -> [[DubLine]]? {
+        let main = document.videoTrack.filter {
+            $0.track == 0 && !$0.isCutaway && !$0.bumper && !isWizardCard($0.videoFile ?? "")
+        }.sorted { $0.startTime < $1.startTime }
+        var runs: [(origin: String, window: Range<Double>)] = []
+        for clip in main {
+            let end = clip.startTime + clip.duration
+            if let last = runs.last, last.origin == clip.originKey {
+                runs[runs.count - 1].window = last.window.lowerBound..<max(last.window.upperBound, end)
+            } else {
+                runs.append((clip.originKey, clip.startTime..<max(clip.startTime, end)))
+            }
+        }
+        guard runs.count == cutCount else { return nil }
+        let owners = Dictionary(document.videoTrack.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        var result = Array(repeating: [DubLine](), count: cutCount)
+        for line in document.dubLines ?? [] {
+            guard let owner = owners[line.clipUID], !owner.muted, !owner.bumper else { continue }
+            let position: Int?
+            if owner.track == 0, !owner.isCutaway {
+                position = runs.firstIndex { $0.origin == owner.originKey }
+            } else {
+                position = runs.firstIndex { $0.window.contains(owner.startTime + 0.001) }
+            }
+            if let position { result[position].append(line) }
+        }
+        return result
+    }
+
     private struct AssemblyResult {
         var url: URL
         var duration: Double
         var recordID: Int64
         /// The rendered timeline, kept for the reel-trait pass that runs after the file exists.
         var document: TimelineDocument
+    }
+
+    /// How long the branded end card runs after the last clip.
+    nonisolated static let outroCardSeconds = 2.5
+
+    /// The end card is made only when it has a logo or a handle to show.
+    nonisolated static func makesOutroCard(options: WizardOptions, profile: BrandProfile) -> Bool {
+        options.includeOutro && (profile.logoURL != nil || !(profile.socials["instagram"]?.handle ?? "").isEmpty)
     }
 
     /// The Wizard's retained title/outro cards (and its brand layers) live
@@ -4159,35 +4434,276 @@ actor WizardEngine {
         var finalOverlayBlocks: [OverlayBlockItem]
         /// The Express overlay among `finalOverlayBlocks`, when there is one.
         var fixedOverlayID: UUID?
+        /// The dub as prepared (unreviewed unless `reviewsDub`), for the
+        /// multi-language review before any version renders.
+        var dubPrepared: DubPreparation.Prepared?
+        /// The options the fixed overlay was built from, so a reviewed
+        /// translation can rebuild it in place.
+        var fixedOverlayOptions: WizardOptions
+        var totalDuration: Double
     }
 
-    private func assemble(plan: WizardPlan,
-                          music: [(name: String, url: URL)],
-                          options: WizardOptions,
-                          profile: BrandProfile,
-                          database: Database,
-                          sceneMap: [Int64: SceneRecord],
-                          brollCache: inout WizardPodcastBRoll.Cache,
-                          batchID: String? = nil, selectionTakeID: Int64? = nil,
-                          pauseEligibility: WizardStrikePauses.Eligibility? = nil,
-                          emit: @escaping @Sendable (String) -> Void) async throws -> AssemblyResult {
+    /// What the language versions of one reel share inside `prepareAssembly`:
+    /// the overlay words resolved once, the content boxes and the marked strikes.
+    private struct LanguageShare {
+        var overlayTextsResolved = false
+        var contentBoxes: [Int: RenderEngine.ContentBox]?
+        var markedStrikes: (paths: Set<String>, result: MarkedStrikes)?
+    }
+
+    /// Which language a render is, for its record and file name. `groupID`
+    /// is set only in a run with a dub.
+    nonisolated struct LanguageOutput: Sendable {
+        var code: String? = nil
+        var groupID: String? = nil
+    }
+
+    /// One rendered language version of a reel.
+    private struct LanguageRender {
+        var target: LanguageTarget
+        var options: WizardOptions
+        var result: AssemblyResult
+    }
+
+    /// A language version prepared and waiting for its render.
+    private struct PreparedLanguage {
+        var target: LanguageTarget
+        var options: WizardOptions
+        var assembly: PreparedAssembly
+        var scratch: URL
+
+        func discard() {
+            try? FileManager.default.removeItem(at: assembly.cards)
+            try? FileManager.default.removeItem(at: scratch)
+        }
+    }
+
+    /// The assembly of every language from one plan: the overlay words
+    /// resolved once and translated per dub, each version prepared (B-roll,
+    /// content boxes and strike marks shared), one dub review for every dub
+    /// language, then the renders, the original first. With several
+    /// languages a failed one is logged and the rest continue; Stop keeps
+    /// what has rendered.
+    private func assembleLanguages(plan: WizardPlan,
+                                   music: [(name: String, url: URL)],
+                                   targets: [LanguageTarget],
+                                   targetOptions: [WizardOptions],
+                                   runIncludesDub: Bool,
+                                   spokenLanguages: ProjectLanguages? = nil,
+                                   profile: BrandProfile,
+                                   database: Database,
+                                   sceneMap: [Int64: SceneRecord],
+                                   brollCache: inout WizardPodcastBRoll.Cache,
+                                   share: inout LanguageShare,
+                                   batchID: String? = nil, selectionTakeID: Int64? = nil,
+                                   pauseEligibility: WizardStrikePauses.Eligibility? = nil,
+                                   emit: @escaping @Sendable (String) -> Void) async throws -> [LanguageRender] {
         let renderStarted = ContinuousClock.now
         emit("Wizard render start")
         defer {
             emit("Wizard render end; duration=\(renderStarted.duration(to: .now))")
             emit(WizardTiming.line("render", renderStarted.duration(to: .now)))
         }
+        let several = targets.count > 1
+        let groupID = runIncludesDub ? UUID().uuidString : nil
+        let nativeCode = runIncludesDub && targets.contains(.native)
+            ? await nativeLanguageCode(plan: plan, sceneMap: sceneMap, database: database, languages: spokenLanguages) : nil
+        func name(_ target: LanguageTarget) -> String {
+            target.dubLanguage.map(DubLanguageChoices.languageName)
+                ?? nativeCode.map { "\(DubLanguageChoices.languageName($0)) (original)" } ?? "Original"
+        }
 
-        let scratch = try await render.makeScratchDirectory()
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        let prepared = try await prepareAssembly(plan: plan, options: options, profile: profile, database: database,
-                                                 sceneMap: sceneMap, brollCache: &brollCache, batchID: batchID,
-                                                 scratch: scratch, reviewsDub: true, pauseEligibility: pauseEligibility, emit: emit)
-        if let probe = Self.preparedDocumentProbe { try await probe(prepared.document) }
-        if let probe = Self.preparedCutsProbe { try await probe(prepared.cutDocuments) }
-        return try await renderPrepared(prepared, music: music, options: options, database: database,
-                                        sceneMap: sceneMap, batchID: batchID, selectionTakeID: selectionTakeID,
-                                        scratch: scratch, emit: emit)
+        // The overlay's words: resolved once from the footage, then each dub's translation.
+        var overlayWords: [LanguageTarget: [String]] = [:]
+        var overlayReview: DubOverlayTexts?
+        let base = targetOptions[0]
+        if base.fixedOverlayTemplate != nil {
+            let spoken = plan.clips.reduce(into: [Int64: [ClosedRange<Double>]]()) { spoken, clip in
+                guard let scene = sceneMap[clip.sceneID], clip.end > clip.start else { return }
+                spoken[scene.videoID, default: []].append(clip.start...clip.end)
+            }
+            let resolved = await OverlayWords.rendered(options: base, profile: profile.profileName, sources: spoken,
+                                                       templates: OverlayTemplateStore.list(), database: database, ai: ai)
+            if let resolved { emit("Overlay words from the footage: \(resolved.joined(separator: " / "))") }
+            let words = resolved ?? base.fixedOverlayTexts ?? []
+            share.overlayTextsResolved = true
+            var fresh: [String: [String]] = [:]
+            let translates = DubOverlayTranslation.translates(base)
+                && words.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            for target in targets {
+                guard let code = target.dubLanguage, translates else { overlayWords[target] = words; continue }
+                let file = DubOverlayTranslation.file(database: database.path)
+                let known = DubOverlayTranslation.remembered(texts: words, language: code, in: DubOverlayTranslation.load(file)) != nil
+                let translated = try await DubOverlayTranslation.translate(words, language: code, database: database.path,
+                                                                           ai: ai, log: emit)
+                overlayWords[target] = translated
+                if !known, translated != words { fresh[code] = translated }
+            }
+            if !fresh.isEmpty { overlayReview = DubOverlayTexts(originals: words, byLanguage: fresh) }
+        }
+
+        // Every version is prepared before any renders, so one review covers every dub.
+        var prepared: [PreparedLanguage] = []
+        var failures: [Error] = []
+        func discardAll() { prepared.forEach { $0.discard() } }
+        for (index, target) in targets.enumerated() {
+            do { try Task.checkCancellation() } catch { discardAll(); throw error }
+            var languageOptions = targetOptions[index]
+            if let words = overlayWords[target], !words.isEmpty { languageOptions.fixedOverlayTexts = words }
+            if several { emit("Preparing \(name(target))…") }
+            let scratch: URL
+            do { scratch = try await render.makeScratchDirectory() } catch { discardAll(); throw error }
+            let assembly: PreparedAssembly
+            do {
+                assembly = try await prepareAssembly(plan: plan, options: languageOptions, profile: profile, database: database,
+                    sceneMap: sceneMap, brollCache: &brollCache, batchID: batchID, scratch: scratch, reviewsDub: false,
+                    pauseEligibility: pauseEligibility, share: &share, emit: emit)
+            } catch {
+                try? FileManager.default.removeItem(at: scratch)
+                if !several || error is CancellationError || Task.isCancelled { discardAll(); throw error }
+                emit("\(name(target)): could not be prepared (\(error.userMessage)). The other languages continue.")
+                failures.append(error)
+                continue
+            }
+            let item = PreparedLanguage(target: target, options: languageOptions, assembly: assembly, scratch: scratch)
+            do {
+                if let probe = Self.preparedDocumentProbe { try await probe(assembly.document) }
+                if let probe = Self.preparedCutsProbe { try await probe(assembly.cutDocuments) }
+            } catch {
+                item.discard()
+                discardAll()
+                throw error
+            }
+            prepared.append(item)
+        }
+
+        // One review for every dub language, before anything renders.
+        let dubs = prepared.filter(\.target.isDub).compactMap(\.assembly.dubPrepared)
+        if !dubs.isEmpty {
+            guard let reviewDub else {
+                discardAll()
+                throw ScriptError.invalid("Review the dubbed lines in Clip Builder before rendering.")
+            }
+            emit(dubs.count > 1 ? "Review the dubbed lines of \(dubs.count) languages before rendering"
+                                : "Review dubbed lines before rendering")
+            let outcome: DubReviewOutcome
+            do {
+                outcome = try await reviewDub(dubs, overlayReview, targetOptions[0].projectID, profile.profileName)
+                try Task.checkCancellation()
+            } catch {
+                discardAll()
+                throw error
+            }
+            for index in prepared.indices {
+                guard let code = prepared[index].target.dubLanguage, let reviewed = outcome.prepared(code) else { continue }
+                prepared[index].assembly.document.dub = reviewed.settings
+                prepared[index].assembly.document.dubLines = reviewed.lines
+                if let words = outcome.overlay?.byLanguage[code], words != overlayWords[prepared[index].target] {
+                    Self.replaceFixedOverlayTexts(&prepared[index].assembly, texts: words)
+                    prepared[index].options.fixedOverlayTexts = words
+                }
+            }
+        }
+
+        // The renders, the original first.
+        var renders: [LanguageRender] = []
+        var pending = prepared
+        for item in prepared {
+            pending.removeFirst()
+            let position = targets.firstIndex(of: item.target) ?? 0
+            if several { emit(LanguageTarget.statusLine(index: position, count: targets.count, target: item.target,
+                                                        nativeName: nativeCode.map(DubLanguageChoices.languageName))) }
+            do {
+                defer { try? FileManager.default.removeItem(at: item.scratch) }
+                let result = try await renderPrepared(item.assembly, music: music, options: item.options, database: database,
+                    sceneMap: sceneMap, batchID: batchID, selectionTakeID: selectionTakeID, scratch: item.scratch,
+                    language: LanguageOutput(code: groupID == nil ? nil : (item.target.dubLanguage ?? nativeCode), groupID: groupID),
+                    emit: emit)
+                renders.append(LanguageRender(target: item.target, options: item.options, result: result))
+            } catch {
+                if !several || error is CancellationError || Task.isCancelled {
+                    pending.forEach { $0.discard() }
+                    if !renders.isEmpty { emit("Stopped. \(renders.count) of \(targets.count) languages were made and kept.") }
+                    throw error
+                }
+                emit("\(name(item.target)): the render failed (\(error.userMessage)). The other languages continue.")
+                failures.append(error)
+            }
+        }
+        guard !renders.isEmpty else {
+            throw failures.last ?? AIError.unusableResponse("No language version could be made.")
+        }
+        if several, renders.count < targets.count {
+            emit("Made \(renders.count) of \(targets.count) languages.")
+        }
+        return renders
+    }
+
+    /// The spoken language of the reel's first source that has one, short
+    /// form ("en"), else "original". With the
+    /// run's `languages` it is read as the dub guard reads it
+    /// (`Database.runSpokenLanguages`: the user's choice first, then the
+    /// active transcript, detection, the project's one language), so the
+    /// original is tagged with the language the run left out of its dubs.
+    private func nativeLanguageCode(plan: WizardPlan, sceneMap: [Int64: SceneRecord], database: Database,
+                                    languages: ProjectLanguages?) async -> String {
+        var seen = Set<Int64>()
+        for clip in plan.clips {
+            guard let videoID = sceneMap[clip.sceneID]?.videoID, seen.insert(videoID).inserted else { continue }
+            let language: String?
+            if let languages {
+                language = (try? await database.runSpokenLanguages(videoIDs: [videoID], project: languages))?.first
+            } else {
+                language = try? await database.originalTranscriptLanguage(videoID: videoID)
+            }
+            if let language, !language.isEmpty {
+                return ProjectLanguageResolver.languageCode(language)
+            }
+        }
+        return "original"
+    }
+
+    /// The fixed overlay rebuilt with reviewed words, in the render and the
+    /// editable document, keeping its place among the layers.
+    private static func replaceFixedOverlayTexts(_ prepared: inout PreparedAssembly, texts: [String]) {
+        guard let id = prepared.fixedOverlayID else { return }
+        var options = prepared.fixedOverlayOptions
+        options.fixedOverlayTexts = texts
+        guard var block = WizardFixedOverlay.block(options: options, templates: OverlayTemplateStore.list(),
+                                                   totalDuration: prepared.totalDuration) else { return }
+        block.uid = id
+        prepared.finalOverlayBlocks = prepared.finalOverlayBlocks.map { $0.uid == id ? block : $0 }
+        prepared.document.overlayBlocks = prepared.document.overlayBlocks.map { $0.uid == id ? block : $0 }
+        prepared.fixedOverlayOptions = options
+    }
+
+    /// The other language versions after the first finished: its critique
+    /// and reel traits copied, and each version's own run report.
+    private func finishLanguageSiblings(_ siblings: [LanguageRender], lead: AssemblyResult, plan: WizardPlan,
+                                        selection: WizardPlan, takeID: Int64?, profile: BrandProfile, database: Database,
+                                        scenes: [SceneRecord], sceneMap: [Int64: SceneRecord],
+                                        music: [(name: String, url: URL)], people: [PersonRecord],
+                                        fightResearch: [FightResearchRecord], recorder: LogRecorder,
+                                        emit: @escaping @Sendable (String) -> Void) async throws {
+        guard !siblings.isEmpty else { return }
+        try await database.copyLanguageAnnotations(from: lead.recordID, to: siblings.map(\.result.recordID))
+        let inputs = PlanningInputs(research: [:], scenes: scenes, sceneMap: sceneMap, music: music,
+                                    signals: .init(), people: people, fightResearch: fightResearch)
+        for sibling in siblings {
+            try Task.checkCancellation()
+            writeRunReport(for: sibling.result, profile: profile, options: sibling.options, inputs: inputs, plan: plan,
+                planPrompt: "Saved selection\(takeID.map { " · take:\($0)" } ?? "") · \(sibling.target.label)",
+                planResponse: String(decoding: try JSONEncoder().encode(selection), as: UTF8.self),
+                planAttribution: (plan.provenance?.provider ?? "unknown", plan.provenance?.model),
+                caption: nil, logLines: recorder.lines(), sceneMap: sceneMap, emit: emit)
+            emit("Video complete! \(sibling.result.url.lastPathComponent)")
+        }
+    }
+
+    /// A run with no brand layers or cards leaves its card folder empty.
+    nonisolated static func removeIfEmpty(_ folder: URL) {
+        guard let items = try? FileManager.default.contentsOfDirectory(atPath: folder.path), items.isEmpty else { return }
+        try? FileManager.default.removeItem(at: folder)
     }
 
     /// The first half of `assemble`: brand layers, per-cut documents, the
@@ -4204,6 +4720,7 @@ actor WizardEngine {
                                  brollCache: inout WizardPodcastBRoll.Cache,
                                  batchID: String?, scratch: URL, reviewsDub: Bool,
                                  pauseEligibility: WizardStrikePauses.Eligibility? = nil,
+                                 share: inout LanguageShare,
                                  emit: @escaping @Sendable (String) -> Void) async throws -> PreparedAssembly {
         // Highlight history re-renders this plan (renderPlan reapplies there).
         let recordedPlanJSON = (try? JSONEncoder().encode(plan)).map { String(decoding: $0, as: UTF8.self) }
@@ -4216,6 +4733,9 @@ actor WizardEngine {
         // Brand cards and brand layers must outlive scratch cleanup so Builder can reopen them.
         let cards = Self.wizardCardsRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: cards, withIntermediateDirectories: true)
+        // A failed or stopped preparation leaves nothing that points at its cards.
+        var handedOff = false
+        defer { if !handedOff { try? FileManager.default.removeItem(at: cards) } }
 
         // Brand-kit layers burned onto EVERY clip: the corner watermark and
         // the full-video result headline. Rendered once, reused per clip.
@@ -4252,58 +4772,74 @@ actor WizardEngine {
             try await WizardPodcastTimeline.cutDocuments(plan: plan, sceneMap: sceneMap,
                 options: options, database: database, profile: profile, captionStyle: captionStyle, log: emit)
         }
-        if options.requestedFraming.subject != .layout, options.manualBRoll == true, plan.clips.contains(where: { !($0.brollCuts ?? []).isEmpty }) {
-            let ids = Set(plan.clips.flatMap { ($0.brollCuts ?? []).map(\.sceneID) })
-            let brollScenes = try await database.fetchScenes(ids: ids)
-            for (index, clip) in plan.clips.enumerated() {
-                if preparedPodcastCuts[index]?.videoTrack.contains(where: { $0.framingPlan?.isComposed == true }) == true { continue }
-                var single = plan
-                single.clips = [clip]
-                single.clips[0].speed = 1
-                single.transitions = []
-                var original = preparedPodcastCuts[index] ?? Self.timelineDocument(from: single, sceneMap: sceneMap,
-                    renderSettings: options.renderSettings, pacing: options.pacing,
-                    framing: options.requestedFraming)
-                if preparedPodcastCuts[index] == nil {
-                    // Every kept piece keeps the speech clock, including pieces
-                    // before the first cutaway and when Include B-roll is off.
-                    for index in original.videoTrack.indices {
-                        original.videoTrack[index].precision = .speech
-                        original.videoTrack[index].duration = clip.end - clip.start
-                    }
-                    for index in original.cropBlocks.indices { original.cropBlocks[index].duration = clip.end - clip.start }
-                }
-                if preparedPodcastCuts[index] == nil, options.usesNameTags, let scene = sceneMap[clip.sceneID] {
-                    let aspects = await TextOverlayRenderer.tagImageAspects(profile.tagStyle(id: options.nameTagStyleID))
-                    original.textOverlays += WizardNameTags.ordinary(clip: clip, scene: scene, duration: clip.end - clip.start,
-                        people: people, tagText: tagText, options: options, captionStyle: captionStyle,
-                        profile: profile, imageAspects: aspects)
-                }
-                preparedPodcastCuts[index] = MiniBRollTimeline.adding(to: original, clip: clip,
-                    scenes: brollScenes, enabled: options.useBRoll)
-            }
-        }
-        let podcastCuts = preparedPodcastCuts.reduce(into: [Int: TimelineDocument]()) { result, entry in
-            result[entry.key] = WizardOrdinaryTimeline.retimed(entry.value, speed: plan.clips[entry.key].speed)
-        }
         let sourceVideos = try await database.fetchVideos(projectID: options.projectID)
         let sourceTypes = Dictionary(uniqueKeysWithValues: sourceVideos.compactMap { video in video.type.map { (video.id, $0) } })
-        var preparedCuts = podcastCuts
         var framingRosters: [Int64: [VideoPersonRecord]] = [:]
-        for (index, clip) in plan.clips.enumerated() where preparedCuts[index] == nil {
-            guard let scene = sceneMap[clip.sceneID] else { continue }
+        // One framing context for every ordinary cut, with or without reviewed
+        // B-roll: video, roster and feeds drive focus frames and VIP framing.
+        func ordinaryFraming(_ clip: WizardPlanClip, scene: SceneRecord) async throws -> FramingPlan? {
             var context = FramingContext(scene: scene, range: clip.start...clip.end,
                 canvasAspect: options.renderSettings.aspectRatio, chosenSubject: plan.framing, type: sourceTypes[scene.videoID])
             if let video = sourceVideos.first(where: { $0.id == scene.videoID }) { context.video = video }
-            if options.requestedFraming.focusFrame != nil || (context.type == .fight && options.requestedFraming.subject == .vipFocus) {
+            // VIP framing (VIP focus, or Center Stage on VIPs only) reads the
+            // starred people from the roster; without it, it tracks everyone.
+            if options.requestedFraming.focusFrame != nil || options.requestedFraming.subject == .vipFocus
+                || options.requestedFraming.people == .vips {
                 if framingRosters[scene.videoID] == nil {
                     framingRosters[scene.videoID] = try await database.fetchVideoPeople(videoID: scene.videoID)
                 }
                 context.roster = framingRosters[scene.videoID] ?? []
                 context.feeds = CropRecipePlanner.tiles(video: context.video, roster: context.roster)
             }
-            let resolved = FramingPlanner.resolve(framing: options.requestedFraming, context: context)
             if let warning = FramingPlanner.warning(framing: options.requestedFraming, context: context) { emit(warning) }
+            return FramingPlanner.resolve(framing: options.requestedFraming, context: context)
+        }
+        // Ordinary cuts given reviewed B-roll here, built on the source clock;
+        // their name tags are planned after retiming, on screen time.
+        var manualOrdinaryCuts: Set<Int> = []
+        if options.requestedFraming.subject != .layout, options.manualBRoll == true, plan.clips.contains(where: { !($0.brollCuts ?? []).isEmpty }) {
+            let ids = Set(plan.clips.flatMap { ($0.brollCuts ?? []).map(\.sceneID) })
+            let brollScenes = try await database.fetchScenes(ids: ids)
+            // Only clips with reviewed cutaways are wrapped: the rest keep the
+            // ordinary path below, with its full framing context.
+            for (index, clip) in plan.clips.enumerated() where !(clip.brollCuts ?? []).isEmpty {
+                if preparedPodcastCuts[index]?.videoTrack.contains(where: { $0.framingPlan?.isComposed == true }) == true { continue }
+                let original: TimelineDocument
+                if let podcastCut = preparedPodcastCuts[index] {
+                    original = podcastCut
+                } else {
+                    guard let scene = sceneMap[clip.sceneID] else { continue }
+                    // Speed 1: the cut is retimed once below. Text overlays and
+                    // introductions are burned per clip by `renderPlannedClip`
+                    // (and only when enabled), so the cut document never carries them.
+                    var sourceClock = clip
+                    sourceClock.speed = 1
+                    original = WizardOrdinaryTimeline.cutDocument(clip: sourceClock, sceneMap: sceneMap,
+                        settings: options.renderSettings, pacing: options.pacing,
+                        framingPlan: try await ordinaryFraming(clip, scene: scene))
+                    manualOrdinaryCuts.insert(index)
+                }
+                preparedPodcastCuts[index] = MiniBRollTimeline.adding(to: original, clip: clip,
+                    scenes: brollScenes, enabled: options.useBRoll)
+            }
+        }
+        var podcastCuts = preparedPodcastCuts.reduce(into: [Int: TimelineDocument]()) { result, entry in
+            result[entry.key] = WizardOrdinaryTimeline.retimed(entry.value, speed: plan.clips[entry.key].speed)
+        }
+        if options.usesNameTags, !manualOrdinaryCuts.isEmpty {
+            let aspects = await TextOverlayRenderer.tagImageAspects(profile.tagStyle(id: options.nameTagStyleID))
+            for index in manualOrdinaryCuts {
+                let clip = plan.clips[index]
+                guard let scene = sceneMap[clip.sceneID], clip.speed > 0 else { continue }
+                podcastCuts[index]?.textOverlays += WizardNameTags.ordinary(clip: clip, scene: scene,
+                    duration: (clip.end - clip.start) / clip.speed, people: people, tagText: tagText,
+                    options: options, captionStyle: captionStyle, profile: profile, imageAspects: aspects)
+            }
+        }
+        var preparedCuts = podcastCuts
+        for (index, clip) in plan.clips.enumerated() where preparedCuts[index] == nil {
+            guard let scene = sceneMap[clip.sceneID] else { continue }
+            let resolved = try await ordinaryFraming(clip, scene: scene)
             preparedCuts[index] = WizardOrdinaryTimeline.cutDocument(clip: clip, sceneMap: sceneMap,
                 settings: options.renderSettings, pacing: options.pacing, framingPlan: resolved)
         }
@@ -4321,8 +4857,15 @@ actor WizardEngine {
         let eligibilityOptions = pauseEligibility?.options ?? options
         let pausePaths = WizardStrikePauses.contactPaths(plan: eligibilityPlan, cuts: preparedCuts,
             sceneMap: sceneMap, sourceTypes: sourceTypes, options: eligibilityOptions)
-        let markedStrikes = try await markPlannedStrikes(cutDocuments: preparedCuts, database: database,
-            projectID: options.projectID, additionalPaths: pausePaths, emit: emit)
+        // The language versions of one reel mark the same sources once.
+        let markedStrikes: MarkedStrikes
+        if let cached = share.markedStrikes, cached.paths == pausePaths {
+            markedStrikes = cached.result
+        } else {
+            markedStrikes = try await markPlannedStrikes(cutDocuments: preparedCuts, database: database,
+                projectID: options.projectID, additionalPaths: pausePaths, emit: emit)
+            share.markedStrikes = (pausePaths, markedStrikes)
+        }
         let strikeHighlightTracks = markedStrikes.tracks
         let drawings: [String: [Telestration]] = if eligibilityOptions.drawnPauses == false { [:] } else {
             try await WizardStrikePauses.drawings(plan: eligibilityPlan, sceneMap: sceneMap, database: database)
@@ -4333,8 +4876,7 @@ actor WizardEngine {
             BrandRenderer.titleCard(title, brandName: profile.brandName, accent: accent,
                 logoURL: profile.logoURL, to: scratch)
         } else { nil as URL? }
-        let outroPNG = if options.includeOutro,
-            profile.logoURL != nil || !(profile.socials["instagram"]?.handle ?? "").isEmpty {
+        let outroPNG = if Self.makesOutroCard(options: options, profile: profile) {
             BrandRenderer.outroCard(profile: profile, to: scratch)
         } else { nil as URL? }
         var joinPlan = plan
@@ -4378,8 +4920,14 @@ actor WizardEngine {
         // Screen recordings and reposts bake black bars into the pixels: each
         // cut's extraction crops to the detected content box. Detect it once
         // here so the editable document carries the same window per clip.
-        let contentBoxes = try await WizardTiming.measure("content boxes", emit: emit, minimumSeconds: 0.05) {
-            try await Self.detectContentBoxes(jobs: jobs, render: render)
+        let contentBoxes: [Int: RenderEngine.ContentBox]
+        if let cached = share.contentBoxes {
+            contentBoxes = cached
+        } else {
+            contentBoxes = try await WizardTiming.measure("content boxes", emit: emit, minimumSeconds: 0.05) {
+                try await Self.detectContentBoxes(jobs: jobs, render: render)
+            }
+            share.contentBoxes = contentBoxes
         }
         document.appliedFillerSpans = plan.appliedFillerSpans
         Self.applyContentWindows(contentBoxes, plan: editPlan, sceneMap: sceneMap, pauseTimings: paused.timings, to: &document)
@@ -4450,9 +4998,9 @@ actor WizardEngine {
         }
         if let png = outroPNG {
             let card = scratch.appendingPathComponent("outro_card.mp4")
-            pendingCards.append((png, card, 2.5))
+            pendingCards.append((png, card, Self.outroCardSeconds))
             outroCard = card
-            try retainCard(card, duration: 2.5,
+            try retainCard(card, duration: Self.outroCardSeconds,
                 at: document.videoTrack.map { $0.startTime + $0.duration }.max() ?? 0, transition: paused.joins.outgoing)
             emit("Branded outro card appended")
         }
@@ -4465,12 +5013,12 @@ actor WizardEngine {
             brollOptions.framing = options.requestedFraming
             brollOptions.framing?.subject = subject
         }
-        // The VIP focuses are B-roll by definition; they do not wait for the B-roll switch or instructions.
-        let vipFraming = brollOptions.requestedFraming.subject == .vipFocus
+        // B-roll only when it is really set (instructions): VIP focus alone
+        // keeps the VIP on screen and takes no cutaways (WizardPodcastBRoll.adding).
         if options.manualBRoll == true {
             // Manual cutaways already live in each extraction document, below
             // captions/name tags. Never invoke Full Wizard's planner here.
-        } else if vipFraming || (options.useBRoll && !options.brollInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+        } else if options.requestsBRollBreaks {
             document = try await WizardTiming.measure("b-roll", emit: emit) {
                 try await WizardPodcastBRoll.adding(to: document, options: brollOptions, database: database,
                                                     ai: ai, cache: &brollCache, log: emit)
@@ -4489,7 +5037,9 @@ actor WizardEngine {
         var fixedOverlayID: UUID?
         var foldedWatermarkID: UUID?
         var overlayOptions = options
-        if options.fixedOverlayTemplate != nil {
+        // A language run resolves the words once, before its versions (and a
+        // dub's copy already carries its translation).
+        if options.fixedOverlayTemplate != nil, !share.overlayTextsResolved {
             let spoken = plan.clips.reduce(into: [Int64: [ClosedRange<Double>]]()) { spoken, clip in
                 guard let scene = sceneMap[clip.sceneID], clip.end > clip.start else { return }
                 spoken[scene.videoID, default: []].append(clip.start...clip.end)
@@ -4521,6 +5071,7 @@ actor WizardEngine {
         document.overlayBlocks += finalOverlayBlocks
         finalOverlayBlocks.removeAll { $0.uid == foldedWatermarkID }
         if !batchWatermark.isEmpty { emit("Watermark folded into clip segment") }
+        var dubPrepared: DubPreparation.Prepared?
         if let language = options.dubLanguage, !language.isEmpty {
             if reviewsDub, reviewDub == nil {
                 throw ScriptError.invalid("Review the dubbed lines in Clip Builder before rendering.")
@@ -4539,12 +5090,15 @@ actor WizardEngine {
             let prepared = try await DubPreparation.prepare(document: speechDocument, scenes: Array(sceneMap.values),
                 settings: settings, database: database, ai: ai, speech: .forEngine(settings.engine),
                 onDevice: captionOnDevice, log: emit)
+            dubPrepared = prepared
             if reviewsDub, let reviewDub {
                 emit("Review dubbed lines before rendering")
-                let reviewed = try await reviewDub(prepared, options.projectID, profile.profileName)
+                let outcome = try await reviewDub([prepared], nil, options.projectID, profile.profileName)
+                let reviewed = outcome.prepared(language) ?? outcome.languages.first ?? prepared
                 try Task.checkCancellation()
                 document.dub = reviewed.settings
                 document.dubLines = reviewed.lines
+                dubPrepared = reviewed
             } else {
                 // Open in Editor: the Builder reviews the dub before its render.
                 document.dub = prepared.settings
@@ -4570,6 +5124,7 @@ actor WizardEngine {
         Self.recordWizardRenderChoices(options: options, plan: plan, captionOrdinals: captionOrdinals,
                                        brandLayers: brandLayers, to: &document)
 
+        handedOff = true
         return PreparedAssembly(plan: plan, recordedPlanJSON: recordedPlanJSON, profile: profile,
                                 captionStyle: captionStyle, people: people, tagText: tagText,
                                 document: document, cutDocuments: cutDocuments, pauseTimings: paused.timings,
@@ -4581,7 +5136,8 @@ actor WizardEngine {
                                 introCard: introCard, outroCard: outroCard,
                                 pendingCards: pendingCards, retainedCards: retainedCards,
                                 bumperLog: bumperLog, cutaways: cutaways, finalOverlayBlocks: finalOverlayBlocks,
-                                fixedOverlayID: fixedOverlayID)
+                                fixedOverlayID: fixedOverlayID, dubPrepared: dubPrepared,
+                                fixedOverlayOptions: overlayOptions, totalDuration: totalDuration)
     }
 
     /// Encode the title/outro cards and copy them where the document points.
@@ -4746,8 +5302,17 @@ actor WizardEngine {
                                 database: Database,
                                 sceneMap: [Int64: SceneRecord],
                                 batchID: String?, selectionTakeID: Int64?, scratch: URL,
+                                language: LanguageOutput = LanguageOutput(),
                                 emit: @escaping @Sendable (String) -> Void) async throws -> AssemblyResult {
         var prepared = unsettled
+        // The cards stay once the generated video that points at them is
+        // recorded, even if saving its traits fails afterwards; until then a
+        // failure or Stop takes them away.
+        var cardsRecorded = false
+        defer {
+            if cardsRecorded { Self.removeIfEmpty(unsettled.cards) }
+            else { try? FileManager.default.removeItem(at: unsettled.cards) }
+        }
         // Even generated title/outro videos wait for the approved dub review.
         try await materializeCards(prepared)
         // Express voice over: where each recording sits, and its caption lines per cut.
@@ -4771,6 +5336,12 @@ actor WizardEngine {
         let clipWatermark = prepared.clipWatermark
         let brandOverlayFiles = prepared.brandOverlays
         let clipCount = plan.clips.count
+        // "Move each phrase" keeps captions clear of the placed overlays
+        // (a title): their bands on each cut's own clock, as the Builder
+        // plans them from this document.
+        let phraseBands = CaptionPhraseLayout.bands(of: document)
+        let jobStarts = phraseBands.isEmpty ? [] : Self.jobTimelineStarts(document: document, jobCount: jobs.count,
+                                                                          introCard: prepared.introCard != nil)
         let captionFallbacks = WizardCaptionFallbackLog()
         var clipURLs: [URL] = []
         var clipTransitions: [String] = []
@@ -4778,8 +5349,11 @@ actor WizardEngine {
         let strikeHighlightTracks = prepared.strikeHighlightTracks
         // Dubbed clips caption the spoken lines, timed to the synthesized speech.
         let dubClips = Dictionary(uniqueKeysWithValues: document.videoTrack.map { ($0.uid, $0) })
-        let dubLinesByJob: [Int: [DubLine]] = Dictionary(uniqueKeysWithValues: jobs.map { job in
-            (job.index, (document.dubLines ?? []).filter { line in
+        let linesByCut = Self.dubLinesByCut(document: document, cutCount: jobs.count)
+        let dubLinesByJob: [Int: [DubLine]] = Dictionary(uniqueKeysWithValues: jobs.enumerated().map { position, job in
+            if let linesByCut { return (job.index, linesByCut[position]) }
+            // The main lane does not line up with the cuts: match by file as before.
+            return (job.index, (document.dubLines ?? []).filter { line in
                 guard let owner = dubClips[line.clipUID] else { return false }
                 return owner.videoFile == job.scene.videoPath && !owner.muted
             })
@@ -4817,7 +5391,7 @@ actor WizardEngine {
         let extracted = try await LipSyncTakes.$current.withValue(lipSyncTakes) {
           try await RenderFramingFallbackCollector.$current.withValue(framingFallbacks) {
             try await WizardTiming.measure("extract clips", emit: emit) {
-                try await BoundedConcurrency.map(jobs, limit: FFmpeg.jobLimit) { _, job in
+                try await BoundedConcurrency.map(jobs, limit: FFmpeg.jobLimit) { position, job in
                     guard let cutDocument = cutDocuments[job.index] else {
                         throw AIError.unusableResponse("The planned clip has no render document.")
                     }
@@ -4830,6 +5404,8 @@ actor WizardEngine {
                                                       fillerSpans: FillerCutRules.skipped(plan.appliedFillerSpans?[job.scene.videoID] ?? [],
                                                           playing: job.clip.start...max(job.clip.start, job.clip.end)),
                                                       captionStyle: captionStyle, captionFallbacks: captionFallbacks, captionOrdinals: captionOrdinals,
+                                                      phraseBands: jobStarts.indices.contains(position)
+                                                          ? phraseBands.map { $0.shifted(by: -jobStarts[position]) } : [],
                                                       brandOverlays: brandOverlayFiles, topOverlays: clipWatermark,
                                                       plannedNameTags: podcastCuts[job.index]?.textOverlays.filter { $0.design == "nameTag" }, nameTagPeople: people, tagText: tagText, profile: profile,
                                                       database: database, scratch: scratch,
@@ -4918,7 +5494,12 @@ actor WizardEngine {
             }
         }
 
-        let outputURL = try outputFile(profile: profile, plan: plan, duration: await FFmpeg.duration(of: assembled))
+        let outputURL = try outputFile(profile: profile, plan: plan, duration: await FFmpeg.duration(of: assembled),
+                                       language: language.code, runIncludesDub: language.groupID != nil)
+        // Until the generated video is recorded, a failed or stopped finish
+        // must not leave an unlisted file in the output folder.
+        var recorded = false
+        defer { if !recorded { try? FileManager.default.removeItem(at: outputURL) } }
         if let musicName = plan.musicName,
            let track = music.first(where: { $0.name == musicName }) {
             emit("Adding music (\(musicName))...")
@@ -4989,7 +5570,10 @@ actor WizardEngine {
                                                                roles: (plan.provenance.map { [AIRole(role: "Plan", provenance: $0)] } ?? [])
                                                                    + (AIRunCapture.current?.roles.filter { $0.provenance.task == "broll" || $0.provenance.task == "translate" } ?? []),
                                                                reviewFlagsJSON: ReviewFlagBuilder.encode(reviewFlags),
-                                                               planJSON: prepared.recordedPlanJSON)
+                                                               planJSON: prepared.recordedPlanJSON,
+                                                               language: language.code, languageGroupID: language.groupID)
+        recorded = true
+        cardsRecorded = true
         try await database.saveGeneratedTraits(videoID: recordID,
                                                traits: .derive(document: document,
                                                                scenes: Array(sceneMap.values),
@@ -5057,6 +5641,8 @@ actor WizardEngine {
                 document: prepared.document, scenes: Array(sceneMap.values), profile: prepared.profile,
                 database: database, emit: { _ in })
             var overlays = planned.overlays
+            // The render plans voice-over pages against the same bands.
+            let phraseBands = CaptionPhraseLayout.bands(of: prepared.document)
             for (job, lines) in voice?.captions ?? [:] {
                 guard let start = voice?.starts[job] else { continue }
                 let position = options.captionPositionOverride ?? "auto"
@@ -5064,7 +5650,8 @@ actor WizardEngine {
                     duration: lines.map(\.end).max() ?? 0, position: position,
                     language: options.effectiveCaptionLanguage ?? "")
                 overlays += try CaptionOverlayPlan.plan(pages: pages, style: planned.renderers.base.style,
-                                                        styles: planned.renderers.styles).overlays.map {
+                                                        styles: planned.renderers.styles,
+                                                        bands: phraseBands.map { $0.shifted(by: -start) }).overlays.map {
                     var overlay = $0
                     overlay.start += start
                     overlay.end += start
@@ -5130,16 +5717,20 @@ actor WizardEngine {
             xfadeDuration: RenderContext.transitions.xfadeDuration,
             exists: { placeholderPaths.contains($0) || FileManager.default.fileExists(atPath: $0) })
         let main = joinedReel.document.videoTrack.filter { !$0.isCutaway }.sorted { $0.startTime < $1.startTime }
-        let slots = main.filter { !$0.bumper }
+        // A cut's slot is found by its file, not by position: a cut that plays
+        // as several pieces (split by a bumper) must not shift later cuts.
+        let pieces = Dictionary(grouping: main.filter { !$0.bumper }, by: { $0.videoFile ?? "" })
         let offset = prepared.introCard != nil ? 1 : 0
         var cuts: [(job: Int, cut: VoiceOverPlacement.Cut)] = []
         for (position, job) in prepared.jobs.enumerated() {
-            guard let slot = slots[safe: position + offset] else { continue }
+            guard let path = placeholders[safe: position + offset]?.path,
+                  let own = pieces[path], let slot = own.first else { continue }
             let timing = prepared.pauseTimings[job.index]
                 ?? WizardStrikePauses.timing(for: job.clip, contacts: [], seconds: nil)
+            let played = own.reduce(0) { $0 + $1.duration }
             cuts.append((job.index, VoiceOverPlacement.Cut(videoID: job.scene.videoID, sourceStart: job.clip.start,
                 sourceEnd: job.clip.end, speed: job.clip.speed, reelStart: slot.startTime,
-                reelDuration: slot.duration > 0 ? slot.duration : timing.outputDuration, pauses: timing.pauses, stretches: timing.stretches)))
+                reelDuration: played > 0 ? played : timing.outputDuration, pauses: timing.pauses, stretches: timing.stretches)))
         }
         // Placement reads only each take's source time and length, so the
         // recordings over other footage are dropped before any download or
@@ -5157,8 +5748,13 @@ actor WizardEngine {
         // A teammate's recordings: their audio comes from the team's Drive folder.
         let fetched = await VoiceTakeDrive.shared.fetchMissing(takes, database: database)
         if fetched > 0 { emit("Fetched \(fetched) shared voice recording\(fetched == 1 ? "" : "s")") }
-        let silent = takes.filter { !FileManager.default.fileExists(atPath: database.voiceTakeURL($0).path) }.count
+        let audible = takes.filter { FileManager.default.fileExists(atPath: database.voiceTakeURL($0).path) }
+        let silent = takes.count - audible.count
         if silent > 0 { emit("\(silent) voice recording\(silent == 1 ? " has" : "s have") no audio on this Mac and will be left out") }
+        // Left out for real: a take with no audio must not be translated,
+        // placed, hide the footage's captions or burn captions of its own.
+        takes = audible
+        guard !takes.isEmpty else { return nil }
         if options.addCaptions, let target = options.effectiveCaptionLanguage, !target.isEmpty {
             takes = await VoiceOverTranscriber.translateMissing(takes, target: target, ai: ai, database: database, log: emit)
         }
@@ -5189,6 +5785,7 @@ actor WizardEngine {
                                     fillerSpans: [ClosedRange<Double>] = [],
                                     captionStyle: CaptionStyle, captionFallbacks: WizardCaptionFallbackLog,
                                     captionOrdinals: [String: Int] = [:],
+                                    phraseBands: [CaptionPhraseLayout.Band] = [],
                                     brandOverlays: [URL] = [], topOverlays: [RenderEngine.ClipOverlay] = [],
                                     plannedNameTags: [TextOverlayItem]? = nil, nameTagPeople: [PersonRecord] = [], tagText: [String: String], profile: BrandProfile,
                                     database: Database, scratch: URL,
@@ -5216,7 +5813,10 @@ actor WizardEngine {
         var overlays: [RenderEngine.ClipOverlay] = brandOverlays.map {
             RenderEngine.ClipOverlay(png: $0, x: 0, y: 0, start: 0, end: duration)
         }
-        if WizardNameTags.shows(on: clip, options: options) {
+        // Planned tags (podcast pieces) already skip a person introduced in an
+        // earlier piece, and keep someone who first speaks after a filler
+        // cut; `ordinary` applies `WizardNameTags.shows` itself.
+        if options.usesNameTags {
             let renderer = TextOverlayRenderer(videoWidth: RenderEngine.outputWidth,
                                                videoHeight: RenderEngine.outputHeight, textStyles: profile.textStyles ?? [])
             let imageAspects = await TextOverlayRenderer.tagImageAspects(profile.tagStyle(id: options.nameTagStyleID))
@@ -5280,7 +5880,8 @@ actor WizardEngine {
                     CaptionSpeakerOrder.position(forPerson: person, ordinals: captionOrdinals,
                         positions: options.speakerCaptionPositions, runPosition: options.captionPositionOverride ?? "auto")
                 })
-            let captionPlan = try CaptionOverlayPlan.plan(pages: pages, style: captionStyle, styles: renderers.styles)
+            let captionPlan = try CaptionOverlayPlan.plan(pages: pages, style: captionStyle, styles: renderers.styles,
+                                                          bands: phraseBands)
             if captionPlan.usedRevealFallback { emit("Captions: input limit reached; simplified word reveal or motion for this clip") }
             if captionPlan.usedPageFallback { emit("Captions: over 400 inputs; using static page overlays for this clip") }
             let cache = CaptionPNGCache(renderers: renderers, directory: scratch)
@@ -5303,7 +5904,10 @@ actor WizardEngine {
                     sourceStart: 0, speed: 1, duration: timing.outputDuration,
                     position: options.captionPositionOverride ?? "auto", language: options.effectiveCaptionLanguage ?? "",
                     speakerTurns: [], speakerRows: [], speakerPositions: { _ in options.captionPositionOverride ?? "auto" })
-                let voicePlan = try CaptionOverlayPlan.plan(pages: voicePages, style: captionStyle, styles: renderers.styles)
+                // Same bands as the footage's pages: a phrase-layout style keeps
+                // voice-over lines off the fixed overlay too.
+                let voicePlan = try CaptionOverlayPlan.plan(pages: voicePages, style: captionStyle, styles: renderers.styles,
+                                                            bands: phraseBands)
                 for overlay in voicePlan.overlays {
                     guard let rendered = try? await cache.rendered(overlay.raster) else {
                         try Task.checkCancellation()
@@ -5392,7 +5996,8 @@ actor WizardEngine {
     }
 
     /// Output naming per wizard.py: <output>/<YYYY-MM-DD>/wiz-<dur>-<n>.mp4.
-    private func outputFile(profile: BrandProfile, plan: WizardPlan, duration: Double) throws -> URL {
+    private func outputFile(profile: BrandProfile, plan: WizardPlan, duration: Double,
+                            language: String? = nil, runIncludesDub: Bool = false) throws -> URL {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
@@ -5405,7 +6010,8 @@ actor WizardEngine {
         // a second render of the same name gets -2, -3, … (the .md run
         // report sits next to the mp4 under the same base name).
         let totalDuration = Int(duration.rounded())
-        let base = "\(plan.outputBaseName)-\(totalDuration)s"
+        let base = LanguageTarget.outputBase(name: plan.outputBaseName, language: language,
+                                             runIncludesDub: runIncludesDub, seconds: totalDuration)
         var url = directory.appendingPathComponent("\(base).mp4")
         var counter = 2
         while FileManager.default.fileExists(atPath: url.path) {

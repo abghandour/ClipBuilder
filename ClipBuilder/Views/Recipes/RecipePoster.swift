@@ -13,6 +13,10 @@ struct RecipePoster: View {
     /// "Another Moment" re-rolls the picks.
     var seed = 0
     var showsTime = false
+    /// Draw the first step of the recipe's preview (`RecipePreviewSteps`)
+    /// on the footage anchor, so nothing stacks; false draws `role`'s
+    /// busiest-moment still.
+    var firstStep = true
     @State private var plain: NSImage?
     /// A frame of the reel the recipe was modelled on; shown instead of a render.
     @State private var sourced: NSImage?
@@ -33,24 +37,33 @@ struct RecipePoster: View {
         var source: RecipeSnapshotSource
         var runVideoIDs: Set<Int64>
         var seed: Int
+        var firstStep: Bool
+        var generation: Int
         var scenes: Int
         var videos: Int
         var people: Int
         var profileName: String
         var styles: RecipeSnapshotPlanner.Styles
+        /// Scenes and layouts are the open project's.
+        var projectID: Int64?
+        /// Overlay templates edited on disk.
+        var templates: UInt64
     }
 
     private var inputs: Inputs {
         Inputs(recipeID: recipe.id, version: recipe.version, settings: recipe.settings, moments: recipe.moments, sourceReel: recipe.sourceReel, role: role, source: source, runVideoIDs: runVideoIDs, seed: seed,
+               firstStep: firstStep, generation: store.profileGeneration,
                scenes: store.scenesVersion, videos: store.videosVersion, people: store.people.count,
-               profileName: store.activeProfile.profileName, styles: RecipeSnapshotPlanner.Styles(store.activeProfile))
+               profileName: store.activeProfile.profileName, styles: RecipeSnapshotPlanner.Styles(store.activeProfile),
+               projectID: store.activeProjectID, templates: AssetCatalogChanges.shared.revision)
     }
 
     private func planned() -> RecipeSnapshotRequest? {
         let scenes = RecipeSnapshotPlanner.scenes(source: source, runVideoIDs: runVideoIDs, store: store)
         let moments = RecipeSnapshotPlanner.moments(for: recipe, scenes: scenes, store: store, seed: seed,
                                                     preferSaved: seed == 0)
-        let pick = moments.first { $0.0.role == role } ?? moments.first
+        // The first moment is the footage anchor of the step preview.
+        let pick = firstStep ? moments.first : moments.first { $0.0.role == role } ?? moments.first
         return pick.flatMap { RecipeSnapshotPlanner.requests(for: recipe, moments: [$0], store: store).first }
     }
 
@@ -78,7 +91,8 @@ struct RecipePoster: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             }
             if sourced == nil, showsTime, let request {
-                Text("\(RecipeMoments.label(request.moment.role)) · \(Self.time(request.moment.time))")
+                Text(request.step == nil ? "\(RecipeMoments.label(request.moment.role)) · \(Self.time(request.moment.time))"
+                     : Self.time(request.moment.time))
                     .font(.caption2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
                     .padding(.horizontal, 4).padding(.vertical, 1)
                     .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 3))
@@ -103,7 +117,27 @@ struct RecipePoster: View {
             } else {
                 sourced = nil
             }
-            let next = planned()
+            let generation = store.profileGeneration
+            let projectID = store.activeProjectID
+            // A project or profile switch while planning: the anchor is the old one's footage.
+            func current() -> Bool {
+                !Task.isCancelled && generation == store.profileGeneration && projectID == store.activeProjectID
+            }
+            var next = planned()
+            if firstStep, let anchor = next {
+                let planned = await RecipeSnapshotPlanner.plannedSteps(settings: recipe.settings, profile: store.activeProfile)
+                guard current() else { return }
+                // The first step only, laid over the whole plan's length (an end card extends the overlays).
+                next = planned.steps.first.flatMap { first in
+                    RecipeSnapshotPlanner.stepRequests(for: recipe, anchor: (anchor.moment, anchor.scene), steps: [first],
+                                                       length: planned.length, templateStamp: planned.templateStamp,
+                                                       store: store).first
+                }.map { request in
+                    var request = request
+                    request.step?.overlayLength = RecipePreviewSteps.overlayLength(steps: planned.steps, length: planned.length)
+                    return request
+                }
+            }
             if next?.key != request?.key {
                 // The old moment's frame must not sit under the new one's label.
                 if next?.scene.videoURL != request?.scene.videoURL || next?.moment.time != request?.moment.time { plain = nil }
@@ -113,7 +147,7 @@ struct RecipePoster: View {
             cache.request([request], store: store)
             if cache.image(for: request.key) == nil,
                let data = await store.thumbnails.thumbnail(for: request.scene.videoURL, at: request.moment.time, maxDimension: 320),
-               !Task.isCancelled {
+               current(), self.request?.key == request.key {
                 plain = NSImage(data: data)
             }
         }

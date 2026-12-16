@@ -211,6 +211,9 @@ nonisolated struct AIResponse: Sendable {
     var fellBack: Bool
     /// Seconds from the call's start to this answer, failovers included.
     var duration: TimeInterval? = nil
+    /// The answering provider was sent the video file itself, not stills
+    /// (false after a failover to a still-frame provider).
+    var usedNativeVideo = false
 
     var provenance: AIProvenance {
         AIProvenance(provider: provider, model: model, task: task, at: Date(), fellBack: fellBack, duration: duration)

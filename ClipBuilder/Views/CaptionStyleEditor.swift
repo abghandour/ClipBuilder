@@ -174,6 +174,18 @@ struct CaptionStyleEditor: View {
                     Text(fit, format: .percent.precision(.fractionLength(0))).monospacedDigit().fixedSize()
                 }
             }.help("A row that is too wide shrinks on its own, small words first, so wide rows end at the same edges")
+            TextLookRow("Small connecting words") {
+                Slider(value: Binding(get: { style.resolvedMinorWordScale ?? 1 },
+                                      set: { style.minorWordScale = $0 >= 0.999 ? nil : $0 }),
+                       in: 0.4...1, step: 0.05)
+                Text(style.resolvedMinorWordScale ?? 1, format: .percent.precision(.fractionLength(0)))
+                    .monospacedDigit().fixedSize()
+            }.help("Draw words such as “and”, “of” and “is” smaller than the rest. 100% keeps every word the same size; emphasised words keep theirs.")
+            TextLookRow("Move each phrase") {
+                Toggle("Move each phrase", isOn: Binding(
+                    get: { style.resolvedVariedPhrases },
+                    set: { style.phraseLayout = $0 ? "varied" : nil }))
+            }.help("Each new page takes its own alignment and height in the middle of the frame, and stays clear of a title overlay while it is on screen")
             TextLookRow("Stay after speech") {
                 Slider(value: setting(\.pageHold, default: 0), in: 0...3, step: 0.1)
                 Text("\(style.resolvedPageHold.formatted(.number.precision(.fractionLength(1)))) s")

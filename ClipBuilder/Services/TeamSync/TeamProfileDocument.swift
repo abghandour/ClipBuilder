@@ -15,9 +15,17 @@ nonisolated enum TeamProfileDocument {
         "learned_layout_preference", "taste_rubric", "taste_categories", "house_style", "critic_brief_use",
         "editing", "ai_routing", "default_render_settings", "buzz_sources", "buzz_extra_sources", "mini_instructions", "express_presets",
         "wizard_presets", "team_drive_folder_id", "team_drive_folder_name", "video_recipes", "starters_version",
+        "default_speaker_key", "recipe_dubs_version",
     ]
 
-    static let teamFolderKeys = ["team_drive_folder_id", "team_drive_folder_name"]
+    /// Keys added to the document by later builds. A profile from before
+    /// one of them has none until it takes the team's (`saveSyncProfile`
+    /// opens an adoption for that), so a profile without one is not an
+    /// edit that clears it.
+    static let laterKeys: Set<String> = [
+        "editing", "express_presets", "wizard_presets", "video_recipes", "starters_version",
+        "recipe_dubs_version", "team_drive_folder_id", "team_drive_folder_name",
+    ]
 
     static func encode(_ profile: BrandProfile) throws -> String {
         let full = try JSONDecoder().decode(SyncMapping.WireRow.self, from: JSONEncoder().encode(profile))
@@ -49,94 +57,105 @@ nonisolated enum TeamProfileDocument {
         return result
     }
 
-    /// Apply remote fields and replay only edits made since the cycle began.
-    /// Recurse into objects so edits to separate pacing/style fields coexist.
-    static func merging(_ json: String?, into profile: BrandProfile, baseline: String) throws -> BrandProfile {
+    /// What adopting the synced document gave: the profile to save, and
+    /// whether this Mac's own unsent edits were replaced by a teammate's
+    /// newer document (the user is told, so they can redo them).
+    struct Adoption {
+        var profile: BrandProfile
+        var replacedLocalEdits = false
+    }
+
+    /// The profile after a sync: the synced document (`json`) whole, or
+    /// this Mac's profile whole, never a mix of the two
+    /// (docs/Dub-All-Recipes-Plan.md, Profile sync rule). `baseline` is the
+    /// document as it was when the adoption opened (the cycle's start, or
+    /// the save that met a key this profile lacks).
+    ///
+    /// - No edit here since the baseline: the synced document.
+    /// - Edits here and the document unchanged since the baseline: this
+    ///   Mac's profile (its save queues the edits for the next upload).
+    /// - Both changed: the synced document, and `replacedLocalEdits`.
+    ///
+    /// Keys from later builds the profile lacks (`laterKeys`) while the
+    /// baseline has them are not edits, and are taken from the document;
+    /// a key the document added since the baseline is a teammate's edit
+    /// like any other. Keys this build does not know count too, so a newer
+    /// build's edit is never kept beside this Mac's. Unless joining,
+    /// a document from a build without recipes (no `video_recipes` key, a
+    /// lower `starters_version`) keeps this Mac's recipes and starter set.
+    /// Joining (the first pull of the team's document into a profile made
+    /// here) takes the team's document as it is, so nothing of this
+    /// profile's own (a recipe pass, a starter set) is stamped onto it.
+    static func adopting(_ json: String?, into profile: BrandProfile, baseline: String,
+                         joining: Bool = false) throws -> Adoption {
         // A remote tombstone removes the document, not this Mac's profile.
         // Adopt the local copy so completion can clear the gate and re-seed it.
-        guard let json else { return profile }
+        guard let json else { return Adoption(profile: profile) }
         let decoder = JSONDecoder()
-        let remote = try decoder.decode(SyncJSON.self, from: Data(json.utf8))
-        let base = try decoder.decode(SyncJSON.self, from: Data(baseline.utf8))
-        let current = try decoder.decode(SyncJSON.self, from: Data(encode(profile).utf8))
-        var merged = merge(remote: remote, current: current, baseline: base) ?? .object([:])
-        // The starter set only moves up, whichever side changed what: a
-        // lower one would give back starters the team deleted.
-        if case .object(var fields) = merged, case .object(let local) = current {
-            let mergedVersion = fields["starters_version"].flatMap(intValue) ?? 0
-            if let localVersion = local["starters_version"].flatMap(intValue), localVersion > mergedVersion {
-                fields["starters_version"] = local["starters_version"]
-            }
-            // A document from an app without recipes leaves the key out; a
-            // client that has them writes [] to delete them all, never nothing.
-            if fields["video_recipes"] == nil || fields["video_recipes"] == .null, case .array? = local["video_recipes"] {
-                fields["video_recipes"] = local["video_recipes"]
-            }
-            merged = .object(fields)
+        let document = try decoder.decode(SyncMapping.WireRow.self, from: Data(json.utf8))
+        let base = try decoder.decode(SyncMapping.WireRow.self, from: Data(baseline.utf8))
+        let current = try decoder.decode(SyncMapping.WireRow.self, from: Data(encode(profile).utf8))
+        func absent(_ value: SyncJSON?) -> Bool { value == nil || value == .null }
+        // Keys this profile lacks only because its build predates them,
+        // while the copy last seen has them: not edits here. Filling them
+        // from the document cannot mix two Macs' edits, because it happens
+        // only when the document still equals that copy (below).
+        var notHere: Set<String> = joining ? [] : laterKeys.filter { absent(current[$0]) && !absent(base[$0]) }
+        // The team folder's id and name are one choice: taken together or not at all.
+        let folder: Set<String> = ["team_drive_folder_id", "team_drive_folder_name"]
+        if folder.contains(where: { !absent(current[$0]) }) { notHere.subtract(folder) }
+        // Edits here: only the keys this build writes, less those above.
+        let editedHere = keys.contains { key in
+            !notHere.contains(key) && (current[key] ?? .null) != (base[key] ?? .null)
         }
-        return try applying(String(decoding: JSONEncoder().encode(merged), as: UTF8.self), to: profile)
-    }
-
-    private static func merge(remote: SyncJSON?, current: SyncJSON?, baseline: SyncJSON?) -> SyncJSON? {
-        guard current != baseline else { return remote }
-        if case .object(let current) = current, case .object(let baseline) = baseline {
-            var result: [String: SyncJSON] = [:]
-            if case .object(let fields) = remote { result = fields }
-            for key in Set(current.keys).union(baseline.keys) where current[key] != baseline[key] {
-                switch key {
-                case "express_presets", "wizard_presets":
-                    result[key] = mergeNamedList(remote: result[key], current: current[key], baseline: baseline[key])
-                case "video_recipes":
-                    result[key] = mergeNamedList(remote: result[key], current: current[key], baseline: baseline[key], identity: "id")
-                case "starters_version":
-                    // Seeded anywhere, seeded everywhere: the higher set wins.
-                    let remote = result[key].flatMap(Self.intValue) ?? 0, local = current[key].flatMap(Self.intValue) ?? 0
-                    result[key] = remote >= local ? result[key] : current[key]
-                default:
-                    result[key] = merge(remote: result[key], current: current[key], baseline: baseline[key])
+        // The document moved on: every key, including the later builds'
+        // ones and keys this build does not know (a newer build's).
+        let editedThere = Set(document.keys).union(base.keys).contains { key in
+            (document[key] ?? .null) != (base[key] ?? .null)
+        }
+        var taken: SyncMapping.WireRow
+        var replaced = false
+        if !editedHere {
+            taken = document
+        } else if !editedThere {
+            taken = current
+            // The document equals the copy last seen, so these are that
+            // copy's values, not a teammate's edit.
+            for key in notHere { taken[key] = document[key] }
+            // Recipes saved here before the team's arrived stay, next to
+            // the team's (as `ensureVideoRecipes` adds them).
+            if notHere.contains("starters_version"), !notHere.contains("video_recipes"),
+               case .array(let team)? = document["video_recipes"], case .array(let local)? = current["video_recipes"] {
+                func id(_ entry: SyncJSON) -> String? {
+                    if case .object(let fields) = entry { return fields["id"]?.string }
+                    return nil
                 }
+                let ids = Set(team.compactMap(id))
+                taken["video_recipes"] = .array(team + local.filter { id($0).map { !ids.contains($0) } ?? false })
             }
-            // The team upload folder's id and name describe one choice: a local
-            // change to either carries both, so the name never names another folder.
-            if teamFolderKeys.contains(where: { current[$0] != baseline[$0] }) {
-                for key in teamFolderKeys { result[key] = current[key] ?? .null }
-            }
-            return .object(result)
+        } else {
+            taken = document
+            replaced = true
         }
-        return current
-    }
-
-    /// Lists of named entries (Express presets) merge per entry, keyed by
-    /// name: a local add or edit wins for that name, a local delete removes
-    /// the entry unless the other side changed it, and everything the other
-    /// side added or edited survives. The whole list never replaces itself.
-    /// Recipes merge the same way, keyed by `id` so a rename is an edit.
-    static func mergeNamedList(remote: SyncJSON?, current: SyncJSON?, baseline: SyncJSON?,
-                               identity: String = "name") -> SyncJSON? {
-        guard let remote else { return current }
-        func entries(_ value: SyncJSON?) -> [(key: String, value: SyncJSON)] {
-            guard case .array(let items) = value else { return [] }
-            return items.compactMap { item in
-                guard case .object(let fields) = item, case .string(let name)? = fields[identity] else { return nil }
-                return (name.lowercased(), item)
+        if !joining {
+            // A document from a build without recipes leaves the key out; a
+            // build with them writes [] to delete them all, never nothing.
+            // The recipe dub pass goes with the recipes it ran on: without
+            // it `ensureRecipeDubs` would run again over recipes the user
+            // has since turned Dub off on.
+            if absent(taken["video_recipes"]), case .array? = current["video_recipes"] {
+                taken["video_recipes"] = current["video_recipes"]
+                if !absent(current["recipe_dubs_version"]) { taken["recipe_dubs_version"] = current["recipe_dubs_version"] }
+            }
+            // The starter set only moves up: a lower one would give back
+            // starters the team deleted.
+            if let mine = current["starters_version"].flatMap(intValue),
+               mine > (taken["starters_version"].flatMap(intValue) ?? 0) {
+                taken["starters_version"] = current["starters_version"]
             }
         }
-        var merged: [(key: String, value: SyncJSON)] = entries(remote)
-        let local = Dictionary(entries(current), uniquingKeysWith: { first, _ in first })
-        let base = Dictionary(entries(baseline), uniquingKeysWith: { first, _ in first })
-        for key in Set(local.keys).union(base.keys) where local[key] != base[key] {
-            if let edited = local[key] {
-                if let index = merged.firstIndex(where: { $0.key == key }) { merged[index].value = edited }
-                else { merged.append((key, edited)) }
-            } else if let index = merged.firstIndex(where: { $0.key == key }), merged[index].value == base[key] {
-                merged.remove(at: index)
-            }
-        }
-        func name(_ entry: SyncJSON) -> String {
-            if case .object(let fields) = entry, case .string(let name)? = fields["name"] { return name }
-            return ""
-        }
-        return .array(merged.map(\.value).sorted { name($0).localizedCaseInsensitiveCompare(name($1)) == .orderedAscending })
+        let merged = String(decoding: try JSONEncoder().encode(taken), as: UTF8.self)
+        return Adoption(profile: try applying(merged, to: profile), replacedLocalEdits: replaced)
     }
 }
 
@@ -157,6 +176,8 @@ extension Database {
         var blocked = false
         var recipes: [VideoRecipe]?
         var startersVersion: Int?
+        /// The recipe dub pass the document already had: taken with its recipes.
+        var recipeDubsVersion: Int?
     }
 
     func videoRecipeSeedState(startersVersion: Int) throws -> VideoRecipeSeedState {
@@ -173,6 +194,49 @@ extension Database {
             state.recipes = decoded
         }
         state.startersVersion = fields["starters_version"].flatMap(TeamProfileDocument.intValue)
+        state.recipeDubsVersion = fields["recipe_dubs_version"].flatMap(TeamProfileDocument.intValue)
+        return state
+    }
+
+    /// Whether the one-time recipe dub pass may run now on a team profile,
+    /// read from the team's document as this Mac last pulled it (the
+    /// server's copy, not this Mac's waiting change). Blocked while a join
+    /// or adoption is open, before this Mac has ever pulled the document,
+    /// or while the team has editing defaults this Mac has not taken yet.
+    struct RecipeDubsState: Sendable {
+        var blocked = false
+        /// The pass the team (or this Mac's document) already had.
+        var version: Int?
+        /// Each of the team's recipes' version, by id; nil when the team's
+        /// document has no recipes key.
+        var teamRecipeVersions: [String: Int]?
+        /// The team's document carries editing defaults.
+        var teamHasEditing = false
+    }
+
+    func recipeDubsState() throws -> RecipeDubsState {
+        guard try !initialSyncPending() else { return RecipeDubsState(blocked: true) }
+        guard try connection.query("SELECT 1 FROM sync_profile_adoption").isEmpty else { return RecipeDubsState(blocked: true) }
+        let decoder = JSONDecoder()
+        guard let wire = try connection.query("SELECT wire_json FROM sync_wire_rows WHERE \"table\" = 'profile_documents' LIMIT 1")
+                .first?["wire_json"]?.stringValue,
+              let row = try? decoder.decode(SyncMapping.WireRow.self, from: Data(wire.utf8)),
+              !SyncMapping.isDeleted(row), let teamJSON = row["document_json"]?.string,
+              let team = try? decoder.decode(SyncMapping.WireRow.self, from: Data(teamJSON.utf8))
+        else { return RecipeDubsState(blocked: true) }
+        var state = RecipeDubsState()
+        let local = try syncedProfileDocument().flatMap { try? decoder.decode(SyncMapping.WireRow.self, from: Data($0.utf8)) }
+        let versions = [team["recipe_dubs_version"], local?["recipe_dubs_version"]].compactMap { $0.flatMap(TeamProfileDocument.intValue) }
+        state.version = versions.max()
+        state.teamHasEditing = team["editing"] != nil && team["editing"] != .null
+        if case .array(let recipes)? = team["video_recipes"] {
+            var byID: [String: Int] = [:]
+            for case .object(let fields) in recipes {
+                guard let id = fields["id"]?.string, let version = fields["version"].flatMap(TeamProfileDocument.intValue) else { continue }
+                byID[id] = version
+            }
+            state.teamRecipeVersions = byID
+        }
         return state
     }
 
@@ -183,15 +247,34 @@ extension Database {
         try connection.execute("INSERT OR IGNORE INTO sync_profile_adoption(id, baseline_json) VALUES (1, ?)", [.text(baseline)])
     }
 
-    func syncProfileAdoption() throws -> (document: String?, baseline: String)? {
+    /// `joining`: the document is the team's, pulled by a join into a
+    /// profile made here (`TeamProfileDocument.adopting` takes it as it is).
+    /// An open bootstrap on a profile that never completed an adoption is a
+    /// join too: an older build stopped mid-join never wrote the flag, and
+    /// the pull it already made is not made again. A bootstrap reopened on
+    /// a member's profile (`seedFootageSync`) is not a join.
+    func syncProfileAdoption() throws -> (document: String?, baseline: String, joining: Bool)? {
         guard let baseline = try connection.query("SELECT baseline_json FROM sync_profile_adoption WHERE id = 1").first?["baseline_json"]?.stringValue else { return nil }
-        return (try syncedProfileDocument(), baseline)
+        let joining = try profileSyncFlag(Self.joinedProfileFlag)
+            || (initialSyncPending() && !profileSyncFlag(Self.memberProfileFlag))
+        return (try syncedProfileDocument(), baseline, joining)
     }
 
     /// Call only after the store's profile file was saved successfully.
-    func completeSyncProfileAdoption(_ savedProfile: BrandProfile) throws {
+    /// `replacedLocalEdits`: the adoption replaced this Mac's unsent edits
+    /// with a teammate's document. The notice is recorded with the adoption,
+    /// so a Stop or failure later in the cycle cannot lose it.
+    func completeSyncProfileAdoption(_ savedProfile: BrandProfile, replacedLocalEdits: Bool = false) throws {
         try connection.transaction {
             try connection.execute("DELETE FROM sync_profile_adoption")
+            try setProfileSyncFlag(Self.joinedProfileFlag, false)
+            try setProfileSyncFlag(Self.memberProfileFlag, true)
+            // A pull that dropped this Mac's waiting change for a teammate's
+            // document is told now that the profile really took it.
+            if try replacedLocalEdits || profileSyncFlag(Self.pulledOverProfileFlag) {
+                try setProfileSyncFlag(Self.replacedProfileFlag, true)
+            }
+            try setProfileSyncFlag(Self.pulledOverProfileFlag, false)
             try completeInitialSync()
             try saveSyncProfile(savedProfile)
         }
@@ -203,7 +286,9 @@ extension Database {
         if try !connection.query("SELECT 1 FROM sync_profile_adoption").isEmpty { return }
         // An interrupted join may already have downloaded the shared document.
         // Do not replace it with the still-unadopted local UI snapshot on retry.
-        if try initialSyncPending(),
+        // A bootstrap reopened on a member (`seedFootageSync`) is not a join:
+        // its edits are saved and uploaded as usual.
+        if try initialSyncPending(), try !profileSyncFlag(Self.memberProfileFlag),
            try !connection.query("SELECT 1 FROM sync_wire_rows WHERE \"table\" = 'profile_documents'").isEmpty {
             // A v26 interrupted join has no durable adoption baseline yet.
             // Its current local profile is the baseline, not the remote copy.
@@ -215,17 +300,13 @@ extension Database {
         // Preserve fields added by a newer app inside the document as well as
         // at the top level of the wire row.
         var fields = try JSONDecoder().decode(SyncMapping.WireRow.self, from: Data(current.utf8))
-        // Every adoption baseline below (a v26 join above predates recipes):
-        // before this Mac has the team's recipes, it
-        // leaves its own out, so recipes saved here first merge in as additions.
-        var adoptionFields = fields
-        if profile.videoRecipes == nil || profile.startersVersion == nil {
-            adoptionFields.removeValue(forKey: "video_recipes")
-            adoptionFields.removeValue(forKey: "starters_version")
-        }
-        let adoptionBaseline = String(decoding: try JSONEncoder().encode(adoptionFields), as: UTF8.self)
         if let previous = try syncedProfileDocument() {
             let saved = try JSONDecoder().decode(SyncMapping.WireRow.self, from: Data(previous.utf8))
+            // Every adoption below is measured against the synced document
+            // as it is, never this save's profile: an edit made here before
+            // the next sync is then an edit, kept unless the team's document
+            // moved on meanwhile (`TeamProfileDocument.adopting`).
+            let adoptionBaseline = previous
             // An older client preserved editing in the wire document but
             // could not apply it to BrandProfile. Adopt it before uploading;
             // otherwise this upgraded Mac would delete the team's policy.
@@ -256,6 +337,15 @@ extension Database {
                                        [.text(adoptionBaseline)])
                 return
             }
+            // And the recipe dub pass (docs/Dub-All-Recipes-Plan.md): a Mac
+            // that synced the team's pass on an older build kept it only in
+            // this document. Uploading without it would let every Mac run
+            // the pass again over the team's recipes.
+            if profile.recipeDubsVersion == nil, saved["recipe_dubs_version"] != nil, saved["recipe_dubs_version"] != .null {
+                try connection.execute("INSERT OR IGNORE INTO sync_profile_adoption(id, baseline_json) VALUES (1, ?)",
+                                       [.text(adoptionBaseline)])
+                return
+            }
             // And the team upload folder added in 1.137.
             if profile.teamDriveFolderID == nil, saved["team_drive_folder_id"] != nil, saved["team_drive_folder_id"] != .null {
                 try connection.execute("INSERT OR IGNORE INTO sync_profile_adoption(id, baseline_json) VALUES (1, ?)",
@@ -270,6 +360,52 @@ extension Database {
             ON CONFLICT(sync_id) DO UPDATE SET document_json = excluded.document_json
             WHERE document_json <> excluded.document_json
             """, [.text(id.uuidString.lowercased()), .text(json)])
+    }
+
+    nonisolated static let joinedProfileFlag = "joined"
+    /// The user is still to be told that a teammate's document replaced
+    /// this Mac's unsent change. Set only by a completed adoption.
+    nonisolated static let replacedProfileFlag = "replaced"
+    /// A pull dropped this Mac's waiting change for a teammate's newer
+    /// document; the adoption that follows turns it into `replaced`.
+    nonisolated static let pulledOverProfileFlag = "pulled_over"
+    /// This Mac has adopted the team's document at least once since it
+    /// attached (cleared by `detachSync`).
+    nonisolated static let memberProfileFlag = "member"
+
+    /// Durable notes about the profile document between a pull and the
+    /// adoption or the status line that reads them. The table is made on
+    /// first use, so no schema step is needed.
+    func setProfileSyncFlag(_ name: String, _ on: Bool) throws {
+        try connection.execute("CREATE TABLE IF NOT EXISTS sync_profile_flags (name TEXT PRIMARY KEY)")
+        if on { try connection.execute("INSERT OR IGNORE INTO sync_profile_flags(name) VALUES (?)", [.text(name)]) }
+        else { try connection.execute("DELETE FROM sync_profile_flags WHERE name = ?", [.text(name)]) }
+    }
+
+    func profileSyncFlag(_ name: String) throws -> Bool {
+        try connection.execute("CREATE TABLE IF NOT EXISTS sync_profile_flags (name TEXT PRIMARY KEY)")
+        return try !connection.query("SELECT 1 FROM sync_profile_flags WHERE name = ?", [.text(name)]).isEmpty
+    }
+
+    /// Whether an adoption replaced this Mac's unsent profile
+    /// change with a teammate's newer document and the user has not been
+    /// told yet. `clearProfileReplacedNotice` once they are.
+    func profileReplacedNoticePending() throws -> Bool {
+        // Never while an adoption is still open: the profile has not taken
+        // the teammate's document yet.
+        try connection.query("SELECT 1 FROM sync_profile_adoption").isEmpty
+            && profileSyncFlag(Self.replacedProfileFlag)
+    }
+
+    func clearProfileReplacedNotice() throws {
+        try setProfileSyncFlag(Self.replacedProfileFlag, false)
+    }
+
+    /// `profileReplacedNoticePending`, then cleared.
+    func takeProfileReplacedNotice() throws -> Bool {
+        guard try profileReplacedNoticePending() else { return false }
+        try setProfileSyncFlag(Self.replacedProfileFlag, false)
+        return true
     }
 
     func syncedProfileDocument() throws -> String? {

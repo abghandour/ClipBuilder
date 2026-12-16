@@ -43,7 +43,7 @@ nonisolated struct MiniStrikeStatusRequest: Equatable, Sendable {
             && a.strikeSlowMotion == b.strikeSlowMotion && a.strikeFlash == b.strikeFlash
             && a.strikeHighlights == b.strikeHighlights && a.strikeImpactFreeze == b.strikeImpactFreeze
             && a.transitionChoice == b.transitionChoice && a.allowedTransitions == b.allowedTransitions
-            && a.dubLanguage == b.dubLanguage && a.includeIntroBumper == b.includeIntroBumper
+            && a.dubLanguage == b.dubLanguage && a.dubLanguages == b.dubLanguages && a.includeIntroBumper == b.includeIntroBumper
             && a.includeOutroBumper == b.includeOutroBumper && a.includeMiddleBumper == b.includeMiddleBumper
             && a.includeOutro == b.includeOutro && a.formatPreset == b.formatPreset
             && a.useBRoll == b.useBRoll && a.manualBRoll == b.manualBRoll

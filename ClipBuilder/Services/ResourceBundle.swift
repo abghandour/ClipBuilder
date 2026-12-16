@@ -299,7 +299,8 @@ nonisolated enum ResourceBundle {
                 // the same name get distinct names.
                 var bundledNames: [String: String] = [:]
                 var count = 0
-                for template in OverlayTemplateStore.list() {
+                // Built-in designs come with every copy of the app.
+                for template in OverlayTemplateStore.savedList() {
                     try Task.checkCancellation()
                     var composition = template.composition
                     for index in composition.images.indices {

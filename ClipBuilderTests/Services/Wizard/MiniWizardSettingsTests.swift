@@ -57,7 +57,7 @@ struct MiniWizardSettingsTests {
                     let result = settings.step2Options(base: base)
                     #expect(result.renderSettings?.quality == quality && result.renderSettings?.preset == preset)
                     #expect(result.renderSettings?.customCRF == 17)
-                    #expect(result.addCaptions == enabled && result.captionLanguage == (enabled ? "en" : nil))
+                    #expect(result.addCaptions == enabled && result.captionLanguage == nil)
                     #expect(result.includeIntroBumper == enabled && result.includeOutroBumper == enabled)
                     #expect(result.includeWatermark == enabled && result.enableTextOverlays == enabled)
                     #expect(result.nameTagsOnly == true)

@@ -489,8 +489,11 @@ struct TextLooksView: View {
 
     private func addPreset(_ id: String) {
         if tab == .captions, let preset = CaptionPresets.styles.first(where: { $0.name == id }) {
-            let copy = NamedCaptionStyle(name: preset.name, style: preset.style, family: preset.family)
-            store.activeProfile.captionStyles = (store.activeProfile.captionStyles ?? []) + [copy]
+            // Talking Head keeps its fixed id the first time, so recipes that name it find it.
+            let saved = store.activeProfile.captionStyles ?? []
+            let id = preset.id == CaptionPresets.talkingHeadID && !saved.contains { $0.id == preset.id } ? preset.id : UUID()
+            let copy = NamedCaptionStyle(id: id, name: preset.name, style: preset.style, family: preset.family)
+            store.activeProfile.captionStyles = saved + [copy]
             selection = copy.id.uuidString
         } else if tab == .tags, let preset = TextLookPresets.tags.first(where: { $0.name == id }) {
             let copy = NamedTagStyle(name: preset.name, style: preset.style)

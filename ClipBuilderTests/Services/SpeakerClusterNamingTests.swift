@@ -53,6 +53,26 @@ struct SpeakerClusterNamingTests {
                                                 rosterAfter: ["aljo"], verdict: healthy))
     }
 
+    @Test("Missing passes map speakers once for a new transcript, no map, a changed roster, or a suspicious map")
+    func missingPassesMap() {
+        let healthy = SpeakerClusterNaming.Summary(clusters: 2, namedClusters: 2, namedKeys: ["aljo", "ariel"],
+                                                   rosterKeys: ["aljo", "ariel"], layout: .splitHorizontal)
+        let collapsed = SpeakerClusterNaming.Summary(clusters: 2, namedClusters: 2, namedKeys: ["aljo"],
+                                                     rosterKeys: ["aljo", "ariel"], layout: .splitHorizontal)
+        #expect(SpeakerClusterNaming.missingPassesNeedMap(newTranscript: true, rosterBefore: nil,
+                                                          rosterAfter: ["aljo", "ariel"], summary: healthy))
+        #expect(SpeakerClusterNaming.missingPassesNeedMap(newTranscript: false, rosterBefore: nil,
+                                                          rosterAfter: ["aljo", "ariel"], summary: nil))
+        #expect(SpeakerClusterNaming.missingPassesNeedMap(newTranscript: false, rosterBefore: [],
+                                                          rosterAfter: ["aljo", "ariel"], summary: healthy))
+        #expect(SpeakerClusterNaming.missingPassesNeedMap(newTranscript: false, rosterBefore: nil,
+                                                          rosterAfter: ["aljo", "ariel"], summary: collapsed))
+        #expect(!SpeakerClusterNaming.missingPassesNeedMap(newTranscript: false, rosterBefore: nil,
+                                                           rosterAfter: ["aljo", "ariel"], summary: healthy))
+        #expect(!SpeakerClusterNaming.missingPassesNeedMap(newTranscript: false, rosterBefore: ["aljo", "ariel"],
+                                                           rosterAfter: ["aljo", "ariel"], summary: healthy))
+    }
+
     @Test("Equal speech, equal visibility, and equal overlap never pick a name by order")
     func ties() {
         let turns = [SpeakerTurn(videoID: 2, start: 0, end: 10, cluster: 0, confidence: 1),

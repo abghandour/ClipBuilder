@@ -39,9 +39,13 @@ struct ExpressBatchWatermarkTests {
             { $0.framing = Framing(subject: .vipFocus) },
             { $0.useBRoll = true; $0.brollInstructions = "Add reactions" },
             { $0.includeWatermark = false },
+            { $0.includeIntroBumper = true }, { $0.includeOutroBumper = true },
         ] {
             var changed = options; mutation(&changed)
             #expect(!ExpressBatchWatermark.canFold(options: changed, plan: plan, hasPodcastDocument: true, batchID: "batch"))
         }
+        var compilation = options; compilation.formatPreset = "compilation"
+        var titled = plan; titled.introTitle = "Best of"
+        #expect(!ExpressBatchWatermark.canFold(options: compilation, plan: titled, hasPodcastDocument: true, batchID: "batch"))
     }
 }

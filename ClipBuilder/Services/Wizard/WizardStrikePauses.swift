@@ -261,7 +261,7 @@ nonisolated enum WizardStrikePauses {
                            sourceType: VideoType?, options: WizardOptions) -> String? {
         let clip = plan.clips[index]
         let cut = cut.map { WizardSharedPauses.expanded($0) }
-        if options.dubLanguage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+        if options.dubbedRun {
             return "dubbed reels have no speech during holds"
         }
         if cut?.videoTrack.contains(where: \.isCutaway) == true
@@ -490,7 +490,7 @@ nonisolated enum WizardStrikePauses {
             }
         }
         guard requested(options) || hasDrawings else { return result }
-        if options.dubLanguage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+        if options.dubbedRun {
             if requested(options) { result.messages.append(dubSkipMessage) }
             if hasDrawings { result.messages.append("Drawing: skipped for dubbed reels; holds have no speech.") }
             return result
@@ -614,7 +614,7 @@ nonisolated enum WizardStrikePauses {
         guard impactRequested(options) else { return result }
         let renderPlan = presentation?.plan ?? plan
         let renderOptions = presentation?.options ?? options
-        if options.dubLanguage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+        if options.dubbedRun {
             if !result.messages.contains(dubSkipMessage) { result.messages.append(dubSkipMessage) }
             return result
         }

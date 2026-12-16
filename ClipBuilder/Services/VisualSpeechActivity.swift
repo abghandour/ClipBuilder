@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreVideo
 import Foundation
+import os
 import Vision
 
 /// How much each face slot's mouth region moves over time: a cheap "who is
@@ -63,6 +64,7 @@ nonisolated enum VisualSpeechActivity {
         defer { reader.cancelReading() }
 
         let binCount = Int((duration / binSeconds).rounded(.up))
+        guard binCount > 0 else { return Activity(binSeconds: binSeconds, motion: tiles.map { _ in [] }) }
         var sums = tiles.map { _ in [Double](repeating: 0, count: binCount) }
         var counts = tiles.map { _ in [Int](repeating: 0, count: binCount) }
         // Edge-ring hue counts per slot per bin: rings[slot][bin][hueBucket].
@@ -103,12 +105,14 @@ nonisolated enum VisualSpeechActivity {
                 for (slot, box) in largest { faceBoxes[slot] = box }
             }
             let bin = min(binCount - 1, max(0, Int(time / binSeconds)))
+            // Tiles and face boxes are upright; the decoded buffer is not
+            // turned by the track's transform.
             for (slot, tile) in tiles.enumerated() {
-                let histogram = ringHues(pixelBuffer, tile: tile)
+                let histogram = ringHues(pixelBuffer, tile: bufferTile(tile, orientation: orientation))
                 for h in 0..<(hueBuckets * 2) { rings[slot][bin][h] += histogram[h] }
                 ringFrames[slot][bin] += 1
             }
-            for tile in tiles {
+            for (slot, tile) in tiles.enumerated() {
                 guard let face = faceBoxes[tile.index] else { continue }
                 let mouth = CGRect(x: face.minX + face.width * 0.2, y: face.minY + face.height * 0.55,
                                    width: face.width * 0.6, height: face.height * 0.4)
@@ -116,15 +120,16 @@ nonisolated enum VisualSpeechActivity {
                 // speech: their motion is the reference the mouth must beat.
                 let eyes = CGRect(x: face.minX + face.width * 0.15, y: face.minY + face.height * 0.15,
                                   width: face.width * 0.7, height: face.height * 0.3)
-                guard let patch = luminancePatch(pixelBuffer, region: mouth),
-                      let eyePatch = luminancePatch(pixelBuffer, region: eyes) else { continue }
+                guard let patch = luminancePatch(pixelBuffer, region: AppearanceSignature.bufferRect(fromDisplay: mouth, orientation: orientation)),
+                      let eyePatch = luminancePatch(pixelBuffer, region: AppearanceSignature.bufferRect(fromDisplay: eyes, orientation: orientation))
+                else { continue }
                 if let last = previous[tile.index], last.count == patch.count,
                    let lastEyes = previousEyes[tile.index], lastEyes.count == eyePatch.count {
                     var diff = 0.0, reference = 0.0
                     for i in patch.indices { diff += Double(abs(patch[i] - last[i])) }
                     for i in eyePatch.indices { reference += Double(abs(eyePatch[i] - lastEyes[i])) }
-                    sums[tile.index][bin] += max(0, diff / Double(patch.count) - reference / Double(eyePatch.count))
-                    counts[tile.index][bin] += 1
+                    sums[slot][bin] += max(0, diff / Double(patch.count) - reference / Double(eyePatch.count))
+                    counts[slot][bin] += 1
                 }
                 previous[tile.index] = patch
                 previousEyes[tile.index] = eyePatch
@@ -149,6 +154,16 @@ nonisolated enum VisualSpeechActivity {
     }
 
     static let hueBuckets = 12
+
+    /// The tile's cell in the decoded buffer's own (unrotated) frame.
+    static func bufferTile(_ tile: PodcastTile, orientation: CGImagePropertyOrientation) -> PodcastTile {
+        guard orientation != .up else { return tile }
+        let rect = AppearanceSignature.bufferRect(fromDisplay: CGRect(x: tile.x, y: tile.y, width: tile.w, height: tile.h),
+                                                  orientation: orientation)
+        var turned = tile
+        turned.x = rect.minX; turned.y = rect.minY; turned.w = rect.width; turned.h = rect.height
+        return turned
+    }
 
     /// Per hue bucket, how strongly a thin line of that color runs along
     /// the tile's edge: the second-best of the four edge bands by the
@@ -280,7 +295,12 @@ nonisolated enum VisualSpeechActivity {
     }
 
     /// Diagnostics: the hue bucket the last measurement treated as the border.
-    nonisolated(unsafe) static var lastHighlightHue: Int?
+    /// Measurements run concurrently, so it sits behind a lock.
+    static var lastHighlightHue: Int? {
+        get { highlightHueLock.withLock { $0 } }
+        set { highlightHueLock.withLock { $0 = newValue } }
+    }
+    private static let highlightHueLock = OSAllocatedUnfairLock<Int?>(initialState: nil)
 
     /// How a stored frame must be turned to display upright.
     static func displayOrientation(of transform: CGAffineTransform) -> CGImagePropertyOrientation {

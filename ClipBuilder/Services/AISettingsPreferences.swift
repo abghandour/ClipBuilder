@@ -18,8 +18,10 @@ import Foundation
     static let wizardKeys: [String: String] = [
         "aiInstructions": "wizard.aiInstructions", "formatPreset": "wizard.formatPreset",
         "tastePreset": "wizard.tastePreset",
-        "captionLanguage": "wizard.captionLanguage",
+        // No "captionLanguage": retired (`RecipeFields.retiredKeys`); a value
+        // older builds left in "wizard.captionLanguage" is never read.
         "dubLanguage": "wizard.dubLanguage",
+        "dubLanguagesFrom": "wizard.dubLanguagesFrom",
         "lipSync": "wizard.lipSync",
         "drawnPauses": "wizard.drawnPauses",
         "removeFillerWords": "wizard.removeFillerWords",
@@ -59,6 +61,8 @@ import Foundation
         "fixedOverlayPosition": WizardExpressExtras.overlayPositionKey,
         "fixedOverlayEdits": WizardExpressExtras.overlayEditsKey,
         "fixedOverlayAvoidOverlap": WizardExpressExtras.overlayAvoidOverlapKey,
+        // Stored for the Talking Head recipe; the run reads them in a later phase.
+        "trimEdges": "wizard.trimEdges", "overlayTextLanguage": "wizard.overlayTextLanguage",
         "framing": WizardExpressExtras.framingKey,
         "watermarkOverlayTemplate": WizardExpressExtras.watermarkOverlayKey,
         "watermarkOpacity": WizardExpressExtras.watermarkOpacityKey,
@@ -83,6 +87,14 @@ import Foundation
         var held = fields
         for copies in WizardPresetBridge.expressMirrors.values {
             for copy in copies { held[copy] = current[copy] }
+        }
+        // With Dub off the wizard reads no list back (see `wizard`).
+        if held["dubLanguages"] != nil, (held["dubLanguage"]?.string ?? "").isEmpty, held["dubLanguage"] != nil {
+            held["dubLanguages"] = .null
+        }
+        // Nor where the list comes from.
+        if held["dubLanguagesFrom"] != nil, (held["dubLanguage"]?.string ?? "").isEmpty, held["dubLanguage"] != nil {
+            held["dubLanguagesFrom"] = .null
         }
         held["allowedTransitions"] = current["allowedTransitions"]
         for key in ["fixedOverlayDuration", "targetDurationSeconds"] {
@@ -130,6 +142,20 @@ import Foundation
         }
         // Whole video is stored as 0; everywhere else it is no length (null).
         if let duration = result["fixedOverlayDuration"]?.number, duration <= 0 { result["fixedOverlayDuration"] = .null }
+        // The Full wizard keeps its dub languages as a JSON list, used only
+        // while Dub is on and the list still holds the language (as Generate
+        // reads it); with Dub off a leftover list is not an answer.
+        let storedLanguages = defaults.string(forKey: WizardDubLanguagesStorage.key)
+        let languages = WizardDubLanguagesStorage.resolved(json: storedLanguages, single: result["dubLanguage"]?.string ?? "")
+        if WizardDubLanguagesStorage.decode(storedLanguages) != nil, !languages.isEmpty {
+            result["dubLanguages"] = .array(languages.map(JSONSetting.string))
+        } else if result["dubLanguages"] != nil {
+            result["dubLanguages"] = .null
+        }
+        // "project" counts only while Dub is on; otherwise a fixed list (null).
+        if (result["dubLanguage"]?.string ?? "").isEmpty || !LanguageTarget.followsProject(result["dubLanguagesFrom"]?.string) {
+            result["dubLanguagesFrom"] = nil
+        }
         if let selected = defaults.string(forKey: "wizard.safeAreaPlatforms") {
             let platforms = selected.split(separator: ",").map(String.init)
             result["safe_area_platforms"] = platforms.isEmpty ? .null : .array(platforms.map(JSONSetting.string))
@@ -303,6 +329,19 @@ import Foundation
                 defaults.set(override.rawValue, forKey: WizardDefaults.brandingOverrideKey)
             }
             if scopes.contains(.options) {
+                switch result["dubLanguages"] {
+                case .array(let values)?:
+                    defaults.set(WizardDubLanguagesStorage.encode(values.compactMap(\.string)), forKey: WizardDubLanguagesStorage.key)
+                case .null?: defaults.removeObject(forKey: WizardDubLanguagesStorage.key)
+                default:
+                    // An older recipe names one language (or Dub off) without
+                    // a list: the saved list must not add languages to it.
+                    if result["dubLanguage"] != nil { defaults.removeObject(forKey: WizardDubLanguagesStorage.key) }
+                }
+                // Languages named without saying where from are a fixed list.
+                if result["dubLanguagesFrom"] == nil, result["dubLanguage"] != nil || result["dubLanguages"] != nil {
+                    defaults.removeObject(forKey: "wizard.dubLanguagesFrom")
+                }
                 if result["safe_area_platforms"] != nil {
                     defaults.set(list("safe_area_platforms"), forKey: "wizard.safeAreaPlatforms")
                 }

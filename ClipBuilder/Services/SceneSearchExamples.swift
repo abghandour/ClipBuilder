@@ -17,7 +17,7 @@ nonisolated enum SceneSearchExamples {
         switch type {
         case .fight, .recap: "e.g. the knockdown, or the exchange against the fence"
         case .training: "e.g. the coach correcting a fighter's guard on the pads"
-        case .interview, .podcast: "e.g. the guest laughing at the host's story"
+        case .interview, .podcast, .talkingHead: "e.g. the guest laughing at the host's story"
         case .screen: "e.g. the moment the settings panel opens"
         case .other, nil: "e.g. the moment everyone starts laughing"
         }

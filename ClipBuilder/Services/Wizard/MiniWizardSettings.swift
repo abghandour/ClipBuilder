@@ -21,6 +21,8 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
     }
 
     var captions = false
+    /// Stored for older settings only: captions always follow the language
+    /// spoken in each version (user rule 2026-12-15), so this never changes them.
     var englishCaptions = false
     var captionPosition: String?
     var speakerCaptionPositions: [String: String]?
@@ -82,8 +84,16 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
     var musicTrack: String?
     var dub = false
     var dubLanguage: String?
+    /// Every dub language Generate makes; nil reads `dubLanguage` alone.
+    var dubLanguages: [String]?
+    /// "project": Generate dubs into the project's languages
+    /// (`LanguageTarget.fromProject`); `dubLanguages` is then a snapshot.
+    var dubLanguagesFrom: String?
     /// With a dub: re-time the mouths to it after the render (Sync Labs, paid).
     var lipSync = false
+    /// "original" keeps the fixed overlay's words in every dub; nil
+    /// translates them. Set by a recipe; Express has no control of its own.
+    var overlayTextLanguage: String?
     var outputMode: MiniWizardFlow.OutputMode = .separateVideos
 
     mutating func didEditBRoll() { includeBRoll = true }
@@ -147,7 +157,8 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         case removeFillerWords, drawnPauses, strikeHighlightStyle
         case actionOverlays, pauseOnContact, pauseOnContactSeconds, slowIntoContact, slowIntoContactStrength, flashOnContact
         case overlay, overlayTemplate, overlayStart, overlayDuration, overlayTexts, overlayPosition, overlayEdits, overlayAvoidOverlap, outputMode, transition, look
-        case muteSourceAudio, music, musicTrack, dub, dubLanguage, lipSync
+        case muteSourceAudio, music, musicTrack, dub, dubLanguage, dubLanguages, dubLanguagesFrom, lipSync
+        case overlayTextLanguage
     }
     /// Legacy controls remain readable; new snapshots carry only Framing.
     func encode(to encoder: Encoder) throws {
@@ -200,6 +211,9 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         try c.encodeIfPresent(musicTrack, forKey: .musicTrack)
         try c.encodeIfPresent(dub, forKey: .dub)
         try c.encodeIfPresent(dubLanguage, forKey: .dubLanguage)
+        try c.encodeIfPresent(dubLanguages, forKey: .dubLanguages)
+        try c.encodeIfPresent(dubLanguagesFrom, forKey: .dubLanguagesFrom)
+        try c.encodeIfPresent(overlayTextLanguage, forKey: .overlayTextLanguage)
         if lipSync { try c.encode(lipSync, forKey: .lipSync) }
     }
 
@@ -261,6 +275,9 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         musicTrack = try c.decodeIfPresent(String.self, forKey: .musicTrack)
         dub = try c.decodeIfPresent(Bool.self, forKey: .dub) ?? false
         dubLanguage = try c.decodeIfPresent(String.self, forKey: .dubLanguage)
+        dubLanguages = try? c.decodeIfPresent([String].self, forKey: .dubLanguages)
+        dubLanguagesFrom = try? c.decodeIfPresent(String.self, forKey: .dubLanguagesFrom)
+        overlayTextLanguage = try? c.decodeIfPresent(String.self, forKey: .overlayTextLanguage)
         lipSync = try c.decodeIfPresent(Bool.self, forKey: .lipSync) ?? false
         framing = try c.decodeIfPresent(Framing.self, forKey: .framing) ?? Framing()
         let oldKeys: [WizardOptions.CodingKeys] = [.podcastFraming, .highlightFraming, .interviewZoom,
@@ -302,8 +319,11 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         render.preset = preset
         result.renderSettings = render
         result.framing = framing
-        result.dubLanguage = dub ? (dubLanguage ?? DubLanguageChoices.defaultLanguage) : nil
+        result.dubLanguage = dub ? effectiveDubLanguages.first : nil
+        result.dubLanguages = dub ? effectiveDubLanguages : nil
+        result.dubLanguagesFrom = dub ? dubLanguagesFrom : nil
         result.lipSync = dub && lipSync ? true : nil
+        result.overlayTextLanguage = overlayTextLanguage
         result.includeIntroBumper = introVideo
         result.includeOutroBumper = outroVideo
         // Library paths resolve to this Mac's files in AppStore.generateMiniVideos.
@@ -322,12 +342,48 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         return result
     }
 
-    /// The language the captions are shown in when it is not the one spoken:
-    /// the dub's, or English. Nil with captions off or in the spoken language.
+    /// The language a dubbed version's captions are shown in: the dub's.
+    /// Nil with captions off or no dub, when captions are in the spoken
+    /// language (`englishCaptions` is stored only and never changes them).
     var voiceCaptionLanguage: String? {
-        guard captions else { return nil }
-        if dub { return dubLanguage ?? DubLanguageChoices.defaultLanguage }
-        return englishCaptions ? "en" : nil
+        guard captions, dub else { return nil }
+        return effectiveDubLanguages.first
+    }
+
+    /// Following the project's dub languages: they replace the list for a
+    /// run (docs/Dub-Project-Languages-Plan.md). With none, Dub goes off and
+    /// the run makes the original only. A fixed list is unchanged. The copy
+    /// names its languages (`dubLanguagesFrom` cleared): a run held by a
+    /// voice or review prompt makes exactly what was checked, even if the
+    /// project's languages change meanwhile.
+    ///
+    /// A fixed list loses the spoken language too, and muted source sound
+    /// turns Dub off (no speech to dub), as the render would: the voice and
+    /// review checks then ask only for what is made. `mutesSource` is the
+    /// mute the run applies (`mutesSource(for:)`), never the raw remembered
+    /// toggle: footage that hides the toggle plays its sound.
+    func resolvingProjectDubs(project: ProjectLanguages, spoken: [String], mutesSource: Bool) -> MiniWizardSettings {
+        guard dub else { return self }
+        let follows = LanguageTarget.followsProject(dubLanguagesFrom)
+        let list = mutesSource ? [] : LanguageTarget.runDubLanguages(from: dubLanguagesFrom, fixed: effectiveDubLanguages,
+                                                                         project: project, spoken: spoken)
+        if !follows, list == effectiveDubLanguages { return self }
+        var copy = self
+        copy.dubLanguagesFrom = nil
+        if list.isEmpty {
+            copy.dub = false
+        } else {
+            copy.dubLanguages = list
+            copy.dubLanguage = list.first
+        }
+        return copy
+    }
+
+    /// The dub languages Generate makes with Dub on: the list, else the one
+    /// language, else the default. Never empty.
+    var effectiveDubLanguages: [String] {
+        let list = LanguageTarget.cleaned(dubLanguages ?? [dubLanguage ?? ""])
+        return list.isEmpty ? [DubLanguageChoices.defaultLanguage] : list
     }
 
     /// The Overlays tab's choices as render options: captions, name tags,
@@ -346,7 +402,9 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         result.captionPosition = captionPosition
         result.speakerCaptionPositions = speakerCaptionPositions
         result.captionStyleID = captionStyleID
-        result.captionLanguage = englishCaptions ? "en" : nil
+        // Captions follow the spoken language of each version (user rule
+        // 2026-12-15): the stored `englishCaptions` never translates them.
+        result.captionLanguage = nil
         result.includeWatermark = watermark
         let watermarkName = watermarkOverlay?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         result.watermarkOverlayTemplate = watermark && !watermarkName.isEmpty ? watermarkName : nil
@@ -376,11 +434,12 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
     /// other choice stays. The rough cut sheet's Apply lands here.
     /// `nameTags`, `captionLanguage` and `strikeActions` say whether the sheet showed those
     /// rows: a hidden row's value was forced by `effective(for:)`, not
-    /// chosen, so the page keeps its own.
+    /// chosen, so the page keeps its own. The filler cut is not adopted: the
+    /// sheet has no control for it (it lives on the Audio tab), so its value
+    /// is a stale or forced copy of the page's.
     func adoptingOverlays(from other: Self, nameTags: Bool = true, captionLanguage: Bool = true, strikeActions: Bool = true) -> Self {
         var result = self
         result.drawnPauses = other.drawnPauses
-        result.removeFillerWords = other.removeFillerWords
         if strikeActions {
             result.strikeHighlightStyle = other.strikeHighlightStyle
             result.actionOverlays = other.actionOverlays
@@ -441,6 +500,12 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         return overlay && !name.isEmpty ? name : nil
     }
 
+    /// The source is muted on `flow`'s footage: the toggle is on and shown
+    /// (`effective(for:)` clears it where it is hidden).
+    func mutesSource(for flow: MiniWizardFlow) -> Bool {
+        flow.showsAudioOptions && muteSourceAudio
+    }
+
     /// Hidden questions must not leak a remembered answer into another video type.
     func effective(for flow: MiniWizardFlow, introAvailable: Bool, outroAvailable: Bool) -> Self {
         var result = self
@@ -479,8 +544,10 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         result.preset = profile.defaultRenderSettings.preset
         if result.quality == .custom { result.quality = .balanced }
         if result.preset == .custom { result.preset = .portrait1080 }
-        result.dubLanguage = profile.editing?.footage.dubLanguage
+        let profileList = profile.editing?.footage.profileDubLanguages ?? []
+        result.dubLanguage = profileList.first
         result.dub = result.dubLanguage != nil
+        result.dubLanguages = profileList.count > 1 ? profileList : nil
         return result
     }
 
@@ -540,7 +607,16 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         result.look = defaults.string(forKey: key(.look)) ?? ""
         result.musicTrack = defaults.string(forKey: key(.musicTrack))
         result.dubLanguage = defaults.string(forKey: key(.dubLanguage)) ?? profile.editing?.footage.dubLanguage
+        if let list = defaults.string(forKey: key(.dubLanguages)) {
+            let codes = LanguageTarget.cleaned(list.split(separator: ",").map(String.init))
+            result.dubLanguages = codes.isEmpty ? nil : codes
+        } else if defaults.string(forKey: key(.dubLanguage)) == nil,
+                  let profileList = profile.editing?.footage.profileDubLanguages, profileList.count > 1 {
+            result.dubLanguages = profileList
+        }
+        result.dubLanguagesFrom = defaults.string(forKey: key(.dubLanguagesFrom))
         if defaults.object(forKey: key(.dub)) == nil { result.dub = result.dubLanguage != nil }
+        result.overlayTextLanguage = defaults.string(forKey: key(.overlayTextLanguage))
         for (field, path) in booleanFields {
             if defaults.object(forKey: key(field)) != nil { result[keyPath: path] = defaults.bool(forKey: key(field)) }
         }
@@ -610,6 +686,9 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         set(look, forKey: key(.look))
         set(musicTrack, forKey: key(.musicTrack))
         set(dubLanguage, forKey: key(.dubLanguage))
+        set(dubLanguages.map { LanguageTarget.cleaned($0).joined(separator: ",") }, forKey: key(.dubLanguages))
+        set(dubLanguagesFrom, forKey: key(.dubLanguagesFrom))
+        set(overlayTextLanguage, forKey: key(.overlayTextLanguage))
         for (field, path) in Self.booleanFields where field != .interviewCuts && field != .interviewZoomMoves {
             set(self[keyPath: path], forKey: key(field))
         }

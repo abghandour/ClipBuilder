@@ -25,6 +25,18 @@ struct WizardSelectionRulesTests {
         #expect(remapped.footage?.first?.sceneID == 99)
     }
 
+    @Test func reimportedFileUnderNewVideoAndSceneIDsResolvesByPath() throws {
+        let source = Fixtures.scene()
+        let saved = WizardSelectionRules.snapshot(Fixtures.plan(), scenes: [source])
+        var reimported = source
+        reimported.id = 99
+        reimported.videoID = 2
+        let remapped = try #require(WizardSelectionRules.resolvedPlan(saved, scenes: [reimported]))
+        #expect(remapped.clips[0].sceneID == 99)
+        reimported.videoPath = "/tmp/other.mp4"
+        #expect(WizardSelectionRules.resolvedPlan(saved, scenes: [reimported]) == nil)
+    }
+
     @Test func identicalSceneIDEvenWithDifferentFootageIsInvalid() {
         let source = Fixtures.scene()
         let saved = WizardSelectionRules.snapshot(Fixtures.plan(), scenes: [source])

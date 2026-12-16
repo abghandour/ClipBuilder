@@ -10,16 +10,41 @@ extension Database {
     /// its own identity (eleven copies per pick on a teammate's Mac on
     /// 2026-11-05, which then broke every pull with a sync_id collision). The
     /// lookup uses IS so it finds the existing row either way.
+    ///
+    /// The match is on the scene's effective range (a curation trim in
+    /// edit_start/edit_end replaces the analyzed one, as `SceneRecord` reads
+    /// it). Matching the raw columns handed a pick of 10–25 s a scene the user
+    /// had trimmed to 12–20 s, and the take then failed as footage changed.
+    /// When the raw key is held by such a trimmed scene, the new scene keeps
+    /// the exact range in edit_start/edit_end over a raw key nudged by a few
+    /// microseconds, so the UNIQUE constraint holds.
     func sceneID(videoID: Int64, runID: Int64?, start: Double, end: Double) throws -> Int64 {
         let run = runID.map(SQLValue.integer) ?? .null
         if let existing = try connection.query("""
-            SELECT id FROM scenes WHERE video_id = ? AND run_id IS ? AND start_time = ? AND end_time = ?
-            ORDER BY id LIMIT 1
+            SELECT id FROM scenes WHERE video_id = ? AND run_id IS ?
+                AND COALESCE(edit_start, start_time) = ? AND COALESCE(edit_end, end_time) = ?
+            ORDER BY (edit_start IS NULL AND edit_end IS NULL) DESC, id LIMIT 1
             """, [.integer(videoID), run, .real(start), .real(end)]).first?["id"]?.intValue {
             return existing
         }
-        try connection.execute("INSERT INTO scenes (video_id, run_id, start_time, end_time) VALUES (?, ?, ?, ?)",
-                               [.integer(videoID), run, .real(start), .real(end)])
+        func rawKeyTaken(_ rawEnd: Double) throws -> Bool {
+            try !connection.query("""
+                SELECT 1 FROM scenes WHERE video_id = ? AND run_id IS ? AND start_time = ? AND end_time = ? LIMIT 1
+                """, [.integer(videoID), run, .real(start), .real(rawEnd)]).isEmpty
+        }
+        guard try rawKeyTaken(end) else {
+            try connection.execute("INSERT INTO scenes (video_id, run_id, start_time, end_time) VALUES (?, ?, ?, ?)",
+                                   [.integer(videoID), run, .real(start), .real(end)])
+            return connection.lastInsertRowID
+        }
+        var rawEnd = end
+        for step in 1...1000 {
+            rawEnd = end + Double(step) * 0.000001
+            if try !rawKeyTaken(rawEnd) { break }
+        }
+        try connection.execute("""
+            INSERT INTO scenes (video_id, run_id, start_time, end_time, edit_start, edit_end) VALUES (?, ?, ?, ?, ?, ?)
+            """, [.integer(videoID), run, .real(start), .real(rawEnd), .real(start), .real(end)])
         return connection.lastInsertRowID
     }
 

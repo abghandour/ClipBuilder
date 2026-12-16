@@ -52,11 +52,37 @@ extension AppStore {
                     length: .automatic, batchID: batch, candidates: saved, options: options,
                     transcript: transcript)
                 appendLog(\.wizardLog, ["Express: transcript ready, \(picks.count) saved selections."])
+                seedTalkingHeadPick(video: video, projectID: projectID, rows: rows, picks: picks)
             } catch is CancellationError {
                 if miniFootageLoadID == loadID, generation == profileGeneration { appendLog(\.wizardLog, ["Loading transcript stopped."]) }
             } catch {
                 if !Task.isCancelled, miniFootageLoadID == loadID, generation == profileGeneration { presentError("Could not load the transcript", error) }
             }
+        }
+    }
+
+    /// A Talking Head source starts with one pick, the whole clip (trimmed
+    /// at its silent edges when the recipe says so), the first time it is
+    /// opened here. Picks the user removed later are not put back.
+    private func seedTalkingHeadPick(video: VideoRecord, projectID: Int64, rows: [TranscriptRow], picks: [TranscriptPick]) {
+        guard video.type == .talkingHead else { return }
+        let key = "express.\(activeProfile.profileName).talkingHeadSeeded.\(projectID).\(video.id)"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        guard picks.isEmpty else { UserDefaults.standard.set(true, forKey: key); return }
+        // No transcript lines yet: the pick waits for them, or it would be
+        // the untrimmed whole file, and the seed would not come back.
+        guard !rows.isEmpty else { return }
+        // The starter recipe when the profile has none, as Make Talking Head does.
+        // The recipe in use only when it is for this video's type.
+        let recipe = activeRecipe(express: true).flatMap { VideoRecipes.pickable($0, type: video.type) ? $0 : nil }
+            ?? talkingHeadRecipe
+        let range = TalkingHeadRange.seed(duration: video.duration, rows: rows,
+                                          trimEdges: recipe?.settings["trimEdges"]?.bool == true)
+        guard range.upperBound > range.lowerBound else { return }
+        // Seeded only once the pick is saved: one turned away (a run or a
+        // job holding the picks) is tried again the next time it opens.
+        addMiniTranscriptPick(range: range) { stored in
+            if stored { UserDefaults.standard.set(true, forKey: key) }
         }
     }
 
@@ -143,6 +169,8 @@ extension AppStore {
             // Transcript picks and exchanges of the set that was left go
             // from the open reel, whichever tab is showing.
             refreshMiniReelSections(videoID: videoID)
+            // Cached rows of the old set go even when Express is not on this video.
+            blurbTranscripts[videoID] = nil
             guard miniFootageVideoID == videoID || miniRuns.values.contains(where: { $0.video.id == videoID }) else { continue }
             forgetAllMiniUndo()
             cancelMiniFootageLoad()
@@ -324,7 +352,6 @@ extension AppStore {
         let batchID = run.batchID
         let end = pick.end
         let kept = pick.kept
-        let order = picks.map(\.id)
         let previous = transcriptPickSaveTask
         let generation = profileGeneration
         let clearGeneration = miniTranscriptClearGeneration
@@ -334,7 +361,7 @@ extension AppStore {
             let added: TranscriptPick
             do {
                 added = try await database.splitTranscriptPick(projectID: projectID, videoID: videoID, id: id,
-                    start: pick.start, at: time, end: end, kept: kept, order: order, index: index + 1,
+                    start: pick.start, at: time, end: end, kept: kept,
                     set: .shown(run.transcript?.setKey))
             } catch {
                 if generation == profileGeneration {
@@ -469,7 +496,8 @@ extension AppStore {
                 guard generation == profileGeneration, activeProjectID == run.projectID,
                       miniRuns[.transcript]?.batchID == run.batchID, let picks = miniRuns[.transcript]?.transcript?.picks else { return }
                 let reviewedByPick = Dictionary(run.candidates.flatMap { $0.take.plan.clips }.compactMap { clip in
-                    clip.miniPickID.map { ($0, clip.brollCuts ?? []) }
+                    // nil stays nil: an unreviewed pick keeps automatic Layout B-roll.
+                    clip.miniPickID.map { ($0, clip.brollCuts) }
                 }, uniquingKeysWith: { first, _ in first })
                 let candidates = try await database.replaceMiniTranscriptSelections(projectID: run.projectID,
                     videoID: run.video.id, miniBatch: run.batchID, picks: picks, rows: transcript.rows,

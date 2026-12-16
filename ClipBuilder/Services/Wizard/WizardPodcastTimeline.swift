@@ -52,7 +52,6 @@ nonisolated enum WizardPodcastTimeline {
             captionStyle: captionStyle, profile: profile, imageAspects: imageAspects, log: log)
     }
 
-    @MainActor
     static func cutDocuments(plan: WizardPlan, sceneMap: [Int64: SceneRecord], options: WizardOptions,
                              videos: [VideoRecord], turns: [Int64: [SpeakerTurn]],
                              rosters: [Int64: [VideoPersonRecord]] = [:], sentenceEnds: [Int64: [Double]] = [:],
@@ -101,7 +100,10 @@ nonisolated enum WizardPodcastTimeline {
             }
             var document = PodcastRecipeTimeline.build(subject: subject, video: video, range: clip.start...clip.end,
                 sourceScene: scene, turns: turns[video.id] ?? [], roster: rosters[video.id] ?? [],
-                sentenceEnds: sentenceEnds[video.id] ?? [], layouts: layouts, settings: options.renderSettings, options: options, sources: videos, brollCuts: cuts, scenes: allScenes, people: people, tagText: tagText,
+                sentenceEnds: sentenceEnds[video.id] ?? [], layouts: layouts, settings: options.renderSettings, options: options,
+                // Same B-roll answer as the preview (WizardPreviewFraming), so VIP focus picks the same camera:
+                // manual B-roll counts only when this clip really has cutaways.
+                hasBRoll: options.requestsBRollBreaks(manualCuts: clip.brollCuts?.isEmpty == false), sources: videos, brollCuts: cuts, scenes: allScenes, people: people, tagText: tagText,
                 captionStyle: captionStyle, profile: profile, imageAspects: imageAspects, log: log)
             if !options.usesNameTags {
                 document.textOverlays.removeAll { $0.design == "nameTag" }

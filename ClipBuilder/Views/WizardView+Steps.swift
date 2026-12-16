@@ -238,7 +238,11 @@ extension WizardView {
                         // The wizard's own defaults: nothing saved, the profile's format and pacing.
                         VideoRecipes.recipeFields(AISettingsPreferences.wizard(defaults: Self.emptyDefaults, profile: profile))
                     },
-                    preview: { renderKeptSelections(mode: .quickPreview(seconds: RecipeShelf.previewSeconds)) },
+                    preview: {
+                        // Live, not the value the shelf was drawn with.
+                        guard openInEditorEnabled else { return }
+                        renderKeptSelections(mode: .quickPreview(seconds: RecipeShelf.previewSeconds))
+                    },
                     previewBlocked: openInEditorEnabled ? nil
                         : openInEditorShown ? "Wait for the running render or preview to finish"
                         : "Keep a take in Footage first to preview a recipe")
@@ -296,7 +300,7 @@ extension WizardView {
             if needsFootageProposal {
                 FormCaption("Describe your idea to find matching footage in this project.")
                 briefFields
-                Button("Find footage", systemImage: "wand.and.stars", action: startGeneration)
+                Button("Find footage", systemImage: "wand.and.stars") { startGeneration() }
                     .lineLimit(1).fixedSize()
                     .disabled(!canStart)
                 if store.scenes.isEmpty {

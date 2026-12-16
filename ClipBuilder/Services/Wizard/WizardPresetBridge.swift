@@ -17,7 +17,12 @@ nonisolated enum WizardPresetBridge {
         // Keep the remembered choice even when the toggle is off in an Express preset.
         fields["dub"] = .bool(settings.dub)
         fields["lipSync"] = .bool(settings.lipSync)
+        fields["overlayTextLanguage"] = settings.overlayTextLanguage.map(JSONSetting.string) ?? .null
         fields["miniDubLanguage"] = settings.dubLanguage.map(JSONSetting.string) ?? .null
+        // Off sends no list: a stale one would read as dubbing on.
+        fields["dubLanguages"] = settings.dub ? settings.dubLanguages.map { .array($0.map(JSONSetting.string)) } ?? .null : .null
+        // Where the list comes from travels with it; off sends none.
+        fields[dubLanguagesFromKey] = settings.dub ? settings.dubLanguagesFrom.map(JSONSetting.string) ?? .null : .null
         fields["drawnPauses"] = settings.drawnPauses.map(JSONSetting.bool) ?? .null
         fields["removeFillerWords"] = settings.removeFillerWords.map(JSONSetting.bool) ?? .null
         fields["strikeHighlightStyle"] = settings.strikeHighlightStyle.map(JSONSetting.string) ?? .null
@@ -35,7 +40,7 @@ nonisolated enum WizardPresetBridge {
         fields["captionPosition"] = settings.captionPosition.map(JSONSetting.string) ?? .null
         fields["speakerCaptionPositions"] = settings.speakerCaptionPositions.map(JSONSetting.dictionaryValue) ?? .null
         fields["captionStyleID"] = settings.captionStyleID.map(JSONSetting.string) ?? .null
-        fields["captionLanguage"] = settings.englishCaptions ? .string("en") : .null
+        // No "captionLanguage": captions follow the spoken language (user rule 2026-12-15).
         fields["includeIntroBumper"] = .bool(settings.introVideo)
         fields["includeOutroBumper"] = .bool(settings.outroVideo)
         fields["introBumperLibraryPath"] = settings.introBumper.map(JSONSetting.string) ?? .null
@@ -72,6 +77,14 @@ nonisolated enum WizardPresetBridge {
         return fields
     }
 
+    /// A settings value as a dub language list; nil for null, a blank list or
+    /// anything else.
+    static func dubLanguages(_ value: JSONSetting?) -> [String]? {
+        guard case .array(let values)? = value else { return nil }
+        let codes = LanguageTarget.cleaned(values.compactMap(\.string))
+        return codes.isEmpty ? nil : codes
+    }
+
     /// Express keeps its own copy of a few Full wizard answers, and
     /// `miniSettings(from:)` reads the copy last. Full key → Express copies.
     static let expressMirrors: [String: [String]] = [
@@ -81,6 +94,20 @@ nonisolated enum WizardPresetBridge {
         "dubLanguage": ["dub", "miniDubLanguage"],
     ]
 
+    /// Full keys whose answer makes a stored list stale: setting one without
+    /// the list drops the list, which would otherwise win over it in
+    /// `effectiveDubLanguages`. Unlike `expressMirrors`, the list is a live
+    /// Full wizard setting, so it is compared and saved on its own.
+    static let staleLists: [String: String] = ["dubLanguage": "dubLanguages"]
+
+    /// "project" or nil: where a run's dub languages come from
+    /// (docs/Dub-Project-Languages-Plan.md).
+    static let dubLanguagesFromKey = "dubLanguagesFrom"
+
+    /// Keys that name dub languages outright: setting one without
+    /// `dubLanguagesFrom` means those languages, so a live "project" goes.
+    static let dubLanguageKeys = ["dubLanguage", "dubLanguages", "miniDubLanguage"]
+
     /// `overrides` laid over `base`. When an override sets a Full key, each
     /// Express copy it does not also set goes from the base, so a stale copy
     /// cannot undo it.
@@ -88,6 +115,13 @@ nonisolated enum WizardPresetBridge {
         var result = base
         for (full, copies) in expressMirrors where overrides[full] != nil {
             for copy in copies where overrides[copy] == nil { result[copy] = nil }
+        }
+        for (full, list) in staleLists where overrides[full] != nil && overrides[list] == nil {
+            result[list] = nil
+        }
+        // Null, not removed: the Full wizard writes null as "clear the key".
+        if overrides[dubLanguagesFromKey] == nil, dubLanguageKeys.contains(where: { overrides[$0] != nil }) {
+            result[dubLanguagesFromKey] = .null
         }
         result.merge(overrides) { _, new in new }
         return result
@@ -124,8 +158,22 @@ nonisolated enum WizardPresetBridge {
             settings.dub = value.string?.isEmpty == false
         }
         if let value = fields["miniDubLanguage"] { settings.dubLanguage = value.string }
+        if let value = fields["dubLanguages"] {
+            settings.dubLanguages = WizardPresetBridge.dubLanguages(value)
+        } else if fields["dubLanguage"] != nil || fields["miniDubLanguage"] != nil {
+            // An older preset names one language: it replaces the list, which
+            // would otherwise win in effectiveDubLanguages.
+            settings.dubLanguages = settings.dubLanguage.map { [$0] }
+        }
+        if let value = fields[dubLanguagesFromKey] {
+            settings.dubLanguagesFrom = value.string.flatMap { LanguageTarget.followsProject($0) ? LanguageTarget.fromProject : nil }
+        } else if dubLanguageKeys.contains(where: { fields[$0] != nil }) {
+            // Languages named without saying where from: a fixed list.
+            settings.dubLanguagesFrom = nil
+        }
         if let value = fields["dub"]?.bool { settings.dub = value }
         if let value = fields["lipSync"]?.bool { settings.lipSync = value }
+        if let value = fields["overlayTextLanguage"] { settings.overlayTextLanguage = value.string.flatMap { $0.isEmpty ? nil : $0 } }
         if let value = fields["drawnPauses"] { settings.drawnPauses = value.bool }
         if let value = fields["removeFillerWords"] { settings.removeFillerWords = value.bool }
         if let value = fields["strikeHighlightStyle"] { settings.strikeHighlightStyle = value.string }
@@ -149,7 +197,7 @@ nonisolated enum WizardPresetBridge {
         if let value = fields["captionPosition"] { settings.captionPosition = value.string }
         if let value = fields["speakerCaptionPositions"] { settings.speakerCaptionPositions = value.decodeValue() }
         if let value = fields["captionStyleID"] { settings.captionStyleID = value.string }
-        if let language = fields["captionLanguage"] { settings.englishCaptions = language.string?.lowercased().hasPrefix("en") == true }
+        // A stored "captionLanguage" is ignored: captions follow the spoken language.
         if let intro = fields["includeIntroBumper"]?.bool { settings.introVideo = intro }
         if let outro = fields["includeOutroBumper"]?.bool { settings.outroVideo = outro }
         if let value = fields["introBumperLibraryPath"] { settings.introBumper = value.string }

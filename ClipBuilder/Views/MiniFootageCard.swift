@@ -138,9 +138,7 @@ struct MiniFootageCard: View {
             .frame(maxWidth: .infinity)
             .frame(height: 14)
             .contentShape(Rectangle())
-            .onHover { hovering in
-                if hovering { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
-            }
+            .pointerStyle(.rowResize)
             .gesture(DragGesture(minimumDistance: 1)
                 .onChanged { value in
                     if resizeStart == nil { resizeStart = reviewHeight }

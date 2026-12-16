@@ -93,12 +93,12 @@ nonisolated enum WizardPreviewFraming {
                         sceneStart: Double? = nil, contentBox: RenderEngine.ContentBox? = nil,
                         sources: [VideoRecord] = [], scenes: [SceneRecord] = [],
                         brollCuts: [PodcastHighlightBRollPlanner.Cut] = [], sentenceEnds: [Double] = [],
-                        chosenSubject: Framing.Subject? = nil)
+                        chosenSubject: Framing.Subject? = nil, manualCuts: Bool = false)
         -> (framing: WizardPreviewComposite.Framing, warning: String?) {
         let time = min(record.endTime, max(record.startTime, moment ?? (record.startTime + record.endTime) / 2))
         var context = video.map { FramingContext(video: $0, range: record.startTime...record.endTime,
             canvasAspect: options.renderSettings.aspectRatio, roster: roster, turns: turns,
-            storedPath: record.centerStagePath, layouts: layouts, hasBRoll: options.requestsBRollBreaks) }
+            storedPath: record.centerStagePath, layouts: layouts, hasBRoll: options.requestsBRollBreaks(manualCuts: manualCuts)) }
             ?? FramingContext(scene: record, range: record.startTime...record.endTime,
                 canvasAspect: options.renderSettings.aspectRatio)
         context.sources = sources
@@ -160,7 +160,7 @@ nonisolated enum WizardPreviewFraming {
                               contentBox: RenderEngine.ContentBox? = nil,
                               sources: [VideoRecord] = [], scenes: [SceneRecord] = [],
                               brollCuts: [PodcastHighlightBRollPlanner.Cut] = [], sentenceEnds: [Double] = [],
-                              chosenSubject: Framing.Subject? = nil) async
+                              chosenSubject: Framing.Subject? = nil, manualCuts: Bool = false) async
         -> (framing: WizardPreviewComposite.Framing, warning: String?) {
         var roster = roster
         if video?.type == .fight, options.requestedFraming.subject == .vipFocus {
@@ -172,7 +172,12 @@ nonisolated enum WizardPreviewFraming {
                 if let key = CenterStageService.interpolated(path, at: (moment ?? (record.startTime + record.endTime) / 2) - record.startTime) {
                     return (.path(key), nil)
                 }
-            } catch { return (.original, error.localizedDescription) }
+            } catch is CancellationError {
+                return (.cover(face: face), nil)
+            } catch {
+                if Task.isCancelled { return (.cover(face: face), nil) }
+                return (.original, error.localizedDescription)
+            }
         }
         if usesRefinedRoster(options: options), let video {
             roster = await refine(video, roster, record.startTime...record.endTime, turns,
@@ -181,12 +186,14 @@ nonisolated enum WizardPreviewFraming {
         }
         let fallback = resolve(options: options, record: record, video: video, face: face,
             turns: turns, roster: roster, people: people, layouts: layouts, time: moment, sceneStart: sceneStart, contentBox: contentBox,
-            sources: sources, scenes: scenes, brollCuts: brollCuts, sentenceEnds: sentenceEnds, chosenSubject: chosenSubject)
+            sources: sources, scenes: scenes, brollCuts: brollCuts, sentenceEnds: sentenceEnds, chosenSubject: chosenSubject,
+            manualCuts: manualCuts)
         let centerStage = options.requestedFraming.subject == .centerStage
         if options.requestedFraming.focusFrame != nil || centerStage, options.requestedFraming.subject != .layout,
            case .cells(var cells) = fallback.framing {
             let focusedPlan = video.flatMap { try? Self.composition(options: options, video: $0, record: record,
-                turns: turns, roster: roster, layouts: layouts, contentBox: contentBox, chosenSubject: chosenSubject) }
+                turns: turns, roster: roster, layouts: layouts, contentBox: contentBox, chosenSubject: chosenSubject,
+                sentenceEnds: sentenceEnds, manualCuts: manualCuts) }
             let time = min(record.endTime, max(record.startTime, moment ?? (record.startTime + record.endTime) / 2))
             var warning = fallback.warning
             for index in cells.indices {
@@ -194,7 +201,8 @@ nonisolated enum WizardPreviewFraming {
                 // Fresh recipe paths already contain the focused shot/move plan.
                 if slot?.path?.isEmpty == false { continue }
                 let span = slot?.trackingSpans?.first { $0.start <= time - record.startTime && time - record.startTime < $0.end }
-                let region = span?.region ?? slot?.region ?? FocusFrame.window(cells[index].source)
+                // The render tracks inside the validated region (MultitrackRenderer area pass).
+                let region = CenterStageService.validRegion(span?.region ?? slot?.region ?? FocusFrame.window(cells[index].source))
                 // VIPs-only Center stage: with one VIP the still tracks from that portrait; with
                 // several the export frames every matching face, which the balanced everyone
                 // camera approximates better than seeding the camera from one of them.
@@ -204,7 +212,7 @@ nonisolated enum WizardPreviewFraming {
                 let vipFocus = vipBoxes.count == 1
                     ? vipBoxes.first.map { AreaFocus(x: $0.x + $0.w / 2, y: $0.y + $0.h / 2) } : nil
                 let focus = span?.focus ?? slot?.focus.map { AreaFocus(x: $0.x, y: $0.y) } ?? vipFocus
-                let aspect = options.renderSettings.aspectRatio * cells[index].area.width / cells[index].area.height
+                let aspect = options.renderSettings.aspectRatio * cells[index].area.width / max(0.001, cells[index].area.height)
                 do {
                     let window = trackingWindow(time: time, range: record.startTime...record.endTime,
                         span: span.map { (record.startTime + $0.start)...(record.startTime + $0.end) })
@@ -241,14 +249,17 @@ nonisolated enum WizardPreviewFraming {
             }
             return (.cells(cells), warning)
         }
+        // The render's area pass tracks with the steady preset when Steady
+        // camera is on and the conversation preset otherwise.
+        let renderCamera = options.requestedFraming.steady == true ? "steady" : "conversation"
         if options.requestedFraming.subject == .layout, case .cells(var cells) = fallback.framing {
             for index in cells.indices {
                 guard let region = cells[index].trackingRegion,
                       let path = cells[index].sourcePath, let time = cells[index].sourceTime else { continue }
-                let aspect = options.renderSettings.aspectRatio * cells[index].area.width / cells[index].area.height
+                let aspect = options.renderSettings.aspectRatio * cells[index].area.width / max(0.001, cells[index].area.height)
                 if let cached = await cache.covering(source: URL(fileURLWithPath: path),
                     region: CenterStageService.validRegion(region), start: time, duration: 0,
-                    aspect: aspect, focus: cells[index].focus),
+                    tuning: renderCamera, aspect: aspect, focus: cells[index].focus),
                    let key = CenterStageService.interpolated(cached.path.keyframes, at: time - cached.identity.start) {
                     cells[index].source = CGRect(x: key.x, y: key.y, width: key.w, height: key.h)
                 }
@@ -257,16 +268,18 @@ nonisolated enum WizardPreviewFraming {
         }
         guard case .cells(var cells) = fallback.framing, let video,
               let plan = try? composition(options: options, video: video, record: record,
-                turns: turns, roster: roster, layouts: layouts) else { return fallback }
+                turns: turns, roster: roster, layouts: layouts, contentBox: contentBox,
+                chosenSubject: chosenSubject, sentenceEnds: sentenceEnds) else { return fallback }
         let time = min(record.endTime, max(record.startTime, moment ?? (record.startTime + record.endTime) / 2))
         for index in cells.indices where plan.slots.indices.contains(index) {
             let slot = plan.slots[index]
             let span = slot.trackingSpans?.first { $0.start <= time - record.startTime && time - record.startTime < $0.end }
             guard let region = span?.region ?? slot.region else { continue }
             let focus = span?.focus ?? slot.focus.map { AreaFocus(x: $0.x, y: $0.y) }
-            let aspect = options.renderSettings.aspectRatio * cells[index].area.width / cells[index].area.height
+            let aspect = options.renderSettings.aspectRatio * cells[index].area.width / max(0.001, cells[index].area.height)
             if let cached = await cache.covering(source: record.videoURL,
-                region: CenterStageService.validRegion(region), start: time, duration: 0, aspect: aspect, focus: focus),
+                region: CenterStageService.validRegion(region), start: time, duration: 0,
+                tuning: renderCamera, aspect: aspect, focus: focus),
                let frame = CenterStageService.interpolated(cached.path.keyframes, at: time - cached.identity.start) {
                 cells[index].source = CGRect(x: frame.x, y: frame.y, width: frame.w, height: frame.h)
             }
@@ -277,11 +290,13 @@ nonisolated enum WizardPreviewFraming {
     static func composition(options: WizardOptions, video: VideoRecord, record: SceneRecord,
                             turns: [SpeakerTurn], roster: [VideoPersonRecord], layouts: [ScreenCropLayout],
                             contentBox: RenderEngine.ContentBox? = nil,
-                            chosenSubject: Framing.Subject? = nil) throws -> CropRecipePlanner.Plan? {
-        let context = FramingContext(video: video, range: record.startTime...record.endTime,
+                            chosenSubject: Framing.Subject? = nil,
+                            sentenceEnds: [Double] = [], manualCuts: Bool = false) throws -> CropRecipePlanner.Plan? {
+        var context = FramingContext(video: video, range: record.startTime...record.endTime,
             canvasAspect: options.renderSettings.aspectRatio, roster: roster, turns: turns,
-            storedPath: record.centerStagePath, layouts: layouts, hasBRoll: options.requestsBRollBreaks,
+            storedPath: record.centerStagePath, layouts: layouts, hasBRoll: options.requestsBRollBreaks(manualCuts: manualCuts),
             chosenSubject: chosenSubject)
+        context.sentenceEnds = sentenceEnds
         return try FramingPlanner.composition(plan: FocusFrame.clipped(
             FramingPlanner.resolve(framing: options.requestedFraming, context: context), contentBox: contentBox), context: context)
     }

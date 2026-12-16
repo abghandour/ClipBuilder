@@ -8,7 +8,9 @@ nonisolated enum PodcastHighlightBRollPlacement {
         guard options.useBRoll else { log("B-roll off"); return [] }
         let context = FramingContext(video: video, range: candidate.sourceRange,
             canvasAspect: options.renderSettings.aspectRatio, roster: roster, turns: turns,
-            hasBRoll: options.useBRoll, chosenSubject: Framing.Subject.legacy(candidate.framing))
+            // VIP focus alone keeps the VIP on screen; only B-roll
+            // instructions bring the talker camera and its VIP breaks.
+            hasBRoll: options.requestsBRollBreaks, chosenSubject: Framing.Subject.legacy(candidate.framing))
         let framing = FramingPlanner.resolve(framing: options.requestedFraming, context: context).recipe?.kind
         let vipFocus = framing == .vip || framing == .vipBRoll
         let tiles = vipFocus ? VIPRecipePlanning.recordedFeeds(video: video, roster: roster)

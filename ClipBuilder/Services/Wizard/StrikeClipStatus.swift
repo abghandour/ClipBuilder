@@ -157,7 +157,14 @@ nonisolated enum StrikeClipStatusRules {
         result.movingDrawings = prepared.timings[index]?.movingDrawings.count ?? 0
         result.motionFallbackReasons = prepared.timings[index]?.motionFallbackReasons ?? []
         if WizardStrikePauses.impactRequested(options) {
-            result.slowAddedDuration = prepared.timings[index]?.stretches.reduce(0) { $0 + $1.addedDuration } ?? 0
+            // Drawings over the moving picture slow it with stretches of their
+            // own; only the stretches into a contact are slow motion.
+            let drawingSpans = (prepared.timings[index]?.movingDrawings ?? []).map { drawing in
+                ((drawing.time - clip.start) / clip.speed)...((drawing.time + drawing.sourceSpan * clip.speed - clip.start) / clip.speed)
+            }
+            result.slowAddedDuration = (prepared.timings[index]?.stretches ?? []).filter { stretch in
+                !drawingSpans.contains { stretch.start < $0.upperBound - 1e-9 && stretch.end > $0.lowerBound + 1e-9 }
+            }.reduce(0) { $0 + $1.addedDuration }
             let starts = prepared.cuts[index]?.videoTrack.filter { $0.flashIn != nil }.map(\.startTime) ?? []
             result.flashes = Set(starts.map { ($0 * 1000).rounded() }).count
             result.impactNotes = prepared.messages.filter {
@@ -168,6 +175,7 @@ nonisolated enum StrikeClipStatusRules {
         if let reason = WizardStrikePauses.skipReason(index: index, plan: plan, cut: document,
             scene: scene, sourceType: sourceType, options: options) {
             result.pause = .none(reason: reason)
+            result.impactNotes.removeAll(where: isPauseSkipNotice)
             return result
         }
         if result.movingDrawings > 0, prepared.timings[index]?.pauses.isEmpty == true {
@@ -180,7 +188,11 @@ nonisolated enum StrikeClipStatusRules {
         let timing = candidates.resolved(for: clip, seconds: options.strikeImpactFreeze,
             tracks: expanded.videoTrack.count > 1 || !clip.areaClips.isEmpty ? WizardSharedPauses.tracks(expanded) : nil)
         result.filteredContacts = timing.filteredContacts
-        guard !timing.pauses.isEmpty else {
+        // What the render will do comes from its own preparation, which shares
+        // pauses across pictures and turns a moving drawing that cannot move
+        // into a pause; the status's own resolve only explains an empty one.
+        let preparedPauses = prepared.timings[index]?.pauses ?? []
+        guard !timing.pauses.isEmpty || !preparedPauses.isEmpty else {
             let contacts = candidates.contacts.filter { $0.isFinite && $0 >= clip.start && $0 <= clip.end }
             let reasons = Set(contacts.compactMap {
                 StrikeFreezeRules.boundaryReason(start: clip.start, end: clip.end, speed: clip.speed, contact: $0)
@@ -199,8 +211,9 @@ nonisolated enum StrikeClipStatusRules {
             result.pause = .none(reason: reason)
             return result
         }
-        guard prepared.timings[index]?.pauses.isEmpty == false else {
+        guard !preparedPauses.isEmpty else {
             result.pause = .none(reason: "source pieces could not be split safely")
+            result.impactNotes.removeAll(where: isPauseSkipNotice)
             return result
         }
         let lengths = (prepared.timings[index]?.pauses ?? []).map(\.duration)
@@ -212,6 +225,13 @@ nonisolated enum StrikeClipStatusRules {
         result.unknownTransition = unknownJoins.contains(index - 1) || unknownJoins.contains(index)
         result.conditionalTransition = result.unknownTransition && randomRecipes
         return result
+    }
+
+    /// A render notice that a clip's pause was skipped. The status reports
+    /// that skip as its pause reason, so the notice would say it twice.
+    static func isPauseSkipNotice(_ message: String) -> Bool {
+        message == WizardStrikePauses.dubSkipMessage || message.hasPrefix("Pause on contact: skipped clip ")
+            || message.hasPrefix("Drawing: skipped clip ")
     }
 
     static func cutDocument(clip: WizardPlanClip, plan: WizardPlan, scene: SceneRecord,

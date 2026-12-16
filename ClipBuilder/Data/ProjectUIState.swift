@@ -27,6 +27,9 @@ nonisolated struct ProjectUIState: Codable, Sendable, Equatable {
     var timelineFocusedTrack: Int?
     var timelineScrollX = 0.0
     var timelineScrollY = 0.0
+    /// "Don't warn for this project" in Generate's unreviewed-transcript
+    /// warning. Local to this Mac: a personal choice. Nil = warn.
+    var skipUnreviewedTranscriptWarning: Bool?
 
     init(
         section: String = "sources",
@@ -51,7 +54,8 @@ nonisolated struct ProjectUIState: Codable, Sendable, Equatable {
         timelineSelection: TimelineSelection? = nil,
         timelineFocusedTrack: Int? = nil,
         timelineScrollX: Double = 0,
-        timelineScrollY: Double = 0
+        timelineScrollY: Double = 0,
+        skipUnreviewedTranscriptWarning: Bool? = nil
     ) {
         self.section = section
         self.openTimelineID = openTimelineID
@@ -76,6 +80,7 @@ nonisolated struct ProjectUIState: Codable, Sendable, Equatable {
         self.timelineFocusedTrack = timelineFocusedTrack
         self.timelineScrollX = timelineScrollX
         self.timelineScrollY = timelineScrollY
+        self.skipUnreviewedTranscriptWarning = skipUnreviewedTranscriptWarning
     }
 
     init(from decoder: Decoder) throws {
@@ -105,6 +110,7 @@ nonisolated struct ProjectUIState: Codable, Sendable, Equatable {
         timelineFocusedTrack = try values.decodeIfPresent(Int.self, forKey: .timelineFocusedTrack)
         timelineScrollX = try values.decodeIfPresent(Double.self, forKey: .timelineScrollX) ?? 0
         timelineScrollY = try values.decodeIfPresent(Double.self, forKey: .timelineScrollY) ?? 0
+        skipUnreviewedTranscriptWarning = try? values.decodeIfPresent(Bool.self, forKey: .skipUnreviewedTranscriptWarning)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -132,6 +138,7 @@ nonisolated struct ProjectUIState: Codable, Sendable, Equatable {
         try values.encodeIfPresent(timelineFocusedTrack, forKey: .timelineFocusedTrack)
         try values.encode(timelineScrollX, forKey: .timelineScrollX)
         try values.encode(timelineScrollY, forKey: .timelineScrollY)
+        try values.encodeIfPresent(skipUnreviewedTranscriptWarning, forKey: .skipUnreviewedTranscriptWarning)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -139,5 +146,6 @@ nonisolated struct ProjectUIState: Codable, Sendable, Equatable {
         case sourceSelection, sourceScrollID, sceneSelection, sceneScrollID, sceneRunSelection
         case sceneTagFilter, sceneSearchText, sceneShowHidden, sceneSortByScore, sceneMinimumScore
         case sceneShowSequenceParts, sceneFavoritesOnly, timelineSelection, timelineFocusedTrack, timelineScrollX, timelineScrollY
+        case skipUnreviewedTranscriptWarning
     }
 }

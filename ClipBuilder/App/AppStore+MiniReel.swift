@@ -389,8 +389,45 @@ extension AppStore {
     }
 
     /// Remove All on the List: every item leaves the reel and its section.
+    /// A loaded section loses all its items in one change, so one Undo
+    /// brings them back; items of sections not loaded go one by one.
     func removeAllMiniReelItems() {
-        for item in miniReelItems { removeMiniReelItem(clipID: item.clipID) }
+        guard miniReelLoaded, !isWizardRunning, !isLoadingMiniFootage, !miniEditsBlocked,
+              let key = miniReelKey else { return }
+        let items = miniReelItems
+        var handled = Set<String>()
+        for kind in Set(items.map(\.kind)) {
+            guard let run = miniRuns[kind], run.projectID == key.projectID, run.video.id == key.videoID else { continue }
+            let ofKind = items.filter { $0.kind == kind }
+            let ids = Set(ofKind.map(\.itemID))
+            switch kind {
+            case .qa:
+                guard let qa = run.qa else { continue }
+                setMiniQAKept(qa.kept.subtracting(ids), batchID: run.batchID)
+                handled.formUnion(ofKind.map(\.clipID))
+            case .transcript:
+                guard let picks = run.transcript?.picks else { continue }
+                setMiniTranscriptPicksKept(Set(picks.filter(\.kept).map(\.id)).subtracting(ids))
+                handled.formUnion(ofKind.map(\.clipID))
+            case .highlights:
+                // Only the candidates this batch holds; others are unkept in
+                // their own batch's memory below.
+                let owned = ids.intersection(run.candidates.map(\.id))
+                guard !owned.isEmpty else { continue }
+                setMiniHighlightsKept(MiniHighlightReview.keptIDs(run.candidates).subtracting(owned), batchID: run.batchID)
+                handled.formUnion(ofKind.filter { owned.contains($0.itemID) }.map(\.clipID))
+            case .fightMetrics:
+                // Fight picks have no Undo history.
+                continue
+            }
+        }
+        for item in items where !handled.contains(item.clipID) { removeMiniReelItem(clipID: item.clipID) }
+        // A loaded section already dropped its rows through the reconcile.
+        var remaining = miniReelItems
+        for clipID in handled { remaining = MiniReelRules.removing(remaining, clipID: clipID) }
+        guard remaining != miniReelItems else { return }
+        miniReelItems = remaining
+        saveMiniReel()
     }
 
     /// Select on a List row: asks the page to open the item's section and
@@ -518,11 +555,18 @@ extension AppStore {
     /// first, then each records its selections in turn, then the render.
     /// `only` limits the render to those sections' items (History's
     /// Re-render makes the opened Highlights batch alone); nil renders the
-    /// whole reel. A reel still being read is waited for.
+    /// whole reel. `otherLengths` false leaves out Highlights kept from
+    /// other Lengths' batches (Re-render makes the opened entry alone).
+    /// A reel still being read is waited for.
+    /// `languages` picks which language versions Generate makes (the split
+    /// Generate button's menu); nil makes every language the settings ask for.
     func generateMiniReel(settings: MiniWizardSettings, flow: MiniWizardFlow, mode: WizardBatchMode = .render,
-                          only: Set<MiniWizardFlow.FootageKind>? = nil) {
+                          only: Set<MiniWizardFlow.FootageKind>? = nil, otherLengths: Bool = true,
+                          languages: [LanguageTarget]? = nil) {
         guard !isWizardRunning, miniReelGenerateTask == nil, let key = miniReelKey,
               let video = flow.video, key.videoID == video.id, key.projectID == activeProjectID else { return }
+        // A dub that follows the project takes its languages as Generate starts.
+        let settings = resolvingProjectDubs(settings, flow: flow)
         let generation = profileGeneration
         miniReelGenerateTask = Task {
             defer { miniReelGenerateTask = nil }
@@ -542,11 +586,12 @@ extension AppStore {
             if !missing.isEmpty {
                 appendLog(\.wizardLog, ["Express: \(missing.map(\.label).joined(separator: ", ")) footage is not available; its reel items are left out."])
             }
-            let others = kinds.contains(.highlights) ? await otherHighlightCandidates(key: key) : []
+            let others = otherLengths && kinds.contains(.highlights) ? await otherHighlightCandidates(key: key) : []
             guard stillWanted(), !isWizardRunning else { return }
             recordMiniReelSelections(kinds: kinds.filter { miniRuns[$0] != nil }[...]) { [weak self] in
                 guard let self, generation == self.profileGeneration, self.miniReelKey == key else { return }
-                self.generateMiniVideos(settings: settings, flow: flow, mode: mode, only: only, otherHighlights: others)
+                self.generateMiniVideos(settings: settings, flow: flow, mode: mode, only: only, otherHighlights: others,
+                                        languages: languages)
             }
         }
     }

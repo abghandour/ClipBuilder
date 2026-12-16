@@ -176,4 +176,11 @@ struct WizardStrikeImpactTests {
             if reason == "dub" { #expect(skipped.messages.contains(WizardStrikePauses.dubSkipMessage)) }
         }
     }
+
+    @Test func pauseSkipNoticesAreRecognised() {
+        #expect(StrikeClipStatusRules.isPauseSkipNotice(WizardStrikePauses.dubSkipMessage))
+        #expect(StrikeClipStatusRules.isPauseSkipNotice("Pause on contact: skipped clip 2 — bumper placement needs the unsplit cut."))
+        #expect(!StrikeClipStatusRules.isPauseSkipNotice("Slow motion into contact: clip 2 — skipped 1 contact(s)."))
+        #expect(!StrikeClipStatusRules.isPauseSkipNotice("Pause on contact: clip 2 — skipped 1 contact(s) (spacing or limit)."))
+    }
 }

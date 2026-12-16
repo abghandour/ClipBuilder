@@ -40,6 +40,16 @@ nonisolated enum GazeAnalysis {
         }
     }
 
+    /// Longest final chunk that may decode no frames without failing the pass.
+    static let skippableTail = 2.0
+
+    /// A chunk with no decoded frames is skipped only when it is the last one,
+    /// a short tail, and an earlier chunk did decode: a whole final minute
+    /// lost to a drive disconnect fails instead of passing with no samples.
+    static func skipsEmptyChunk(start: Double, end: Double, duration: Double, measuredBefore: Bool) -> Bool {
+        measuredBefore && end >= duration && end - start <= skippableTail
+    }
+
     /// Only numeric samples accumulate, one tile at a time. Decoded images and
     /// Vision requests are bounded to a 60-second chunk and released by measure.
     @concurrent static func measure(video: VideoRecord, log: @escaping @Sendable (String) -> Void) async throws -> [TileResult] {
@@ -48,18 +58,29 @@ nonisolated enum GazeAnalysis {
         }
         try video.requirePresent()
         let regions = try regions(video)
+        // Chunks stop at the last video frame, not at audio padding after it.
+        let duration = min(video.duration, await GazeMeter.videoTrackEnd(url: video.url) ?? video.duration)
         var results: [TileResult] = []
         for (index, region) in regions.enumerated() {
             var samples: [GazeMeter.Sample] = []
             var start = 0.0
-            while start < video.duration {
+            var measuredChunk = false
+            while start < duration {
                 try Task.checkCancellation()
-                let end = min(video.duration, start + 60)
-                log("Measuring gaze · tile \(index + 1)/\(regions.count) · \(Int(start))/\(Int(video.duration)) s")
-                samples += try await GazeMeter.measure(url: video.url, range: start...end, region: region.crop, fps: 5)
+                let end = min(duration, start + 60)
+                log("Measuring gaze · tile \(index + 1)/\(regions.count) · \(Int(start))/\(Int(duration)) s")
+                do {
+                    samples += try await GazeMeter.measure(url: video.url, range: start...end, region: region.crop, fps: 5)
+                    measuredChunk = true
+                } catch GazeMeter.MeasurementError.noFramesDecoded
+                            where skipsEmptyChunk(start: start, end: end, duration: duration, measuredBefore: measuredChunk) {
+                    // Only a short last chunk may decode nothing (a tail the
+                    // track does not quite reach); any other failure fails the pass.
+                    log("Gaze · tile \(index + 1): no frames decoded at \(Int(start)) s, skipped")
+                }
                 try Task.checkCancellation()
                 start = end
-                log("PROGRESS:\((Double(index) + start / video.duration) / Double(regions.count))")
+                log("PROGRESS:\((Double(index) + start / duration) / Double(regions.count))")
             }
             let spans = GazeMeter.spans(samples)
             try Task.checkCancellation()

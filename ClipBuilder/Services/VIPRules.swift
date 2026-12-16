@@ -16,11 +16,39 @@ nonisolated enum VIPRules {
                 .sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
             guard speakers.count >= 2, let host = speakers.first?.key else { return [] }
             return Set(people.map(\.key)).intersection(speakers.map(\.key)).subtracting([host])
+        case .talkingHead:
+            // One person speaking to camera: the sole person, or the one who
+            // talks the most when the footage shows more than one.
+            let keys = Set(people.map(\.key))
+            let primary = talkShare.filter { keys.contains($0.key) && $0.value.isFinite && $0.value > 0 }
+                .sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.first?.key
+            if let primary { return [primary] }
+            return people.count == 1 ? keys : []
         case .training:
             return Set(people.filter { $0.category == .fighter }.map(\.key))
         default:
             return []
         }
+    }
+
+    /// Who counts as a VIP for the people pass's "vip" decision, by type.
+    /// Mirrors `fallback`: fighters in fight footage, guests in talks.
+    static func promptGuidance(videoType: VideoType?) -> String {
+        let who: String
+        switch videoType {
+        case .fight, .recap:
+            who = "the fighters competing. Referees, judges, cornermen, commentators and crowd are not VIPs."
+        case .podcast, .interview:
+            who = "the guest or guests: the people answering questions and being featured. The host who asks the questions is not a VIP unless they are also a featured subject."
+        case .talkingHead:
+            who = "the person speaking to camera. Anyone else who appears is not a VIP."
+        case .training:
+            who = "the fighters or athletes training. Coaches and pad holders are not VIPs unless the video is about them."
+        default:
+            who = "the main subjects the video is about, not people who only pass through."
+        }
+        let type = videoType.map { "This is a \($0.label.lowercased()) video. " } ?? ""
+        return "VIP: \(type)Mark \"vip\": true for \(who)"
     }
 
     static func judgement(modelValue: Bool?, key: String, fallback: Set<String>) -> (vip: Bool, source: String) {

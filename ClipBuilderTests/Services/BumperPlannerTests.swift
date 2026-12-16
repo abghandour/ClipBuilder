@@ -71,6 +71,30 @@ struct BumperPlannerTests {
         #expect(BumperPlanner.apply(to: &doc, bumpers: [asset("CTA")], options: options, using: &rng).isEmpty)
     }
 
+    @Test("middle never lands between pieces of one cut")
+    func middleSkipsInternalJoin() {
+        var first = Fixtures.timelineClip(duration: 8, startTime: 0)
+        var second = Fixtures.timelineClip(duration: 16, startTime: 8)
+        first.originKey = "cut-0"
+        second.originKey = "cut-0"
+        var doc = Fixtures.timelineDocument(clips: [first, second])
+        #expect(BumperPlanner.cutBoundaries(of: doc) == [0, 24])
+        var options = WizardOptions()
+        options.includeMiddleBumper = true
+        var rng = Generator()
+        #expect(BumperPlanner.apply(to: &doc, bumpers: [asset("CTA")], options: options, using: &rng).isEmpty)
+        #expect(doc.videoTrack.allSatisfy { !$0.bumper })
+    }
+
+    @Test("middle never lands on a cutaway's edge inside a cut")
+    func middleSkipsCutawayEdges() {
+        var cutaway = Fixtures.timelineClip(duration: 4, startTime: 10)
+        cutaway.originKey = "broll-1"
+        cutaway.role = .cutaway
+        let doc = Fixtures.timelineDocument(clips: [Fixtures.timelineClip(duration: 24, startTime: 0), cutaway])
+        #expect(BumperPlanner.cutBoundaries(of: doc) == [0, 24])
+    }
+
     @Test("outro follows the branded outro card")
     func outro() throws {
         var doc = document()

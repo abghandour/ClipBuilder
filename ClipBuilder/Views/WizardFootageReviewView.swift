@@ -71,12 +71,9 @@ struct WizardFootageReviewView: View {
     private func footer(_ summary: WizardSelectionSummary, take: WizardSelectionTake, available: Bool) -> some View {
         VStack(alignment: .leading, spacing: Theme.spaceS) {
             HStack(spacing: Theme.spaceS) {
-                TextField("Selection name", text: Binding(
-                    get: { summary.selection.name },
-                    set: { store.renameWizardSelection(summary.id, name: $0) }))
-                    .textFieldStyle(.roundedBorder)
+                WizardSelectionNameField(name: summary.selection.name) { store.renameWizardSelection(summary.id, name: $0) }
+                    .id(summary.id)
                     .frame(maxWidth: 260)
-                    .accessibilityLabel("Selection name")
                 Button("Delete Selection", systemImage: "trash") { store.deleteWizardSelection(summary.id) }
                     .labelStyle(.iconOnly).help("Delete this selection and its takes")
                 Spacer(minLength: 0)
@@ -147,16 +144,19 @@ struct WizardFootageReviewView: View {
                 try Task.checkCancellation()
                 guard generation == store.profileGeneration else { return }
                 let people = store.people
-                let labelTask = Task.detached { () throws -> [Int64: String] in
+                let labelTask = Task.detached { () throws -> (labels: [Int64: String], spans: [TranscriptQATrim.SpeakerSpan]) in
+                    // Named once: spans need named turns (unnamed ones read
+                    // "Feed 1" or "Speaker 1") and each label becomes a lookup.
+                    let named = TranscriptSpeakers.named(speakers.turns, roster: speakers.roster)
                     var result: [Int64: String] = [:]
                     for row in videoRows {
                         try Task.checkCancellation()
-                        result[row.id] = TranscriptSpeakers.label(for: row, turns: speakers.turns,
+                        result[row.id] = TranscriptSpeakers.label(for: row, turns: named,
                                                                  roster: speakers.roster, people: people)
                     }
-                    return result
+                    return (result, TranscriptSpeakers.spans(turns: named, roster: speakers.roster))
                 }
-                let videoLabels = try await withTaskCancellationHandler {
+                let (videoLabels, videoSpans) = try await withTaskCancellationHandler {
                     try await labelTask.value
                 } onCancel: {
                     labelTask.cancel()
@@ -166,7 +166,7 @@ struct WizardFootageReviewView: View {
                 loadedRows.append(contentsOf: videoRows)
                 loadedLabels.merge(videoLabels, uniquingKeysWith: { first, _ in first })
                 // Spans carry their recording: another video's turns must not split this one's lines.
-                loadedSpans += TranscriptSpeakers.spans(turns: speakers.turns, roster: speakers.roster).map {
+                loadedSpans += videoSpans.map {
                     var span = $0
                     span.videoID = id
                     return span
@@ -181,5 +181,32 @@ struct WizardFootageReviewView: View {
             guard !Task.isCancelled, generation == store.profileGeneration else { return }
             transcriptError = "Could not load the transcript. Reopen Footage to try again."
         }
+    }
+}
+
+/// A selection's name, edited as a draft and saved on Return or when the
+/// field loses focus. An empty name is not saved (the database keeps the old
+/// one), so the field goes back to it.
+private struct WizardSelectionNameField: View {
+    let name: String
+    let commit: (String) -> Void
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("Selection name", text: $draft)
+            .textFieldStyle(.roundedBorder)
+            .focused($focused)
+            .accessibilityLabel("Selection name")
+            .onSubmit(save)
+            .onAppear { draft = name }
+            .onChange(of: name) { _, new in if !focused { draft = new } }
+            .onChange(of: focused) { _, isFocused in if !isFocused { save() } }
+    }
+
+    private func save() {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { draft = name; return }
+        if trimmed != name { commit(trimmed) }
     }
 }

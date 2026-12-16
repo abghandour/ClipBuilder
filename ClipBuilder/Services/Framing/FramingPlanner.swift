@@ -234,9 +234,17 @@ nonisolated extension FramingPlan {
 nonisolated extension WizardOptions {
     var requestedFraming: Framing { framing ?? Framing.legacy(from: self) }
 
-    /// B-roll is part of the run, so VIP focus takes its B-roll breaks. The
-    /// render decides from the actual sources; the preview only has the request.
-    var requestsBRollBreaks: Bool {
-        useBRoll && (manualBRoll == true || !brollInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    /// B-roll is part of the run, so VIP focus takes its B-roll breaks
+    /// (`.vipBRoll` follows the talker with short breaks to the VIP);
+    /// otherwise the VIP stays on screen (`.vip`). Only B-roll that is really
+    /// set counts: B-roll instructions, or manual cutaways on the clip
+    /// (`manualCuts`). VIP focus alone does not, and neither does
+    /// `manualBRoll`, which Express and Nano set to keep the full wizard's
+    /// planner out whether or not they have any B-roll.
+    func requestsBRollBreaks(manualCuts: Bool) -> Bool {
+        useBRoll && (manualCuts || !brollInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
+
+    /// `requestsBRollBreaks(manualCuts:)` for a run or clip with no manual cutaways.
+    var requestsBRollBreaks: Bool { requestsBRollBreaks(manualCuts: false) }
 }

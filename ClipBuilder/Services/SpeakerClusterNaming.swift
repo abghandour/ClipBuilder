@@ -54,6 +54,21 @@ nonisolated enum SpeakerClusterNaming {
         rosterBefore != rosterAfter || !namedKeys.isSubset(of: rosterAfter) || verdict.isSuspicious
     }
 
+    /// "Run missing passes only" maps speakers once, after its transcript and
+    /// people passes and before exchanges. A new transcript, no map on the
+    /// active set, a people pass that changed what the map relies on, or a
+    /// suspicious map all need it. `rosterBefore` is nil when no people pass ran.
+    static func missingPassesNeedMap(newTranscript: Bool, rosterBefore: Set<String>?,
+                                     rosterAfter: Set<String>, summary: Summary?) -> Bool {
+        if newTranscript { return true }
+        guard let summary else { return true }
+        if let rosterBefore {
+            return needsRemap(namedKeys: summary.namedKeys, rosterBefore: rosterBefore,
+                              rosterAfter: rosterAfter, verdict: summary.verdict)
+        }
+        return summary.verdict.isSuspicious
+    }
+
     /// The roster person each frame side shows, by portrait box.
     static func personBySide(roster: [VideoPersonRecord]) -> [PodcastSpeakerSide: String] {
         var personBySide: [PodcastSpeakerSide: String] = [:]

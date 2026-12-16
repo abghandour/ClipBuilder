@@ -58,6 +58,42 @@ struct AnalysisCoverageTests {
         }
     }
 
+    @Test("Talking Head with a usable transcript is up to date, with or without a run")
+    func talkingHeadTranscriptOnly() {
+        let noRun = AnalysisCoverage.report(video: video(.talkingHead), runs: [], scenes: [], transcriptCount: 3)
+        #expect(noRun.state == .upToDate)
+        #expect(AnalysisCoverage.action(for: noRun.state, type: .talkingHead) == nil)
+        let none = AnalysisCoverage.report(video: video(.talkingHead), runs: [], scenes: [], transcriptCount: 0)
+        #expect(none.state == .needsAnalysis)
+        #expect(AnalysisCoverage.action(for: none.state, type: .talkingHead) == .transcribe)
+        #expect(AnalysisCoverage.Action.transcribe.title == "Transcribe")
+        #expect(AnalysisCoverage.message(for: none, type: .talkingHead).contains("Choose Transcribe"))
+        #expect(AnalysisSteps.missing(video: video(.talkingHead), report: none, peopleCount: 0, passes: []) == [.transcript])
+    }
+
+    @Test("Talking Head re-typed after a full run is up to date, not outdated")
+    func talkingHeadRetypedAfterRun() {
+        var interviewRun = run(pipeline: AnalysisPipeline.visualPass)
+        interviewRun.requestJSON = AISettingsJSON.encode(AnalysisRequest(
+            sourceIdentity: "x", videoType: "interview", pipeline: AnalysisPipeline.podcastPass, passVersions: [:],
+            plan: AnalysisRequest.capturePlan(defaults: .standard, singleVideo: true, provider: nil, model: nil, includeFightScoring: false)))
+        let report = AnalysisCoverage.report(video: video(.talkingHead), activeRun: interviewRun, scenes: [], transcriptCount: 2)
+        #expect(report.state == .upToDate)
+        #expect(AnalysisCoverage.message(for: report, type: .talkingHead) == "Analysis is up to date.")
+        #expect(AnalysisSteps.missing(video: video(.talkingHead), report: report, peopleCount: 0, passes: []).isEmpty)
+    }
+
+    @Test("Talking Head with an unusable transcript needs analysis, run or not")
+    func talkingHeadUnusableTranscript() {
+        for active in [nil, run(pipeline: AnalysisPipeline.visualPass)] {
+            let report = AnalysisCoverage.report(video: video(.talkingHead), activeRun: active, scenes: [],
+                                                 transcriptCount: 2, transcriptUsable: false)
+            #expect(report.state == .needsAnalysis)
+            #expect(AnalysisCoverage.action(for: report.state, type: .talkingHead) == .transcribe)
+            #expect(AnalysisSteps.missing(video: video(.talkingHead), report: report, peopleCount: 0, passes: []) == [.transcript])
+        }
+    }
+
     @Test("Untyped requires a run and no exchanges, at any duration")
     func untyped() {
         for duration in [120.0, 299.9, 300, 600] {
@@ -184,5 +220,49 @@ struct AnalysisCoverageTests {
             #expect(!AnalysisCoverage.message(for: state, type: .interview).isEmpty)
         }
         #expect(AnalysisCoverage.message(for: .untyped, type: nil).contains("Set the type"))
+    }
+
+    private func pass(_ kind: AnalysisPassRecord.Pass, _ status: AnalysisPassRecord.Status,
+                      at startedAt: String, note: String? = nil) -> AnalysisPassRecord {
+        AnalysisPassRecord(videoID: 1, pass: kind, version: 1, status: status, startedAt: startedAt, note: note)
+    }
+
+    @Test("A completed Q&A pass that found no exchanges is done, as the duplicate check counts it",
+          arguments: [VideoType.podcast, .interview])
+    func emptyCompletedExchanges(type: VideoType) {
+        let active = run(pipeline: AnalysisPipeline.podcastPass)
+        var completed = pass(.exchanges, .completed, at: "1")
+        completed.runKey = active.runKey
+        var otherRun = completed
+        otherRun.runKey = "other"
+        var failedAgain = pass(.exchanges, .failed, at: "2")
+        failedAgain.runKey = active.runKey
+        let done = AnalysisCoverage.report(video: video(type), activeRun: active, scenes: [], transcriptCount: 1, passes: [completed])
+        #expect(done.state == .upToDate && done.qaCount == 0)
+        #expect(AnalysisCoverage.message(for: done, type: type).contains("found no exchanges"))
+        #expect(AnalysisSteps.missing(video: video(type), report: done, peopleCount: 1, passes: [completed]).allSatisfy { $0 != .exchanges })
+        // Another batch's receipt, or a later failed attempt, leaves it missing.
+        #expect(AnalysisCoverage.report(video: video(type), activeRun: active, scenes: [], transcriptCount: 1,
+                                        passes: [otherRun]).state == .missingExchanges)
+        #expect(AnalysisCoverage.report(video: video(type), activeRun: active, scenes: [], transcriptCount: 1,
+                                        passes: [completed, failedAgain]).state == .missingExchanges)
+    }
+
+    @Test("Unfinished work reads the latest receipt of each pass, not every past failure")
+    func unfinishedUsesLatestPerPass() {
+        let retried = [pass(.exchanges, .failed, at: "1"), pass(.exchanges, .completed, at: "2")]
+        #expect(!AnalysisCoverage.hasUnfinishedPasses(videoID: 1, passes: retried))
+        let failedLast = [pass(.exchanges, .completed, at: "1"), pass(.exchanges, .failed, at: "2")]
+        #expect(AnalysisCoverage.hasUnfinishedPasses(videoID: 1, passes: failedLast))
+        #expect(!AnalysisCoverage.hasUnfinishedPasses(videoID: 2, passes: failedLast))
+    }
+
+    @Test("A legacy type-skip receipt is neither unfinished work nor scoring history")
+    func legacyTypeSkipIgnored() {
+        let skip = pass(.fightScore, .cancelled, at: "1", note: AnalysisCoverage.unsupportedFightNote)
+        #expect(!AnalysisCoverage.hasUnfinishedPasses(videoID: 1, passes: [skip]))
+        #expect(AnalysisCoverage.fightMessage(videoID: 1, passes: [skip], legacyEvents: []) == "Not scored")
+        let cancelled = pass(.fightScore, .cancelled, at: "1", note: "Stopped")
+        #expect(AnalysisCoverage.hasUnfinishedPasses(videoID: 1, passes: [cancelled]))
     }
 }

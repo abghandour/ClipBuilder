@@ -73,8 +73,9 @@ extension Database {
     }
 
     private func adoptLegacyTranscriptPicks(projectID: Int64, pickID: Int64) throws {
-        guard let videoID = try connection.query("SELECT video_id FROM transcript_picks WHERE id = ?",
-                                                 [.integer(pickID)]).first?["video_id"]?.intValue else { return }
+        guard let videoID = try connection.query(
+            "SELECT video_id FROM transcript_picks WHERE id = ? AND (project_id = ? OR project_id IS NULL)",
+            [.integer(pickID), .integer(projectID)]).first?["video_id"]?.intValue else { return }
         try adoptLegacyTranscriptPicks(projectID: projectID, videoID: videoID)
     }
 
@@ -171,28 +172,35 @@ extension Database {
     }
 
     /// Split: the pick keeps `start...time` and a new pick with
-    /// `time...end` lands at `index` of `order`, all or nothing. In separate
-    /// writes, a set change between them left only the shortened half.
+    /// `time...end` lands right after it in the stored list, all or nothing.
+    /// In separate writes, a set change between them left only the shortened
+    /// half. The order comes from the table, not the caller: a queued split
+    /// carries a list from before the writes queued ahead of it.
     func splitTranscriptPick(projectID: Int64, videoID: Int64, id: Int64, start: Double, at time: Double, end: Double,
-                             kept: Bool, order: [Int64], index: Int, set: TranscriptPickSet) throws -> TranscriptPick {
+                             kept: Bool, set: TranscriptPickSet) throws -> TranscriptPick {
         try connection.transaction {
             let setKey = try requireShownSet(set, videoID: videoID)
             try adoptLegacyTranscriptPicks(projectID: projectID, videoID: videoID)
-            guard try !connection.query("SELECT 1 FROM transcript_picks WHERE id = ? AND project_id = ?",
-                                        [.integer(id), .integer(projectID)]).isEmpty else {
+            guard try !connection.query("SELECT 1 FROM transcript_picks WHERE id = ? AND project_id = ? AND video_id = ?",
+                                        [.integer(id), .integer(projectID), .integer(videoID)]).isEmpty else {
                 throw WizardSelectionError.missingSelection
             }
+            let before = try fetchTranscriptPicks(projectID: projectID, videoID: videoID).map(\.id)
             try connection.execute("UPDATE transcript_picks SET start_time = ?, end_time = ? WHERE id = ? AND project_id = ?",
                                    [.real(start), .real(time), .integer(id), .integer(projectID)])
-            // The second half stays in the unit the pick belongs to.
+            // The second half stays in the unit the pick belongs to. A key no
+            // other pick shares (its partner was deleted) is no unit: the
+            // halves stay apart, as for a pick that never had one.
             try connection.execute("""
                 INSERT INTO transcript_picks (video_id, project_id, position, start_time, end_time, original_start, original_end, kept, transcription_key, group_key)
-                VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, (SELECT group_key FROM transcript_picks WHERE id = ?))
+                VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, (SELECT t.group_key FROM transcript_picks t WHERE t.id = ?
+                    AND (SELECT COUNT(*) FROM transcript_picks u WHERE u.group_key = t.group_key
+                         AND u.video_id = t.video_id AND u.project_id IS t.project_id) >= 2))
                 """, [.integer(videoID), .integer(projectID), .real(time), .real(end),
                       .real(time), .real(end), .integer(kept ? 1 : 0), setKey.map(SQLValue.text) ?? .null, .integer(id)])
             let added = connection.lastInsertRowID
-            var ids = order
-            ids.insert(added, at: min(ids.count, max(0, index)))
+            var ids = before
+            ids.insert(added, at: ids.firstIndex(of: id).map { $0 + 1 } ?? ids.count)
             let current = try fetchTranscriptPicks(projectID: projectID, videoID: videoID).map(\.id)
             let ordered = ids.filter { current.contains($0) } + current.filter { !ids.contains($0) }
             for (position, pickID) in ordered.enumerated() {
@@ -249,15 +257,24 @@ extension Database {
     /// differ (a Team Sync pull the screen never showed), nothing is
     /// written and `TranscriptPickRestoreError.changed` carries the real
     /// list: restoring would delete a pick the user never saw.
+    ///
+    /// `reservedIDs` are the pick ids the Undo history still names. A pick
+    /// that cannot have its old id back takes one above all of them and the
+    /// table's: SQLite reuses the highest deleted id, and remapping the
+    /// history onto an id another state already holds would merge two picks.
     func restoreTranscriptPicks(projectID: Int64, videoID: Int64, expected: [TranscriptPick],
                                 picks: [TranscriptPick],
-                                set: TranscriptPickSet = .active) throws -> (picks: [TranscriptPick], remapped: [Int64: Int64]) {
+                                set: TranscriptPickSet = .active,
+                                reservedIDs: Set<Int64> = []) throws -> (picks: [TranscriptPick], remapped: [Int64: Int64]) {
         try connection.transaction {
             let setKey = try requireShownSet(set, videoID: videoID)
             try adoptLegacyTranscriptPicks(projectID: projectID, videoID: videoID)
             let current = try fetchTranscriptPicks(projectID: projectID, videoID: videoID)
-            let stored = current.map { TranscriptPickRestoreError.Row(id: $0.id, start: $0.start, end: $0.end, kept: $0.kept) }
-            let believed = expected.map { TranscriptPickRestoreError.Row(id: $0.id, start: $0.start, end: $0.end, kept: $0.kept) }
+            // A teammate's Link/Unlink changes only group_key; it counts too.
+            let stored = current.map { TranscriptPickRestoreError.Row(id: $0.id, start: $0.start, end: $0.end,
+                                                                      kept: $0.kept, groupKey: $0.groupKey) }
+            let believed = expected.map { TranscriptPickRestoreError.Row(id: $0.id, start: $0.start, end: $0.end,
+                                                                         kept: $0.kept, groupKey: $0.groupKey) }
             guard stored == believed else { throw TranscriptPickRestoreError.changed(current) }
             let wanted = Set(picks.map(\.id))
             for pick in current where !wanted.contains(pick.id) {
@@ -278,14 +295,21 @@ extension Database {
                 } else {
                     // Another project's pick may have taken the id since.
                     let free = try connection.query("SELECT 1 FROM transcript_picks WHERE id = ?", [.integer(pick.id)]).isEmpty
+                    let id: Int64
+                    if free {
+                        id = pick.id
+                    } else {
+                        let tableMax = try connection.query("SELECT MAX(id) AS m FROM transcript_picks").first?["m"]?.intValue ?? 0
+                        id = max(tableMax, reservedIDs.max() ?? 0, remapped.values.max() ?? 0) + 1
+                    }
                     try connection.execute("""
                         INSERT INTO transcript_picks (id, video_id, project_id, position, start_time, end_time, original_start, original_end, kept, transcription_key, group_key)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """, [free ? .integer(pick.id) : .null, .integer(videoID), .integer(projectID), .integer(Int64(position)),
+                        """, [.integer(id), .integer(videoID), .integer(projectID), .integer(Int64(position)),
                               .real(pick.start), .real(pick.end), .real(pick.originalStart), .real(pick.originalEnd),
                               .integer(pick.kept ? 1 : 0), setKey.map(SQLValue.text) ?? .null,
                               pick.groupKey.map(SQLValue.text) ?? .null])
-                    if !free { remapped[pick.id] = connection.lastInsertRowID }
+                    if !free { remapped[pick.id] = id }
                 }
             }
             return (try fetchTranscriptPicks(projectID: projectID, videoID: videoID), remapped)
@@ -316,7 +340,7 @@ extension Database {
     func replaceMiniTranscriptSelections(projectID: Int64, videoID: Int64, miniBatch: String,
                                          picks: [TranscriptPick], rows: [TranscriptRow],
                                          options: WizardStep1Options,
-                                         reviewedCutsByPick: [Int64: [BRollCut]] = [:]) throws -> [MiniWizardCandidate] {
+                                         reviewedCutsByPick: [Int64: [BRollCut]?] = [:]) throws -> [MiniWizardCandidate] {
         try connection.transaction {
             let savedByPick = try miniBRollByPick(projectID: projectID, miniBatch: miniBatch)
             let reviewed = try miniReviewedBRoll(projectID: projectID, miniBatch: miniBatch)
@@ -331,7 +355,7 @@ extension Database {
             // or the chosen focus is silently skipped.
             let video = try video(id: videoID)
             let hasTurns = try !fetchSpeakerTurns(videoID: videoID).isEmpty
-            let conversational = video?.type == .podcast || video?.type == .interview || hasTurns
+            let conversational = video?.type == .podcast || video?.type == .interview || video?.type == .talkingHead || hasTurns
             try connection.execute("DELETE FROM wizard_selections WHERE project_id = ? AND mini_batch = ?",
                                    [.integer(projectID), .text(miniBatch)])
             var step1 = options
@@ -357,8 +381,17 @@ extension Database {
                 let name = MiniWizardTranscriptRules.title(for: pick, rows: rows, number: index + 1)
                 var plan = MiniWizardTranscriptRules.plan(for: pick, sceneID: sceneID, name: name)
                 for index in plan.clips.indices { plan.clips[index].miniPickID = pick.id }
-                let previousCuts = reviewedCutsByPick[pick.id] ?? savedByPick[pick.id]
-                    ?? previousSceneIDs[pick.id].flatMap { reviewed[$0] }
+                // A pick with a take keeps that take's answer, nil (never
+                // reviewed, automatic B-roll) included; only a pick without
+                // one borrows the cuts reviewed on its scene.
+                let previousCuts: [BRollCut]?
+                if let cuts = reviewedCutsByPick[pick.id] {
+                    previousCuts = cuts
+                } else if let cuts = savedByPick[pick.id] {
+                    previousCuts = cuts
+                } else {
+                    previousCuts = previousSceneIDs[pick.id].flatMap { reviewed[$0] }
+                }
                 if let cuts = previousCuts {
                     for index in plan.clips.indices {
                         let clip = plan.clips[index]
@@ -412,5 +445,6 @@ nonisolated enum TranscriptPickRestoreError: Error {
         var start: Double
         var end: Double
         var kept: Bool
+        var groupKey: String?
     }
 }

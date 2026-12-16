@@ -141,19 +141,22 @@ nonisolated enum NameTagPlanner {
                 // lands on another is stacked away from it along its corner's
                 // edge, and failing that takes the first free corner.
                 let bounds = safe.map { $0.intersection(frame) } ?? frame
-                let placed = clearingConcurrent(cleared, corner: corner, others: concurrent, bounds: bounds, gap: gap) ?? {
+                // Sliding off another tag never lands on the captions.
+                let obstacles = concurrent.isEmpty ? [] : concurrent + (settings.captionBand.map { [$0] } ?? [])
+                let placed: (rect: CGRect, corner: Corner) = clearingConcurrent(cleared, corner: corner,
+                        others: obstacles, bounds: bounds, gap: gap).map { ($0, corner) } ?? {
                     for other in Corner.allCases where other != corner {
                         guard let candidate = clearingCaption(rect(other), corner: other, area: area.rect,
                             allowed: allowed, frame: frame, safe: safe,
                             band: settings.captionBand, safeOnly: settings.safeOnly, gap: gap),
-                              let free = clearingConcurrent(candidate, corner: other, others: concurrent, bounds: bounds, gap: gap)
+                              let free = clearingConcurrent(candidate, corner: other, others: obstacles, bounds: bounds, gap: gap)
                         else { continue }
-                        return free
+                        return (free, other)
                     }
-                    return cleared
+                    return (cleared, corner)
                 }()
-                let tag = NameTag(personKey: key, lines: layout.lines, areaRect: area.rect, rect: placed,
-                                  corner: corner, fontSize: layout.fontSize, start: span.start, end: span.end)
+                let tag = NameTag(personKey: key, lines: layout.lines, areaRect: area.rect, rect: placed.rect,
+                                  corner: placed.corner, fontSize: layout.fontSize, start: span.start, end: span.end)
                 if let index = tags.lastIndex(where: { $0.personKey == key && $0.lines == tag.lines
                         && $0.rect == tag.rect && abs($0.end - tag.start) < 0.00001 }) {
                     tags[index].end = tag.end

@@ -27,6 +27,21 @@ nonisolated enum DubLanguageChoices {
     /// Dubbed reels are captioned in the dub language.
     static func captionSummary(_ code: String) -> String { "\(languageName(code)) captions" }
 
+    /// "Spanish dub", or "Spanish and Arabic dubs" for several.
+    static func summary(_ codes: [String]) -> String {
+        let names = codes.map(languageName)
+        guard names.count > 1 else { return names.first.map { "\($0) dub" } ?? "Dub" }
+        return ListFormatter.localizedString(byJoining: names) + " dubs"
+    }
+
+    /// Each version is captioned in its own language.
+    static func captionSummary(_ codes: [String]) -> String {
+        codes.count > 1 ? "Captions in each language" : captionSummary(codes.first ?? defaultLanguage)
+    }
+
+    /// The run summary's note on filler cuts in a run with a dub.
+    static let fillerCutsOffNote = "Filler cuts are off because this run includes a dub"
+
     static func languageName(_ code: String) -> String {
         let language = code.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? code
         return Locale.current.localizedString(forLanguageCode: language) ?? code

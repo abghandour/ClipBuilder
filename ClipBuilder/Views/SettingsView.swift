@@ -266,6 +266,28 @@ private struct ProfileSettingsTab: View {
                           prompt: Text("MMA, cooking, travel…"))
             }
 
+            Section("People") {
+                let key = store.activeProfile.defaultSpeakerKey ?? ""
+                let choices = store.people.filter { !$0.hidden || $0.key == key }
+                    .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+                Picker("Talking Head speaker", selection: Binding(
+                    get: { key },
+                    // Cleared as "" so the clear syncs to teammates as an edit.
+                    set: { store.activeProfile.defaultSpeakerKey = $0 }
+                )) {
+                    Text("Automatic").tag("")
+                    if !key.isEmpty, !choices.contains(where: { $0.key == key }) {
+                        Text("Missing person (\(key))").tag(key)
+                    }
+                    ForEach(choices) { person in
+                        Text(person.name.isEmpty ? person.key : person.name).tag(person.key)
+                    }
+                }
+                Text("Who speaks in a Talking Head video once it is transcribed. Automatic uses the profile's only person when there is exactly one; otherwise pick the speaker in the transcript. Saved with the profile.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Fight Research Sources") {
                 ForEach(BrandProfile.knownBuzzSources, id: \.key) { source in
                     Toggle(source.label, isOn: Binding(
@@ -313,6 +335,8 @@ private struct ProfileSettingsTab: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            ProfileDubLanguagesSection()
 
             Section("Default Output") {
                 RenderSettingsControls(settings: $store.activeProfile.defaultRenderSettings)
@@ -671,6 +695,9 @@ private struct GeneralSettingsTab: View {
                     Text("English (United States)").tag("en-US")
                 }
                 .help("Translate each new transcript to this language on the Mac in the background, so the SRT and translated captions are ready without adding it by hand in the transcript editor")
+                Toggle("Warn before Generate uses unreviewed transcripts",
+                       isOn: store.editingBinding(\.warnsUnreviewedTranscripts))
+                    .help("Before Generate, list the languages whose captions or dub come from a transcript nobody marked reviewed. A project can turn the warning off from the warning itself.")
             } header: {
                 Text("Transcription defaults")
             } footer: {
@@ -1028,6 +1055,9 @@ private struct AISettingsTab: View {
                         var settings = store.settings.ai.elevenLabs ?? ElevenLabsSettings()
                         settings.model = $0
                         store.settings.ai.elevenLabs = settings
+                        // A model chosen here is the user's: the one-time
+                        // Eleven v4 default never replaces it later.
+                        store.settings.ai.elevenLabsDefaultsVersion = DubDefaults.elevenLabsVersion
                         store.saveSettings()
                         // An open dub review counts credits by the saved model.
                         NotificationCenter.default.post(name: ElevenLabsVoices.settingsChanged, object: nil)
@@ -1144,6 +1174,11 @@ private struct AISettingsTab: View {
             switch action {
             case .remove:
                 try keychain.write(nil)
+                // A check still waiting on the removed key's models must not
+                // set the Eleven v4 default from them: dropped before any
+                // suspension, so neither that check nor a closed Settings
+                // can get in first.
+                store.applyDubDefaults(account: .noKey)
                 elevenLabsKey = ""
                 elevenLabsModels = nil
                 elevenLabsResult = "Add your ElevenLabs key in Settings > AI"
@@ -1151,15 +1186,23 @@ private struct AISettingsTab: View {
             case .save, .check:
                 let key = elevenLabsKey.trimmingCharacters(in: .whitespacesAndNewlines)
                 try keychain.write(key.isEmpty ? nil : key)
+                // A cleared key drops a check still waiting on the old one,
+                // before any suspension (as Remove does).
+                if key.isEmpty { store.applyDubDefaults(account: .noKey) }
                 elevenLabsKey = key
                 elevenLabsResult = key.isEmpty ? "Add your ElevenLabs key in Settings > AI" : "Key saved securely on this Mac."
                 await ElevenLabsVoiceCache.shared.invalidate()
                 try Task.checkCancellation()
                 elevenLabsModels = nil
                 if !key.isEmpty {
-                    let models = try? await ElevenLabsClient(apiKey: key).speechModels()
+                    let account: DubDefaults.Account
+                    do { account = .models(try await ElevenLabsClient(apiKey: key).speechModels()) }
+                    catch { account = DubDefaults.account(after: error) }
                     try Task.checkCancellation()
-                    elevenLabsModels = models
+                    if case .models(let models) = account { elevenLabsModels = models }
+                    // The Eleven v4 default waits for a key on this Mac; it
+                    // takes this answer rather than asking the account again.
+                    store.applyDubDefaults(account: account)
                 }
                 if case .check = action {
                     let subscription = try await ElevenLabsSubscriptionCache.shared.refresh()

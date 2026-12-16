@@ -62,8 +62,13 @@ struct WizardView: View {
     @State var captionStyleID: String?
     @State var speakerCaptionPositions: [String: String]?
     @State var captionOrdinals: [String: Int] = [:]
-    @AppStorage("wizard.captionLanguage") var captionLanguage = ""
+    // "wizard.captionLanguage" may still be stored by older builds; it is
+    // never read: captions follow the language spoken in each version.
     @AppStorage("wizard.dubLanguage") var dubLanguage = ""
+    /// Every dub language as a JSON list (`WizardDubLanguagesStorage`); empty reads `dubLanguage`.
+    @AppStorage(WizardDubLanguagesStorage.key) var dubLanguagesJSON = ""
+    /// "project": Generate dubs into the project's languages; "" is the fixed list.
+    @AppStorage("wizard.dubLanguagesFrom") var dubLanguagesFromRaw = ""
     @AppStorage("wizard.lipSync") var lipSync = false
     @AppStorage(WizardDefaults.workflowKey) var reviewWorkflowRaw = WizardWorkflow.automatic.rawValue
     @AppStorage("wizard.musicTrack") var musicTrackRaw = ""
@@ -457,7 +462,9 @@ struct WizardView: View {
         .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             if UserDefaults.standard.object(forKey: "wizard.dubLanguage") == nil {
-                dubLanguage = store.editingDefaults.footage.dubLanguage ?? ""
+                let profileList = store.editingDefaults.footage.profileDubLanguages
+                dubLanguage = profileList.first ?? ""
+                if profileList.count > 1 { dubLanguagesJSON = WizardDubLanguagesStorage.encode(profileList) }
             }
             adoptAnswers(for: store.activeProfile)
             loadCaptionChoices()
@@ -529,6 +536,7 @@ struct WizardView: View {
         // only the full Wizard's own commands, also when the page comes back
         // into view after one was sent.
         .onAssistantCommand("\(WizardAssistant.fullNamespace).") { runAssistantCommand($0) }
+        .unreviewedTranscriptAlert([.fullWizard])
         // What Ask AI reads: the form as resolved here.
         .onChange(of: assistantPage, initial: true) { _, page in store.assistant.fullPage = page }
         .onChange(of: entryMode) { _, _ in
@@ -789,6 +797,10 @@ struct WizardView: View {
     }
 
     var lookFormPlan: WizardFormPlan { WizardFormPlan(recipe: lookRecipe) }
+    /// Per-clip headlines are on, so Fill with AI offers their style fields.
+    var lookHeadlinesOn: Bool {
+        textMode.output(transcriptsAvailable: lookTranscriptsAvailable, recipe: lookRecipe.id).headlines
+    }
     var lookCapabilities: ReelRecipe.Capabilities { lookFormPlan.capabilities }
 
     var lookHasFightSources: Bool {
@@ -808,7 +820,11 @@ struct WizardView: View {
         let selectedRecipe = selection.flatMap { ReelRecipe.recipe(id: $0.selection.recipe) } ?? lookRecipe
         let videoIDs = Set((selection?.bestTake?.plan.footage ?? []).compactMap(\.videoID))
         let available = selection == nil ? lookTranscriptsAvailable : !transcriptVideoIDs.isDisjoint(with: videoIDs)
-        var options = formOptions()
+        // A saved selection's dubs leave out its own videos' spoken
+        // language, not the page's current sources'.
+        let spoken: [String]? = selection == nil || videoIDs.isEmpty ? nil
+            : heardVideos(of: [selection?.bestTake?.plan].compactMap { $0 }).map { store.runSpokenLanguages(videos: $0) } ?? []
+        var options = formOptions(spoken: spoken)
         options.formatPreset = selectedRecipe.id
         let text = textMode.output(transcriptsAvailable: available, recipe: selectedRecipe.id)
         options.captionPosition = captionPosition
@@ -1006,6 +1022,11 @@ struct WizardView: View {
             Text(generationSummary)
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            // The Generate panel shows it once takes are kept.
+            if !cardFlow.settingsRenders {
+                ReviewedGenerateBar(panel: .fullWizard, videoIDs: reviewedGenerateVideoIDs)
+            }
+            if dubsFollowProject, !dubLanguage.isEmpty, !generateMutesSource, generateDubLanguages.isEmpty { NoProjectDubLanguagesNotice() }
             // Earlier highlights: Open one, then Generate again with its settings.
             HStack {
                 Spacer(minLength: 0)
@@ -1078,10 +1099,76 @@ struct WizardView: View {
 
     /// Every kept selection renders (or opens in the Builder), as Express
     /// renders its kept candidates.
-    func renderKeptSelections(mode: WizardBatchMode = .render) {
-        store.generateWizardSelections(options: presentationOptions(), oneReel: outputMode == .oneReel,
-                                       selectionIDs: Set(visibleSelections.map(\.id)), mode: mode)
+    /// A render first checks the transcript reviews of the kept takes'
+    /// videos; `languages` is the split button's choice (nil: every language).
+    func renderKeptSelections(mode: WizardBatchMode = .render, languages: [LanguageTarget]? = nil) {
+        let options = presentationOptions()
+        let oneReel = outputMode == .oneReel
+        let selectionIDs = Set(visibleSelections.map(\.id))
+        let allDubs = options.effectiveDubLanguages
+        let render = { [store] (skipped: Set<String>) in
+            store.generateWizardSelections(options: options, oneReel: oneReel, selectionIDs: selectionIDs, mode: mode,
+                languages: UnreviewedTranscriptNotice.targets(requested: languages, allDubs: allDubs, skipping: skipped))
+        }
+        guard mode == .render else { render([]); return }
+        // A dub checks voices first; the dubbing alert's Skip drops a language.
+        store.generateCheckingTranscripts(panel: .fullWizard, videos: keptTakeVideos, captions: options.addCaptions,
+                                          dubLanguages: (languages ?? LanguageTarget.all(for: options)).compactMap(\.dubLanguage),
+                                          generateSkipping: render)
     }
+
+    /// The videos heard in `plans`, read as `WizardEngine.renderSelection`
+    /// reads them: the clips' sources only, not a layout block's muted
+    /// other areas. Nil when one is not in this library, so its language
+    /// is unknown and no dub is left out (the render reads it the same way).
+    func heardVideos(of plans: [WizardPlan]) -> [VideoRecord]? {
+        var ids = Set<Int64>()
+        for plan in plans {
+            let heard = Set(plan.clips.map(\.sceneID))
+            for reference in plan.footage ?? [] {
+                guard let video = reference.videoID else { continue }
+                // A reference without a scene cannot be told apart: it counts.
+                if reference.sceneID.map(heard.contains) ?? true { ids.insert(video) }
+            }
+        }
+        let videos = store.videos.filter { ids.contains($0.id) }
+        return videos.count == ids.count ? videos : nil
+    }
+
+    /// The source videos of the kept takes Generate renders.
+    var keptTakeVideos: [VideoRecord] {
+        let ids = Set(visibleSelections.filter { $0.selection.bestTakeID != nil }
+            .flatMap { ($0.bestTake?.plan.footage ?? []).compactMap(\.videoID) })
+        return store.videos.filter { ids.contains($0.id) }
+    }
+
+    /// The videos Generate checks now, by route: the kept takes' when it
+    /// renders them, else the source pool's. The "Transcripts reviewed" bar
+    /// shows only for a held Generate on the same videos.
+    var reviewedGenerateVideoIDs: Set<Int64> {
+        cardFlow.settingsRenders ? Set(keptTakeVideos.map(\.id)) : sourceVideoIDs.intersection(store.videos.map(\.id))
+    }
+
+    /// The dub languages the look makes; empty with dub off.
+    /// Never the sources' own language, even on a fixed list, and none when
+    /// the reel mutes its source (no speech to dub): the voice and review
+    /// checks ask only for what the render makes.
+    var generateDubLanguages: [String] {
+        generateDubLanguages(spoken: dubSpokenLanguages, mutesSource: generateMutesSource)
+    }
+
+    /// The dub languages a run on videos spoken in `spoken` makes, none
+    /// when it mutes its source. `formOptions` passes the mute it sets, so
+    /// the options never read a stale music count.
+    func generateDubLanguages(spoken: [String], mutesSource: Bool) -> [String] {
+        guard !dubLanguage.isEmpty, !mutesSource else { return [] }
+        let fixed = WizardDubLanguagesStorage.resolved(json: dubLanguagesJSON, single: dubLanguage)
+        return LanguageTarget.runDubLanguages(from: dubsFollowProject ? dubLanguagesFromRaw : nil, fixed: fixed,
+                                              project: store.projectLanguages, spoken: spoken)
+    }
+
+    /// The reel plays music only (`formOptions` sets `muteSource` the same way).
+    var generateMutesSource: Bool { audioMode.muteSource && audioMode.useMusic && libraryMusicCount > 0 }
 
     /// Open in Editor shows only when Generate renders saved takes.
     var openInEditorShown: Bool { generateRoute == .renderKept }
@@ -1136,27 +1223,52 @@ struct WizardView: View {
             .controlSize(.large).lineLimit(1).fixedSize()
         case .renderKept:
             let flow = cardFlow
-            Button {
-                renderKeptSelections()
-            } label: {
-                Label(flow.generateTitle(oneReel: outputMode == .oneReel), systemImage: "film")
+            let count = flow.outputCount(oneReel: outputMode == .oneReel)
+            let dubs = generateDubLanguages
+            if dubs.isEmpty {
+                Button {
+                    renderKeptSelections()
+                } label: {
+                    Label(flow.generateTitle(oneReel: outputMode == .oneReel), systemImage: "film")
+                }
+                .controlSize(.large).lineLimit(1).fixedSize()
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!generateEnabled)
+                .help(count == 1 ? "Render one video from the kept take"
+                      : "Render \(count) videos, one per kept selection")
+            } else {
+                GenerateLanguagesButton(reelCount: count, icon: "film", controlSize: .large,
+                                        shortcut: KeyboardShortcut(.return, modifiers: .command),
+                                        help: count == 1 ? "Render the kept take in every language"
+                                            : "Render \(count) videos, one per kept selection, in every language",
+                                        videoIDs: keptTakeVideos.map(\.id), dubLanguages: dubs) { languages in
+                    renderKeptSelections(languages: languages)
+                }
+                .disabled(!generateEnabled)
             }
-            .controlSize(.large).lineLimit(1).fixedSize()
-            .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.return, modifiers: .command)
-            .disabled(!generateEnabled)
-            .help(flow.outputCount(oneReel: outputMode == .oneReel) == 1 ? "Render one video from the kept take"
-                  : "Render \(flow.outputCount(oneReel: false)) videos, one per kept selection")
         case .start:
-            Button {
-                startGeneration()
-            } label: {
-                Label(needsFootageProposal ? "Find footage" : (capabilities.sources == .podcastRecording ? "Find highlights" : "Generate reel"), systemImage: "wand.and.stars")
+            let dubs = generateDubLanguages
+            // Only the direct render splits; Find footage and Find highlights stay plain.
+            if !needsFootageProposal, capabilities.sources != .podcastRecording, !dubs.isEmpty {
+                GenerateLanguagesButton(icon: "wand.and.stars", controlSize: .large,
+                                        shortcut: KeyboardShortcut(.return, modifiers: .command),
+                                        help: "Plan and render the reel in every language",
+                                        videoIDs: Array(sourceVideoIDs).sorted(), dubLanguages: dubs) { languages in
+                    startGeneration(languages: languages)
+                }
+                .disabled(!generateEnabled)
+            } else {
+                Button {
+                    startGeneration()
+                } label: {
+                    Label(needsFootageProposal ? "Find footage" : (capabilities.sources == .podcastRecording ? "Find highlights" : "Generate reel"), systemImage: "wand.and.stars")
+                }
+                .controlSize(.large).lineLimit(1).fixedSize()
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!generateEnabled)
             }
-            .controlSize(.large).lineLimit(1).fixedSize()
-            .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.return, modifiers: .command)
-            .disabled(!generateEnabled)
         case .findMoments:
             Button("Find the moments", systemImage: "wand.and.stars", action: findMoments)
                 .controlSize(.large).lineLimit(1).fixedSize()
@@ -1426,7 +1538,6 @@ struct WizardView: View {
             (store.activeProfile.captionStyles ?? []).first { $0.id.uuidString == id }?.name ?? id
         }
         p.captionPosition = captionPosition
-        p.captionLanguage = captionLanguage.isEmpty ? nil : captionLanguage
         p.dubLanguage = dubLanguage.isEmpty ? nil : dubLanguage
         p.overlayStyle = overlayStyleRaw.isEmpty ? nil : overlayStyleRaw
         p.branding = brandingOverride == .savedDefault ? nil : brandingOverride.title
@@ -1494,7 +1605,9 @@ struct WizardView: View {
         }
     }
 
-    func startGeneration() {
+    /// `languages` is the split button's choice (nil: every language). The
+    /// direct render checks the source videos' transcript reviews first.
+    func startGeneration(languages: [LanguageTarget]? = nil) {
         if needsFootageProposal {
             guard canStart else { return }
             store.proposeFootage(for: aiInstructions)
@@ -1504,12 +1617,28 @@ struct WizardView: View {
             runWizard()
             return
         }
+        guard canGenerate, !isFindingFootage else { return }
+        let options = formOptions()
+        let videoIDs = sourceVideoIDs
+        let allDubs = options.effectiveDubLanguages
+        // A dub checks voices first; the dubbing alert's Skip drops a language.
+        store.generateCheckingTranscripts(panel: .fullWizard, videos: store.videos.filter { videoIDs.contains($0.id) },
+                                          captions: options.addCaptions,
+                                          dubLanguages: (languages ?? LanguageTarget.all(for: options)).compactMap(\.dubLanguage)) { skipped in
+            // The options checked, not the form read again: project languages
+            // changed while a prompt held the run do not reach it.
+            dispatchGeneration(languages: UnreviewedTranscriptNotice.targets(requested: languages, allDubs: allDubs, skipping: skipped),
+                               options: options)
+        }
+    }
+
+    private func dispatchGeneration(languages: [LanguageTarget]?, options: WizardOptions) {
         if store.settings.ai.mutedDispatchPlans.contains(DispatchOperation.generate.rawValue) {
-            runWizard()
+            runWizard(languages: languages, options: options)
             store.appendLog(\.wizardLog, ["Model-plan prompt is muted — reset Smart Dispatcher in Settings → AI to show it again."])
         } else {
             pendingDispatch = PendingDispatch(operation: .generate) {
-                runWizard()
+                runWizard(languages: languages, options: options)
             }
         }
     }
@@ -1628,14 +1757,17 @@ struct WizardView: View {
         else { store.findWizardMoments(options: store.stampingRecipe(options, express: false), presentReview: false) }
     }
 
-    private func runWizard() {
+    /// `options`: the run as Generate checked it; nil reads the form now.
+    private func runWizard(languages: [LanguageTarget]? = nil, options checked: WizardOptions? = nil) {
         guard canGenerate, !isFindingFootage else { return }
-        var options = formOptions()
+        var options = checked ?? formOptions()
         options.workflow = .automatic
-        store.runWizard(options: store.stampingRecipe(options, express: false))
+        store.runWizard(options: store.stampingRecipe(options, express: false), languages: languages)
     }
 
-    private func formOptions() -> WizardOptions {
+    /// `spoken`: the run's spoken language when it is not the page's
+    /// sources' (a saved selection's videos); nil reads the page.
+    private func formOptions(spoken: [String]? = nil) -> WizardOptions {
 
         let musicAvailable = !WizardEngine.availableMusic().isEmpty
         let audio = audioMode
@@ -1649,9 +1781,12 @@ struct WizardView: View {
         options.musicFolder = options.useMusic && !musicFolderRaw.isEmpty ? musicFolderRaw : nil
         options.renderSettings = effectiveRenderSettings
         options.pacing = effectivePacing
-        options.captionLanguage = captionLanguage.isEmpty ? nil : captionLanguage
-        options.dubLanguage = dubLanguage.isEmpty ? nil : dubLanguage
-        options.lipSync = !dubLanguage.isEmpty && lipSync ? true : nil
+        // Resolved now: a project's languages are read when Generate starts.
+        let dubs = generateDubLanguages(spoken: spoken ?? dubSpokenLanguages, mutesSource: audio.muteSource && options.useMusic)
+        options.dubLanguage = dubs.first
+        options.dubLanguages = dubs.isEmpty ? nil : dubs
+        options.dubLanguagesFrom = !dubLanguage.isEmpty && dubsFollowProject ? LanguageTarget.fromProject : nil
+        options.lipSync = !dubs.isEmpty && lipSync ? true : nil
         options.workflow = reviewWorkflow
         options.projectID = store.activeProjectID
         options.musicTrack = musicTrackRaw.isEmpty ? nil : musicTrackRaw

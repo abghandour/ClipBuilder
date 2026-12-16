@@ -24,7 +24,10 @@ struct FillerCutOptionsTests {
         mini = try decoder.decode(MiniWizardSettings.self, from: encoder.encode(mini))
         #expect(mini.removeFillerWords == enabled)
         #expect(mini.step2Options(base: old.step2).removeFillerWords == enabled)
-        #expect(MiniWizardSettings().adoptingOverlays(from: mini).removeFillerWords == enabled)
+        // The rough cut sheet has no filler control; Apply keeps the page's.
+        var remembered = MiniWizardSettings()
+        remembered.removeFillerWords = true
+        #expect(remembered.adoptingOverlays(from: mini).removeFillerWords == true)
         let fields = WizardPresetStore.presetFields(WizardPresetBridge.wizardFields(from: mini))
         let preset = WizardPreset(name: "Speech", savedAt: Date(timeIntervalSince1970: 0), settings: fields)
         let restored = try decoder.decode(WizardPreset.self, from: encoder.encode(preset))

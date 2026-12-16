@@ -49,12 +49,14 @@ struct OverlayTemplatesView: View {
                                 .help("Create an overlay template")
                             Button("Rename", systemImage: "pencil") {
                                 renameText = selectedName ?? ""; renamePrompt = true
-                            }.disabled(selectedName == nil)
+                            }.disabled(selectedName == nil || selectedIsBuiltIn)
+                                .help(selectedIsBuiltIn ? BuiltInItems.help + ": duplicate it to rename" : "Rename the template")
                             Button("Duplicate", systemImage: "plus.square.on.square") {
                                 if let template = templates.first(where: { $0.name == selectedName }) { duplicate(template) }
                             }.disabled(selectedName == nil)
                             Button("Delete", systemImage: "trash", role: .destructive) { deleteTarget = selectedName }
-                                .disabled(selectedName == nil)
+                                .disabled(selectedName == nil || selectedIsBuiltIn)
+                                .help(selectedIsBuiltIn ? BuiltInItems.help + " and can't be deleted" : "Move the template to the Trash")
                         }.labelStyle(.iconOnly).padding(8)
                         Divider()
                         if selectedName != nil {
@@ -139,6 +141,15 @@ struct OverlayTemplatesView: View {
         }
     }
 
+    /// Built-in designs on the list: no saved template of theirs replaces them.
+    private var builtInNames: Set<String> {
+        Set(templates.map(\.name).filter(OverlayTemplateStore.isBuiltIn))
+    }
+
+    private var selectedIsBuiltIn: Bool {
+        selectedName.map(OverlayTemplateStore.isBuiltIn) ?? false
+    }
+
     private var templateList: some View {
         List(templates, selection: $selectedName) { template in
             HStack(spacing: 6) {
@@ -152,7 +163,10 @@ struct OverlayTemplatesView: View {
                         Text("\(runCounts[template.name] ?? 0)").font(.caption.monospacedDigit()).lineLimit(1).fixedSize()
                             .help("Wizard runs referencing this template")
                     }
-                    Text(template.name).lineLimit(1).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 4) {
+                        Text(template.name).lineLimit(1).fixedSize(horizontal: false, vertical: true)
+                        if builtInNames.contains(template.name) { BuiltInBadge() }
+                    }
                     Text(summary(of: template.composition))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -165,14 +179,15 @@ struct OverlayTemplatesView: View {
             }
             .tag(template.name)
             .contextMenu {
+                let builtIn = builtInNames.contains(template.name)
                 Button("Rename…") {
                     renameText = template.name
                     selectedName = template.name
                     renamePrompt = true
-                }
+                }.disabled(builtIn)
                 Button("Duplicate") { duplicate(template) }
                 Divider()
-                Button("Move to Trash", role: .destructive) { deleteTarget = template.name }
+                Button("Move to Trash", role: .destructive) { deleteTarget = template.name }.disabled(builtIn)
             }
         }
         .listStyle(.inset)

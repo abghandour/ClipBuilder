@@ -26,6 +26,10 @@ extension AppStore {
         repeat {
             ensureVideoRecipesAgain = false
             await ensureVideoRecipesOnce()
+            // Recipes migrated or taken from the team just now get the dub
+            // pass. Inside the loop: a call made while it waits (another
+            // profile, a sync, an import) runs both again.
+            await ensureRecipeDubs()
         } while ensureVideoRecipesAgain
     }
 
@@ -57,6 +61,12 @@ extension AppStore {
             }
             if let version = state.startersVersion, version > (activeProfile.startersVersion ?? 0) {
                 activeProfile.startersVersion = version
+                changed = true
+            }
+            // The team's recipes already had the dub pass: the save below
+            // must carry it, or it would upload the document without it.
+            if let version = state.recipeDubsVersion, version > (activeProfile.recipeDubsVersion ?? 0) {
+                activeProfile.recipeDubsVersion = version
                 changed = true
             }
             seedable = (state.startersVersion ?? 0) < RecipeStarters.version
@@ -92,7 +102,8 @@ extension AppStore {
 
     /// The gallery's Add Starter menu: a starter not in the library yet.
     func addStarterRecipe(named name: String) -> VideoRecipe? {
-        guard let recipe = RecipeStarters.recipe(named: name), videoRecipe(id: recipe.id) == nil,
+        guard let recipe = RecipeStarters.recipe(named: name, dubSnapshot: profileRecipeDubSnapshot),
+              videoRecipe(id: recipe.id) == nil,
               saveVideoRecipe(recipe) else { return nil }
         return recipe
     }
@@ -115,8 +126,9 @@ extension AppStore {
     func saveVideoRecipe(_ recipe: VideoRecipe) -> Bool {
         let old = videoRecipe(id: recipe.id)
         guard saveVideoRecipes(VideoRecipes.upsert(recipe, into: videoRecipes)) else { return false }
-        // An edited recipe's posters are drawn again; its old ones go.
-        if let old, old != recipe { RecipeSnapshotCache.shared.forget(recipeID: recipe.id) }
+        // An edited recipe's posters are drawn again; its old ones go. A
+        // rename or a new description draws the same, so they stay.
+        if let old, !old.drawsLike(recipe) { RecipeSnapshotCache.shared.forget(recipeID: recipe.id) }
         return true
     }
 

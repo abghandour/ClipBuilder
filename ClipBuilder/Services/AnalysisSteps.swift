@@ -46,10 +46,11 @@ nonisolated enum AnalysisSteps {
 
     /// What the pipeline produces for a type. Podcast and Interview take the
     /// podcast pass (transcript first, then exchanges); Fight adds scoring;
-    /// everything else, untyped included, gets the visual pass.
+    /// Talking Head is transcript only; everything else, untyped included, gets the visual pass.
     static func expected(for type: VideoType?) -> [Step] {
         switch type {
         case .podcast, .interview: [.people, .transcript, .speakerNames, .exchanges]
+        case .talkingHead: [.transcript]
         case .fight: [.people, .scenes, .fightScore]
         case .recap: [.people, .scenes, .transcript, .fightScore]
         default: [.people, .scenes, .transcript]
@@ -149,6 +150,12 @@ nonisolated struct AnalysisStepBatch: Sendable, Equatable {
     /// Phase 2's request capture is in flight; the batch stays queued until
     /// analyze actually starts, so a run that could not start is retried.
     var starting: Bool = false
+    /// The batch files and languages as they were at the start: switching
+    /// project during the in-place phase must not drop Phase 2 files or run
+    /// them in the other project's languages.
+    var videos: [Int64: VideoRecord] = [:]
+    var languages: ProjectLanguages?
+    var projectName: String?
 
     enum Action: Equatable {
         case wait

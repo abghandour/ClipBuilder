@@ -40,6 +40,12 @@ extension Database {
         for table in tables {
             try db.execute("INSERT OR IGNORE INTO sync_seed_progress(\"table\", after_rowid) VALUES (?, 0)", [.text(table.name)])
         }
+        // A profile that finished its join is a member: the reopened pass
+        // is not a join (`Database.syncProfileAdoption`).
+        if try db.query("SELECT complete FROM sync_bootstrap WHERE id = 1").first?["complete"]?.intValue == 1 {
+            try db.execute("CREATE TABLE IF NOT EXISTS sync_profile_flags (name TEXT PRIMARY KEY)")
+            try db.execute("INSERT OR IGNORE INTO sync_profile_flags(name) VALUES (?)", [.text(Database.memberProfileFlag)])
+        }
         try db.execute("UPDATE sync_bootstrap SET complete = 0 WHERE id = 1")
         try db.execute("DELETE FROM sync_join_boundary")
     }

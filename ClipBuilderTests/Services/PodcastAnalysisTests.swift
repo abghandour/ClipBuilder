@@ -120,6 +120,18 @@ struct PodcastAnalysisTests {
         #expect(candidates[1].end == 16)
     }
 
+    @Test("request chunks hold each sentence once when sentences overlap or have no length")
+    func requestChunksSliceByIndex() {
+        let sentences = [
+            TranscriptSegment(start: 0, end: 2.05, text: "Why did you start?", words: nil),
+            TranscriptSegment(start: 2, end: 8, text: "I wanted to help people.", words: nil),
+            TranscriptSegment(start: 8, end: 8, text: "What changed?", words: nil),
+            TranscriptSegment(start: 8, end: 16, text: "Everything changed after that.", words: nil),
+        ]
+        let chunks = PodcastExchangeSegmenter.requestChunks(sentences: sentences, turns: [], budget: 10)
+        #expect(chunks.flatMap { $0.map(\.text) } == sentences.map(\.text))
+    }
+
     @Test("exchange speaker tags are derived from the final time range")
     func exchangeSpeakerKeys() {
         let segments = [

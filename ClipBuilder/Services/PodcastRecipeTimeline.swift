@@ -1,8 +1,7 @@
 import Foundation
 import CoreGraphics
 
-@MainActor
-enum PodcastRecipeTimeline {
+nonisolated enum PodcastRecipeTimeline {
     /// Shared speech-precise composition for highlights and individual Wizard cuts.
     static func build(subject: Framing.Subject? = nil, video: VideoRecord, range: ClosedRange<Double>,
                       sourceScene: SceneRecord?, turns: [SpeakerTurn], roster: [VideoPersonRecord],

@@ -404,12 +404,14 @@ struct WizardResultsSheet: View {
         postTextNotes[video.id] = ""
     }
 
-    /// The reel's headline when the planner wrote one, else its file name.
+    /// The reel's headline when the planner wrote one, else its file name;
+    /// a language version adds its language ("· Spanish").
     private func cardTitle(_ video: GeneratedVideoRecord) -> String {
+        let language = OutputLanguageGroups.versionLabel(video).map { " · \($0)" } ?? ""
         if let rationale = video.rationale?.trimmingCharacters(in: .whitespacesAndNewlines), !rationale.isEmpty {
-            return rationale
+            return rationale + language
         }
-        return (video.filename as NSString).deletingPathExtension
+        return (video.filename as NSString).deletingPathExtension + language
     }
 
     private struct TakeInfo {

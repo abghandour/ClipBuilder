@@ -98,6 +98,22 @@ struct WizardRoughCutTests {
         #expect(onlyLook.videoTrack[0].effect?.preset == "noir" && onlyLook.videoTrack[0].transIn == nil)
     }
 
+    @Test("removing a leading intro card moves crop blocks and kept overlays back with the footage")
+    func introCardGapClosesOnEveryLane() throws {
+        var card = Fixtures.timelineClip(sceneID: nil, duration: 2)
+        card.videoFile = "/cache/intro_card.mp4"
+        var main = Fixtures.timelineClip(duration: 6)
+        main.startTime = 2
+        var document = Fixtures.timelineDocument(clips: [card, main])
+        document.cropBlocks = [CropBlockItem(layout: CropLayoutRef(name: "50-50 Horizontal"), startTime: 2, duration: 6)]
+        document.textOverlays = [TextOverlayItem(text: "Hook", startTime: 3, endTime: 5)]
+        let rough = WizardRoughCut.strip(document, extras: RoughCutExtras(overlays: RoughCutOverlays(settings: MiniWizardSettings())))
+        #expect(rough.videoTrack.count == 1 && rough.videoTrack.first?.startTime == 0)
+        let block = try #require(rough.cropBlocks.first { !$0.layout.isFullScreen })
+        #expect(block.startTime == 0 && abs(block.duration - 6) < 0.001)
+        #expect(rough.textOverlays.first?.startTime == 1 && rough.textOverlays.first?.endTime == 3)
+    }
+
     @Test("Express's Overlays tab puts captions, name tags, safe area, watermark and the overlay back; the rest stays off")
     func overlaysFromExpressSurviveTheStrip() {
         var options = WizardOptions()
@@ -123,7 +139,9 @@ struct WizardRoughCutTests {
         settings.overlayStart = 2
         settings.overlayTexts = ["Hook"]
         let rough = WizardRoughCut.options(options, extras: RoughCutExtras(overlays: RoughCutOverlays(settings: settings)))
-        #expect(rough.addCaptions && rough.captionPosition == "top" && rough.captionStyleID == "bold" && rough.captionLanguage == "en")
+        #expect(rough.addCaptions && rough.captionPosition == "top" && rough.captionStyleID == "bold")
+        // A stored English captions choice never translates: captions are in the spoken language.
+        #expect(rough.captionLanguage == nil && rough.effectiveCaptionLanguage == nil)
         #expect(rough.usesNameTags && rough.nameTagPosition == "custom:0.5,0.2")
         #expect(rough.safeAreaOnly == true && rough.safeAreaPlatforms == [.instagram])
         #expect(rough.includeWatermark && rough.watermarkOverlayTemplate == "Mark" && rough.watermarkOpacity == 0.3)
@@ -138,12 +156,13 @@ struct WizardRoughCutTests {
         #expect(generate.addCaptions == true && generate.nameTags == true && generate.fixedOverlayTemplate == "Lower third")
         #expect(settings.step2Options(base: WizardStep2Options()).fixedOverlayTexts == generate.fixedOverlayTexts)
 
-        // A dubbed page captions the rough cut in the dub language, dub itself stays off.
+        // A dubbed page's rough cut plays the source audio with no dub, so
+        // its captions are in the spoken language, matching what is heard.
         var dubbed = settings
         dubbed.dub = true
         dubbed.dubLanguage = "pt"
         let dubbedCut = WizardRoughCut.options(options, extras: RoughCutExtras(overlays: RoughCutOverlays(settings: dubbed)))
-        #expect(dubbedCut.captionLanguage == "pt" && dubbedCut.dubLanguage == nil)
+        #expect(dubbedCut.captionLanguage == nil && dubbedCut.dubLanguage == nil && dubbedCut.effectiveCaptionLanguage == nil)
 
         // Off in the tab stays off in the cut.
         var plain = settings
@@ -400,6 +419,7 @@ struct WizardRoughCutTests {
                      WizardPreviewClip(id: "c", title: "", scene: scene, start: 16, end: 20, outputStart: 16, outputDuration: 4)]
         let kept = WizardRoughCut.limited(previews, to: 10)
         #expect(kept.map(\.id) == ["a", "b"] && kept.last?.outputDuration == 2)
+        #expect(kept.last?.end == 10, "the source span is cut with the output span")
     }
 
     /// Play after Preview reuses a take's timeline only while nothing it is
@@ -439,11 +459,16 @@ struct WizardRoughCutTests {
         #expect(key(tagFields: [PersonTagField(personKey: "ana", field: "title", value: "Head coach")]) != base)
         #expect(key(tagFields: [tag, PersonTagField(personKey: "ben", field: "title", value: "Guest")])
                 == key(tagFields: [PersonTagField(personKey: "ben", field: "title", value: "Guest"), tag]))
-        // Translated captions are built fresh each time: a failed translation is retried.
+        // Translated (dubbed) captions are built fresh each time: a failed translation is retried.
         var translated = options
         translated.addCaptions = true
-        translated.captionLanguage = "es"
+        translated.dubLanguage = "es"
         #expect(key(options: translated) == nil)
+        // A stored caption language translates nothing, so it does not block the cache.
+        var stored = options
+        stored.addCaptions = true
+        stored.captionLanguage = "es"
+        #expect(key(options: stored) != nil)
         // The sheet's Overlays tab: on differs from off, and its settings count.
         let overlays = RoughCutOverlays(settings: MiniWizardSettings())
         #expect(key(extras: RoughCutExtras(overlays: overlays)) != base)

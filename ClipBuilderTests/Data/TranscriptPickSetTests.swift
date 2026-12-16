@@ -112,12 +112,12 @@ struct TranscriptPickSetTests {
         // The page still shows set b: nothing is written, not even the first half.
         await #expect(throws: TranscriptPickSetError.self) {
             _ = try await database.splitTranscriptPick(projectID: projectID, videoID: videoID, id: first.id, start: 10,
-                at: 15, end: 20, kept: true, order: [first.id, last.id], index: 1, set: .shown("b"))
+                at: 15, end: 20, kept: true, set: .shown("b"))
         }
         #expect(try await database.transcriptPick(id: first.id)?.end == 20)
 
         let added = try await database.splitTranscriptPick(projectID: projectID, videoID: videoID, id: first.id, start: 10,
-            at: 15, end: 20, kept: true, order: [first.id, last.id], index: 1, set: .shown("a"))
+            at: 15, end: 20, kept: true, set: .shown("a"))
         let picks = try await database.fetchTranscriptPicks(projectID: projectID, videoID: videoID)
         #expect(picks.map(\.id) == [first.id, added.id, last.id])
         #expect(picks.map(\.end) == [15, 20, 40])
