@@ -274,8 +274,8 @@ actor MultitrackRenderer {
 
     private static var width: Int { RenderEngine.outputWidth }
     private static var height: Int { RenderEngine.outputHeight }
-    private static var slotHeight: Int { max(2, height / 3) }
-    private static var slotY: [String: Int] {
+    nonisolated static var slotHeight: Int { max(2, height / 3) }
+    nonisolated static var slotY: [String: Int] {
         ["top": 0, "center": slotHeight, "bottom": slotHeight * 2]
     }
 
@@ -344,6 +344,7 @@ actor MultitrackRenderer {
                 dubState: DubRenderWindow.State? = nil,
                 burnIns: [RenderEngine.ClipOverlay] = [],
                 muteSource: Bool = false, compositeEffect: EffectSpec? = nil,
+                burnInPlacer: BurnInPlacer? = nil,
                 emit: @escaping @Sendable (String) -> Void) async throws -> RenderResult {
         if let renderOverride = Self.strikeHighlightRenderOverride {
             return try await renderOverride(document, strikeHighlightTracks)
@@ -359,7 +360,7 @@ actor MultitrackRenderer {
                                                projectID: projectID, outputName: outputName, batchID: batchID, wizardOptions: wizardOptions, roles: roles,
                                                renderFingerprint: renderFingerprint, preview: preview,
                                                contentWindows: contentWindows, prerenderedSources: prerenderedSources,
-                                               strikeHighlightTracks: strikeHighlightTracks, lingering: lingering, lingerHolds: lingerHolds, continuity: continuity, stayTransitions: stayTransitions, dubState: dubState, burnIns: burnIns, muteSource: muteSource, compositeEffect: compositeEffect, emit: emit)
+                                               strikeHighlightTracks: strikeHighlightTracks, lingering: lingering, lingerHolds: lingerHolds, continuity: continuity, stayTransitions: stayTransitions, dubState: dubState, burnIns: burnIns, muteSource: muteSource, compositeEffect: compositeEffect, burnInPlacer: burnInPlacer, emit: emit)
                 }
             }
         }
@@ -418,7 +419,9 @@ actor MultitrackRenderer {
                                   dubState: DubRenderWindow.State? = nil,
                                   burnIns: [RenderEngine.ClipOverlay] = [],
                                   muteSource: Bool = false, compositeEffect: EffectSpec? = nil,
+                                  burnInPlacer: BurnInPlacer? = nil,
                                   emit: @escaping @Sendable (String) -> Void) async throws -> RenderResult {
+        var burnIns = burnIns, muteSource = muteSource, compositeEffect = compositeEffect
         // Overlay blocks render as their flattened text/image items.
         var preparedDocument = Self.removingMissingEdgeBumpers(document.expandingOverlayBlocks(), emit: emit)
         let hasDub = dubState?.enabled ?? (preparedDocument.dub?.enabled == true && !(preparedDocument.dubLines ?? []).isEmpty)
@@ -1098,6 +1101,28 @@ actor MultitrackRenderer {
                 NSLocalizedDescriptionKey: "ffmpeg not found — install it (e.g. brew install ffmpeg)"])
         }
 
+        // Avoid text and faces: the framing is settled, so the text can be
+        // placed now, around the faces where each picture lands.
+        if let burnInPlacer, !burnIns.isEmpty {
+            // The segments as they are rendered: holds kept through a
+            // transition move segment edges.
+            let planned = Self.plannedSegments(clips)
+            let segments = TelestrationTransition.synchronize(planned.segments, transitions: planned.transitions,
+                timed: Self.usesTimedAssembly(document, transitions: planned.transitions),
+                duration: RenderContext.transitions.xfadeDuration, context: stayTransitions)
+            var sizes: [String: CGSize] = [:]
+            for path in Set(segments.flatMap { Self.placements(for: $0).map(\.sourcePath) }) {
+                sizes[path] = await FaceTrackSampler.displaySize(of: URL(fileURLWithPath: path))
+            }
+            switch await burnInPlacer(Self.pictureGeometry(segments, sizes: sizes)) {
+            case .burnIns(let placed):
+                burnIns = placed
+            case .clean:
+                burnIns = []
+                muteSource = false
+                compositeEffect = nil
+            }
+        }
         let totalDuration = clips.map { $0.startTime + $0.duration }.max() ?? 0
         let outputURL = preview
             ? FileManager.default.temporaryDirectory
@@ -2695,7 +2720,8 @@ actor MultitrackRenderer {
                                               style: captionProfile.captions.applyingSharedStyle(profile.textStyles ?? []),
                                               safeArea: captionSafeArea, safeAreaOnly: document.captionSafeAreaOnly == true)
         let captionRenderers = CaptionRendererSet(base: captionRenderer,
-            speakerStyles: captionProfile.speakerCaptionStyles(runStyleID: document.captionStyleID))
+            speakerStyles: captionProfile.speakerCaptionStyles(runStyleID: document.captionStyleID,
+                                                               overrides: document.speakerCaptionStyles))
         let wizardCaptions = document.captionPosition.map { run in
             WizardCaptionPlacement(runPosition: run,
                                    defaultClipPosition: run == "auto" ? captionProfile.captions.position : run,
@@ -3759,7 +3785,7 @@ actor MultitrackRenderer {
             timeout: 600, capture: .boundedStderrTail(), purpose: "segment compositor")
     }
 
-    private nonisolated struct NormalizedCrop {
+    nonisolated struct NormalizedCrop {
         var sx: Double, sy: Double, sw: Double, sh: Double
         var dx: Double, dy: Double, dw: Double, dh: Double
         var z: Int
@@ -3767,7 +3793,7 @@ actor MultitrackRenderer {
 
     /// Clamp free-crop rectangles into the unit square, dropping degenerates
     /// (same guards as the Python renderer).
-    private nonisolated static func normalizedFreeCrops(_ crops: [FreeCrop]?) -> [NormalizedCrop]? {
+    nonisolated static func normalizedFreeCrops(_ crops: [FreeCrop]?) -> [NormalizedCrop]? {
         guard let crops, !crops.isEmpty else { return nil }
         var normalized: [NormalizedCrop] = []
         for crop in crops {

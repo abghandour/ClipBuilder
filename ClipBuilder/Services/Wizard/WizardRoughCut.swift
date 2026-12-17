@@ -303,6 +303,8 @@ nonisolated struct RoughCutReview: Equatable, Sendable {
     var previewClips: [WizardPreviewClip] = []
     var strikeRevision: Int? = nil
     var drawingRevision: Int? = nil
+    /// Played where it was asked for (Nano's preview), not in the review sheet.
+    var inline: Bool? = nil
 
     /// False while the sheet shows prepared cuts that Play has yet to render.
     var isRendered: Bool { cuts.allSatisfy(\.isRendered) }

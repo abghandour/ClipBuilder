@@ -265,7 +265,7 @@ nonisolated enum WizardStrikePauses {
             return "dubbed reels have no speech during holds"
         }
         if cut?.videoTrack.contains(where: \.isCutaway) == true
-            || (options.useBRoll && !(clip.brollCuts ?? []).isEmpty) {
+            || ((options.useBRoll || options.placedBRoll == true) && !(clip.brollCuts ?? []).isEmpty) {
             return "B-roll cutaways would cover the held frame"
         }
         if options.manualBRoll != true, options.useBRoll,

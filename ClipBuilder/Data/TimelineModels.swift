@@ -48,6 +48,9 @@ nonisolated struct TimelineDocument: Codable, Sendable, Equatable {
     var captionSafeAreaPlatforms: [SocialPlatform]?
     /// Caption position per person key, resolved from the run's speaker slots.
     var speakerCaptionPositions: [String: String]?
+    /// Caption style id per person key, resolved from the run's speaker
+    /// slots; over the profile's per-person styles.
+    var speakerCaptionStyles: [String: String]?
     /// Full-frame brand PNGs (logo watermark, headline) over every footage clip.
     var brandLayers: [BrandLayerItem]?
     /// Where brand layers composite in each segment: `brandUnderCutaways`
@@ -121,6 +124,7 @@ nonisolated struct TimelineDocument: Codable, Sendable, Equatable {
         case captionSafeAreaOnly = "caption_safe_area_only"
         case captionSafeAreaPlatforms = "caption_safe_area_platforms"
         case speakerCaptionPositions = "speaker_caption_positions"
+        case speakerCaptionStyles = "speaker_caption_styles"
         case brandLayers = "brand_layers"
         case brandLayerStage = "brand_layer_stage"
         case framingCamera = "framing_camera"
@@ -165,6 +169,7 @@ nonisolated struct TimelineDocument: Codable, Sendable, Equatable {
         captionSafeAreaOnly = try container.decodeIfPresent(Bool.self, forKey: .captionSafeAreaOnly)
         captionSafeAreaPlatforms = try container.decodeIfPresent([SocialPlatform].self, forKey: .captionSafeAreaPlatforms)
         speakerCaptionPositions = try container.decodeIfPresent([String: String].self, forKey: .speakerCaptionPositions)
+        speakerCaptionStyles = try? container.decodeIfPresent([String: String].self, forKey: .speakerCaptionStyles)
         brandLayers = try container.decodeIfPresent([BrandLayerItem].self, forKey: .brandLayers)
         brandLayerStage = try container.decodeIfPresent(String.self, forKey: .brandLayerStage)
         framingCamera = try container.decodeIfPresent(String.self, forKey: .framingCamera)

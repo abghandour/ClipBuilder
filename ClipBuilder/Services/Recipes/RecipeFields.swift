@@ -20,7 +20,7 @@ nonisolated enum RecipeFields {
             ("highlightFraming", "Framing"), ("cameraFocus", "Camera focus"), ("interviewZoom", "Zoom"),
             ("interviewZoomMoves", "Zoom moves"), ("interviewCuts", "Cuts between speakers"),
             ("interviewPunchIn", "Punch-in"), ("lookPreset", "Look"), ("lookIntensity", "Look strength"),
-            ("transitionChoice", "Transitions"), ("useBRoll", "B-roll"), ("safe_area_only", "Safe area only"),
+            ("transitionChoice", "Transitions"), ("aiModels", "AI models"), ("useBRoll", "B-roll"), ("safe_area_only", "Safe area only"),
             ("safe_area_platforms", "Safe area platforms"), ("targetDurationSeconds", "Length"),
             ("strikeHighlights", "Strike highlights"), ("strikeHighlightStyle", "Highlight style"),
             ("strikeImpactFreeze", "Impact freeze"), ("strikeSlowMotion", "Slow into contact"),
@@ -35,11 +35,13 @@ nonisolated enum RecipeFields {
             ("dub", "Dub"), ("dubLanguage", "Dub language"), ("miniDubLanguage", "Dub language"),
             ("dubLanguages", "Dub languages"), ("dubLanguagesFrom", "Dub languages from"),
             ("lipSync", "Lip sync"), ("voiceOverBedLevel", "Voice-over bed level"),
+            ("voiceOverLevel", "Video sound under voice"), ("voiceOverInclude", "Voice over in the reel"),
             ("overlayTextLanguage", "Overlay text in dubs"),
         ])
         add(.overlays, [
             ("addCaptions", "Captions"), ("captionStyleID", "Caption style"), ("captionPosition", "Caption position"),
             ("speakerCaptionPositions", "Caption position per speaker"),
+            ("speakerCaptionStyles", "Caption style per speaker"),
             ("nameTags", "Name tags"), ("nameTagContent", "Name tag text"), ("nameTagStyle", "Name tag style"),
             ("nameTagStyleID", "Name tag style"), ("nameTagPosition", "Name tag position"),
             ("enableTextOverlays", "Headlines"), ("includeHeadline", "Headline"),
@@ -47,6 +49,9 @@ nonisolated enum RecipeFields {
             ("fixedOverlayStart", "Overlay start"), ("fixedOverlayDuration", "Overlay length"),
             ("fixedOverlayTextsJoined", "Overlay text"), ("fixedOverlayPosition", "Overlay position"),
             ("fixedOverlayEdits", "Overlay edits"), ("fixedOverlayAvoidOverlap", "Avoid overlaps"),
+            ("avoidCaptions", "Captions avoid text and faces"), ("avoidNameTags", "Name tags avoid text and faces"),
+            ("avoidOverlays", "Overlay avoids text and faces"), ("avoidTitle", "Title avoids text and faces"),
+            ("avoidStats", "Stats avoid text and faces"), ("avoidToleranceSeconds", "Allowed overlap"),
             ("includeWatermark", "Watermark"),
             ("watermarkOverlayTemplate", "Watermark design"), ("watermarkOpacity", "Watermark opacity"),
         ])
@@ -101,10 +106,52 @@ nonisolated enum RecipeFields {
         }
     }
 
+    /// Every choice inside a recipe's Framing, as label and value, for the
+    /// rows listed under it: the ones its kind of framing uses, defaults
+    /// shown as the value they stand for.
+    static func framingDetails(_ value: JSONSetting?) -> [(label: String, value: String)] {
+        guard let value, let framing: Framing = value.decodeValue() ?? value.string.flatMap(Framing.split) else { return [] }
+        func seconds(_ number: Double) -> String { number.formatted(.number.precision(.fractionLength(0...1))) + " s" }
+        func percent(_ number: Double) -> String { (number * 100).formatted(.number.precision(.fractionLength(0))) + "%" }
+        var rows: [(String, String)] = []
+        switch framing.subject {
+        case .speakerFocus:
+            let shot = framing.speakerShot.flatMap { Framing.speakerShots.contains($0) ? $0 : nil }
+            rows.append(("Shot", shot?.name ?? "Auto"))
+            if shot == nil || shot == .talker {
+                rows.append(("Max continuous shot", seconds(framing.talkerMaxShot ?? TalkerShotPlanning.maxShot)))
+                rows.append(("Min continuous shot", seconds(framing.talkerMinShot ?? TalkerShotPlanning.minShot)))
+            }
+        case .vipFocus:
+            rows.append(("Cutaway length", seconds(framing.vipShow ?? 2)))
+            rows.append(("Talker holds for", seconds(framing.vipStretch ?? 8)))
+            rows.append(("Wait for the sentence", framing.vipSentences == true ? "On" : "Off"))
+        case .centerStage:
+            rows.append(("People", framing.people == .vips ? "VIPs only" : "Everyone"))
+        case .layout:
+            rows.append(("Layout", framing.layout ?? "Automatic"))
+        case .auto, .original:
+            break
+        }
+        if let vips = framing.vips { rows.append(("VIPs", vips.isEmpty ? "None" : "\(vips.count) chosen")) }
+        if framing.pullBack > 0 { rows.append(("Pull back", percent(framing.pullBack))) }
+        if framing.moves == .cuts { rows.append(("Moves", "Cuts")) }
+        rows.append(("Camera", framing.steady == true ? "Reduce camera motion" : "Fixed crop"))
+        rows.append(("Fit", framing.fit == .blurredFill ? "Blurred fill" : "Fill"))
+        if framing.fit == .blurredFill { rows.append(("Blur", percent(framing.blur))) }
+        if let frame = framing.focusFrame {
+            let zoom = 1 / max(0.01, max(frame.wFrac, frame.hFrac))
+            rows.append(("Focus frame", "Custom · " + zoom.formatted(.number.precision(.fractionLength(1))) + "×"))
+        } else {
+            rows.append(("Focus frame", "Full source"))
+        }
+        return rows
+    }
+
     /// Keys older recipes may still hold that no longer change a reel: never
     /// listed, compared or saved. `captionLanguage`: captions follow the
     /// language spoken in each version (user rule 2026-12-15).
-    static let retiredKeys: Set<String> = ["captionLanguage"]
+    static let retiredKeys: Set<String> = ["captionLanguage", "fixedOverlayAvoidOverlap"]
 
     /// Nested objects that hold several independent choices, diffed per entry.
     static let flattenedObjects: Set<String> = ["renderSettings", "pacing"]
@@ -201,7 +248,7 @@ nonisolated enum RecipeFields {
             if key == "strikeImpactFreeze" || key.hasSuffix("Seconds") || key.hasSuffix("Duration") || key.hasSuffix("Start") {
                 return number.formatted(.number.precision(.fractionLength(0...1))) + " s"
             }
-            if key.hasSuffix("Opacity") || key == "interviewZoom" || key == "lookIntensity" {
+            if key.hasSuffix("Opacity") || key == "interviewZoom" || key == "lookIntensity" || key == "voiceOverLevel" {
                 return (number * 100).formatted(.number.precision(.fractionLength(0))) + "%"
             }
             return number.formatted(.number.precision(.fractionLength(0...2)))
@@ -228,7 +275,26 @@ nonisolated enum RecipeFields {
             let parts = items.compactMap(\.string)
             return parts.isEmpty ? "\(items.count) items" : parts.joined(separator: ", ")
         case .object(let fields):
-            return fields.isEmpty ? "None" : "\(fields.count) choices"
+            if fields.isEmpty { return "None" }
+            if key == AITaskRouting.key {
+                // "Framing: Claude · Opus 5.5"
+                return fields.sorted { $0.key < $1.key }.compactMap { task, tag in
+                    AITaskRouting.route(tag.string).map {
+                        "\(AICatalog.taskLabels[task] ?? task): \(AICatalog.provider($0.provider)?.label ?? $0.provider) · \(AICatalog.modelDisplayName($0.model))"
+                    }
+                }.joined(separator: "; ")
+            }
+            if key == "speakerCaptionStyles" || key == "speakerCaptionPositions" {
+                // "Speaker 1: PG Caps; Speaker 2: middle"
+                return fields.sorted { $0.key < $1.key }.compactMap { slot, value in
+                    value.string.map { text in
+                        let shown = text == CaptionSpeakerOrder.runStyle ? "Caption style"
+                            : names["captionStyleID=\(text)"] ?? names["captionStyleID=\(text.uppercased())"] ?? text
+                        return (CaptionSpeakerOrder.ordinal(slot: slot).map { "Speaker \($0)" } ?? slot) + ": " + shown
+                    }
+                }.joined(separator: "; ")
+            }
+            return "\(fields.count) choices"
         }
     }
 }

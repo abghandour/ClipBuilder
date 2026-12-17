@@ -26,6 +26,18 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
     var englishCaptions = false
     var captionPosition: String?
     var speakerCaptionPositions: [String: String]?
+    /// Caption style id per speaker slot ("speaker 1", …), saved with the
+    /// recipe like the positions; the profile's per-person style is the fallback.
+    var speakerCaptionStyles: [String: String]?
+    /// The AI model per task the model buttons chose for these settings
+    /// ("provider|model", `AITaskRouting`); unset tasks follow Settings → AI.
+    var aiModels: [String: String]?
+    /// Voice Over: the video's sound under the voice (0–1) and whether the
+    /// recordings go in the reel. Mirrors the profile's Voice Over
+    /// preferences (`VoiceOverSettingsSync`) so a recipe can carry them;
+    /// not coded: the preferences are where they are kept.
+    var voiceOverLevel: Double?
+    var voiceOverInclude: Bool?
     var captionStyleID: String?
     var introVideo = false
     var outroVideo = false
@@ -70,6 +82,8 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
     var overlayEdits = OverlayEdits()
     /// Moves the overlay clear of captions and other text on screen with it.
     var overlayAvoidOverlap = false
+    /// Avoid text and faces per element, and the allowed overlap (docs/Text-Avoidance-Plan.md).
+    var textAvoidance = TextAvoidanceValues()
     /// Effect at every cut: "random" or an effect name (TransitionEffect).
     var transition: String = WizardPlanRules.randomTransitionChoice
     /// A look from the Looks library (an EffectCatalog preset id such as
@@ -150,13 +164,14 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         case framing
         case includeBRoll
         case quality, preset, cameraFocus, interviewZoom, interviewZoomMoves, interviewCuts, interviewPunchIn, captions, englishCaptions, captionPosition, speakerCaptionPositions, captionStyleID
+        case speakerCaptionStyles, aiModels
         case introVideo, outroVideo, introBumper, outroBumper
         case safeAreaOnly, safeAreaPlatforms
         case nameTags, nameTagContent, nameTagStyle, nameTagStyleID, nameTagPosition
         case watermark, watermarkOverlay, watermarkOpacity
         case removeFillerWords, drawnPauses, strikeHighlightStyle
         case actionOverlays, pauseOnContact, pauseOnContactSeconds, slowIntoContact, slowIntoContactStrength, flashOnContact
-        case overlay, overlayTemplate, overlayStart, overlayDuration, overlayTexts, overlayPosition, overlayEdits, overlayAvoidOverlap, outputMode, transition, look
+        case overlay, overlayTemplate, overlayStart, overlayDuration, overlayTexts, overlayPosition, overlayEdits, overlayAvoidOverlap, textAvoidance, outputMode, transition, look
         case muteSourceAudio, music, musicTrack, dub, dubLanguage, dubLanguages, dubLanguagesFrom, lipSync
         case overlayTextLanguage
     }
@@ -171,6 +186,8 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         try c.encodeIfPresent(englishCaptions, forKey: .englishCaptions)
         try c.encodeIfPresent(captionPosition, forKey: .captionPosition)
         try c.encodeIfPresent(speakerCaptionPositions, forKey: .speakerCaptionPositions)
+        try c.encodeIfPresent(speakerCaptionStyles, forKey: .speakerCaptionStyles)
+        try c.encodeIfPresent(aiModels, forKey: .aiModels)
         try c.encodeIfPresent(captionStyleID, forKey: .captionStyleID)
         try c.encodeIfPresent(introVideo, forKey: .introVideo)
         try c.encodeIfPresent(outroVideo, forKey: .outroVideo)
@@ -203,6 +220,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         try c.encodeIfPresent(overlayPosition, forKey: .overlayPosition)
         try c.encodeIfPresent(overlayEdits, forKey: .overlayEdits)
         if overlayAvoidOverlap { try c.encode(overlayAvoidOverlap, forKey: .overlayAvoidOverlap) }
+        if textAvoidance != TextAvoidanceValues() { try c.encode(textAvoidance, forKey: .textAvoidance) }
         try c.encodeIfPresent(outputMode, forKey: .outputMode)
         try c.encodeIfPresent(transition, forKey: .transition)
         try c.encodeIfPresent(look, forKey: .look)
@@ -235,6 +253,8 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         englishCaptions = try c.decodeIfPresent(Bool.self, forKey: .englishCaptions) ?? base.englishCaptions
         captionPosition = try c.decodeIfPresent(String.self, forKey: .captionPosition)
         speakerCaptionPositions = try c.decodeIfPresent([String: String].self, forKey: .speakerCaptionPositions)
+        speakerCaptionStyles = try? c.decodeIfPresent([String: String].self, forKey: .speakerCaptionStyles)
+        aiModels = try? c.decodeIfPresent([String: String].self, forKey: .aiModels)
         captionStyleID = try c.decodeIfPresent(String.self, forKey: .captionStyleID)
         introVideo = try c.decodeIfPresent(Bool.self, forKey: .introVideo) ?? base.introVideo
         outroVideo = try c.decodeIfPresent(Bool.self, forKey: .outroVideo) ?? base.outroVideo
@@ -267,6 +287,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         overlayPosition = try c.decodeIfPresent(String.self, forKey: .overlayPosition)
         overlayEdits = try c.decodeIfPresent(OverlayEdits.self, forKey: .overlayEdits) ?? OverlayEdits()
         overlayAvoidOverlap = try c.decodeIfPresent(Bool.self, forKey: .overlayAvoidOverlap) ?? false
+        textAvoidance = (try? c.decodeIfPresent(TextAvoidanceValues.self, forKey: .textAvoidance)) ?? TextAvoidanceValues()
         outputMode = try c.decodeIfPresent(MiniWizardFlow.OutputMode.self, forKey: .outputMode) ?? base.outputMode
         transition = try c.decodeIfPresent(String.self, forKey: .transition) ?? base.transition
         look = try c.decodeIfPresent(String.self, forKey: .look) ?? base.look
@@ -401,6 +422,8 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         result.addCaptions = captions
         result.captionPosition = captionPosition
         result.speakerCaptionPositions = speakerCaptionPositions
+        result.speakerCaptionStyles = speakerCaptionStyles
+        result.aiModels = AITaskRouting.cleaned(aiModels)
         result.captionStyleID = captionStyleID
         // Captions follow the spoken language of each version (user rule
         // 2026-12-15): the stored `englishCaptions` never translates them.
@@ -427,6 +450,12 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         result.fixedOverlayPosition = result.fixedOverlayTemplate == nil ? nil : overlayPosition.flatMap { CustomPosition.isCustom($0) ? $0 : nil }
         result.fixedOverlayEdits = result.fixedOverlayTemplate == nil ? nil : overlayEdits.trimmed
         result.fixedOverlayAvoidOverlap = result.fixedOverlayTemplate != nil && overlayAvoidOverlap ? true : nil
+        result.avoidCaptions = textAvoidance.captions
+        result.avoidNameTags = textAvoidance.nameTags
+        result.avoidOverlays = textAvoidance.overlays
+        result.avoidTitle = textAvoidance.title
+        result.avoidStats = textAvoidance.stats
+        result.avoidToleranceSeconds = textAvoidance.toleranceSeconds
     }
 
     /// These settings with `other`'s Overlays tab choices (captions, name
@@ -453,6 +482,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         if captionLanguage, other.captions { result.englishCaptions = other.englishCaptions }
         result.captionPosition = other.captionPosition
         result.speakerCaptionPositions = other.speakerCaptionPositions
+        result.speakerCaptionStyles = other.speakerCaptionStyles
         result.captionStyleID = other.captionStyleID
         if nameTags { result.nameTags = other.nameTags }
         result.nameTagContent = other.nameTagContent
@@ -472,6 +502,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         result.overlayPosition = other.overlayPosition
         result.overlayEdits = other.overlayEdits
         result.overlayAvoidOverlap = other.overlayAvoidOverlap
+        result.textAvoidance = other.textAvoidance
         return result
     }
 
@@ -574,6 +605,10 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         if defaults.object(forKey: key(.pauseOnContactSeconds)) != nil { result.pauseOnContactSeconds = defaults.double(forKey: key(.pauseOnContactSeconds)) }
         result.captionPosition = defaults.string(forKey: key(.captionPosition))
         result.speakerCaptionPositions = defaults.dictionary(forKey: key(.speakerCaptionPositions)) as? [String: String]
+        result.speakerCaptionStyles = defaults.dictionary(forKey: key(.speakerCaptionStyles)) as? [String: String]
+        result.aiModels = defaults.dictionary(forKey: key(.aiModels)) as? [String: String]
+        result.textAvoidance = AISettingsJSON.decode(TextAvoidanceValues.self, defaults.string(forKey: key(.textAvoidance)))
+            ?? TextAvoidanceValues()
         result.captionStyleID = defaults.string(forKey: key(.captionStyleID))
         result.nameTagContent = defaults.string(forKey: key(.nameTagContent))
         result.nameTagStyle = defaults.string(forKey: key(.nameTagStyle))
@@ -662,6 +697,9 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         set(preset.rawValue, forKey: key(.preset))
         set(captionPosition, forKey: key(.captionPosition))
         set(speakerCaptionPositions, forKey: key(.speakerCaptionPositions))
+        set(speakerCaptionStyles, forKey: key(.speakerCaptionStyles))
+        set(aiModels, forKey: key(.aiModels))
+        set(textAvoidance == TextAvoidanceValues() ? nil : AISettingsJSON.encode(textAvoidance), forKey: key(.textAvoidance))
         set(captionStyleID, forKey: key(.captionStyleID))
         set(nameTagContent, forKey: key(.nameTagContent))
         set(nameTagStyle, forKey: key(.nameTagStyle))

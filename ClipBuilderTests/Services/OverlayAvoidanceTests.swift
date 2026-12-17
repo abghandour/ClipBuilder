@@ -57,7 +57,11 @@ struct OverlayAvoidanceTests {
         let decoded = try JSONDecoder().decode(WizardOptions.self, from: JSONEncoder().encode(options))
         #expect(decoded.fixedOverlayAvoidOverlap == true)
         #expect(MiniWizardSettings().adoptingOverlays(from: settings).overlayAvoidOverlap)
+        // Recipes no longer carry the retired switch: the overlay's own
+        // "Avoid text and faces" switch travels instead.
+        settings.textAvoidance.set(.overlays, false)
         let fields = WizardPresetBridge.wizardFields(from: settings)
-        #expect(WizardPresetBridge.miniSettings(from: fields).overlayAvoidOverlap)
+        #expect(fields["fixedOverlayAvoidOverlap"] == nil)
+        #expect(WizardPresetBridge.miniSettings(from: fields).textAvoidance.overlays == false)
     }
 }

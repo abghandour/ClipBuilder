@@ -242,6 +242,11 @@ actor AIService {
 
     func resolveProviderModel(task: String, provider: String? = nil, model: String? = nil) -> (provider: String, model: String?) {
         if let route = AnalysisRequestContext.current?.routing[task]?.first { return (route.provider, route.model) }
+        // A recipe's own model for this task, unless the call names one.
+        if provider?.isEmpty != false, model?.isEmpty != false,
+           let route = AITaskRouting.route(AITaskRouting.overrides[task]), AICatalog.provider(route.provider) != nil {
+            return (route.provider, route.model)
+        }
         let key = provider?.isEmpty == false ? provider! : providerKey(forTask: task)
         if let model, !model.isEmpty {
             return (key, model)
@@ -574,15 +579,15 @@ actor AIService {
         var arguments = ["--print",
                          "--input-format", "stream-json",
                          "--output-format", "stream-json",
-                         "--verbose"]
+                         "--verbose"] + ClaudeCLIIsolation.arguments
         // Web research tasks: let the headless CLI actually search and read
         // pages instead of answering from memory.
         if webAccess { arguments += ["--allowedTools", "WebSearch,WebFetch"] }
         if let model { arguments += ["--model", model] }
         // Frontier planning models get the maximum extended-thinking budget —
         // the reel plan is the run's brain, and thinking depth shows there.
-        let environment: [String: String]? = model?.contains("fable") == true
-            ? ["MAX_THINKING_TOKENS": "31999"] : nil
+        var environment = ClaudeCLIIsolation.environment
+        if model?.contains("fable") == true { environment["MAX_THINKING_TOKENS"] = "31999" }
 
         PerfSignpost.end(preparation)
         preparation = nil
@@ -698,7 +703,7 @@ actor AIService {
                             log: @Sendable (String) -> Void) async throws -> String {
         var preparation = PerfSignpost.begin("AIInput", metadata: "gemini")
         defer { PerfSignpost.end(preparation) }
-        var arguments: [String] = []
+        var arguments: [String] = CLIIsolation.gemini
         if let model { arguments += ["-m", model] }
 
         var temporaryDirectory: URL?
@@ -904,8 +909,12 @@ actor AIService {
         let preparation = PerfSignpost.begin("AIInput", metadata: "codex")
         // The app's own working folder is not one Codex trusts, and it
         // refuses to run there: the prompt needs no folder, so say so.
-        var arguments = ["exec", "--skip-git-repo-check"]
-        if let model { arguments += ["--model", model] }
+        var arguments = ["exec", "--skip-git-repo-check"] + CLIIsolation.codex
+        // The user's config.toml is not loaded (CLIIsolation), so its default
+        // model and effort are passed on by hand.
+        let defaults = CLIIsolation.codexDefaults(CLIIsolation.codexConfigText())
+        if let model = model ?? defaults.model { arguments += ["--model", model] }
+        if let effort = defaults.effort { arguments += ["-c", "model_reasoning_effort=\"\(effort)\""] }
         var fullPrompt = prompt
         var temporaryDirectory: URL?
         if let frames, !frames.isEmpty {
@@ -1045,4 +1054,55 @@ nonisolated enum AIResponseParser {
         }
         return text.data(using: .utf8)
     }
+}
+
+/// The same for the other CLIs (user request 2026-12-16): the app's
+/// prompt and nothing of the user's own setup.
+/// - Codex: no config.toml (MCP servers such as a memory tool, notify
+///   hooks, plugins), no exec rules, no hooks or memories, no saved session.
+///   The global AGENTS.md has no switch in codex 0.177 and may still load.
+/// - Gemini text calls: no extensions (image generation keeps nanobanana).
+/// - Antigravity: nothing; its MCP config is empty, and
+///   --disable-slash-commands would switch off the read-only plan mode.
+/// - Qwen and Kimi: nothing to turn off without losing sign-in
+///   (`qwen --safe-mode` also drops the auth type).
+nonisolated enum CLIIsolation {
+    static let codex = ["--ignore-user-config", "--ignore-rules", "--ephemeral",
+                        "-c", "features.hooks=false", "-c", "features.memories=false"]
+    static let gemini = ["--extensions", "none"]
+
+    static func codexConfigText() -> String {
+        let home = ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
+        return (try? String(contentsOf: home.appendingPathComponent("config.toml"), encoding: .utf8)) ?? ""
+    }
+
+    /// The top-level `model` and `model_reasoning_effort` of a config.toml.
+    static func codexDefaults(_ toml: String) -> (model: String?, effort: String?) {
+        var model: String?
+        var effort: String?
+        for raw in toml.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("[") { break }
+            guard !line.hasPrefix("#"), let equals = line.firstIndex(of: "=") else { continue }
+            let key = line[..<equals].trimmingCharacters(in: .whitespaces)
+            var value = line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+            guard value.hasPrefix("\""), let close = value.dropFirst().firstIndex(of: "\"") else { continue }
+            value = String(value[value.index(after: value.startIndex)..<close])
+            guard !value.isEmpty, value.allSatisfy({ $0.isLetter || $0.isNumber || "-._".contains($0) }) else { continue }
+            if key == "model" { model = value }
+            if key == "model_reasoning_effort" { effort = value }
+        }
+        return (model, effort)
+    }
+}
+
+/// The app's Claude calls are one-shot prompts, not coding sessions: the
+/// CLI must not bring the user's own Claude Code setup into them. Their
+/// hooks, MCP servers, CLAUDE.md files and auto-memory once added a memory
+/// tool's rules to a title translation, and the model refused it
+/// (2026-12-16). Sign-in is untouched (--bare would drop OAuth).
+nonisolated enum ClaudeCLIIsolation {
+    static let arguments = ["--settings", #"{"disableAllHooks":true}"#, "--strict-mcp-config"]
+    static let environment = ["CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"]
 }

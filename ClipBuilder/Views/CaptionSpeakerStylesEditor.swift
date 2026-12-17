@@ -9,6 +9,10 @@ struct CaptionSpeakerStylesEditor: View {
     let profile: BrandProfile
     @Binding var positions: [String: String]?
     var ordinals: [String: Int] = [:]
+    /// Express: styles by speaking order too, saved with the settings and the
+    /// recipe; a person's profile style shows until a slot has its own.
+    /// Nil keeps the profile-wide styles (the Full wizard).
+    var styles: Binding<[String: String]?>? = nil
 
     @State private var rosterKeys: Set<String>?
     @State private var loadedOrdinals: [String: Int] = [:]
@@ -62,7 +66,9 @@ struct CaptionSpeakerStylesEditor: View {
                 }
             }
             if !listed.isEmpty {
-                FormCaption("People without a choice use the Caption position and style above. Positions are saved by speaking order (speaker 1, speaker 2, …) so presets apply to other footage; styles are saved with the profile.")
+                FormCaption(styles == nil
+                    ? "People without a choice use the Caption position and style above. Positions are saved by speaking order (speaker 1, speaker 2, …) so presets apply to other footage; styles are saved with the profile."
+                    : "People without a choice use the Caption position and style above. Positions and styles are saved by speaking order (speaker 1, speaker 2, …), with the recipe, so they apply to other footage.")
             }
         }
         .task(id: "\(store.profileGeneration)|\(store.transcriptCountsVersion)|\(videoIDs ?? [])") { await load() }
@@ -80,6 +86,26 @@ struct CaptionSpeakerStylesEditor: View {
     }
 
     private func selection(for key: String) -> Binding<String?> {
+        if let styles, let ordinal = effectiveOrdinals[key] {
+            let slot = CaptionSpeakerOrder.slot(ordinal)
+            return Binding(get: {
+                if let id = styles.wrappedValue?[slot] {
+                    if id == CaptionSpeakerOrder.runStyle { return nil }
+                    if let uuid = UUID(uuidString: id), profile.namedCaptionStyle(id: id) != nil { return uuid.uuidString }
+                }
+                return profileSelection(for: key).wrappedValue
+            }, set: { id in
+                var choices = styles.wrappedValue ?? [:]
+                // Back to the run's style over a person's profile style: said
+                // in these settings, the profile left as it is.
+                choices[slot] = id ?? (profileSelection(for: key).wrappedValue != nil ? CaptionSpeakerOrder.runStyle : nil)
+                styles.wrappedValue = choices.isEmpty ? nil : choices
+            })
+        }
+        return profileSelection(for: key)
+    }
+
+    private func profileSelection(for key: String) -> Binding<String?> {
         Binding(get: {
             guard let id = store.activeProfile.personCaptionStyles?[key],
                   let uuid = UUID(uuidString: id),

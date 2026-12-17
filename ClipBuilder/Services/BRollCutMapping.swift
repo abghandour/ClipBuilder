@@ -55,17 +55,27 @@ nonisolated enum BRollCutMapping {
     /// No snapping, padding, reaction tiles or automatic fill. The source audio
     /// stays on its main clip; these placements only replace the picture.
     static func timelineClips(_ cuts: [BRollCut], sourceRange: ClosedRange<Double>,
-                              scenes: [SceneRecord], reelStart: Double = 0) -> [TimelineClip] {
+                              scenes: [SceneRecord], videos: [VideoRecord] = [], reelStart: Double = 0) -> [TimelineClip] {
         let sceneMap = Dictionary(scenes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let videoMap = Dictionary(videos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return trimmed(cuts, to: sourceRange).compactMap { cut in
-            guard let scene = sceneMap[cut.sceneID], cut.sceneOffset >= 0 else { return nil }
-            let duration = min(cut.end - cut.start, scene.duration - cut.sceneOffset)
+            guard cut.sceneOffset >= 0 else { return nil }
+            // A scene, or a whole project video (its start is 0).
+            let file: String, origin: Double, length: Double, sceneID: Int64?
+            if let videoID = cut.videoID {
+                guard let video = videoMap[videoID], let path = video.path else { return nil }
+                (file, origin, length, sceneID) = (path, 0, video.duration, nil)
+            } else {
+                guard let scene = sceneMap[cut.sceneID] else { return nil }
+                (file, origin, length, sceneID) = (scene.videoPath, scene.startTime, scene.duration, scene.id)
+            }
+            let duration = min(cut.end - cut.start, length - cut.sceneOffset)
             guard duration.isFinite, duration > 0 else { return nil }
             var clip = TimelineClip()
-            clip.sceneID = scene.id
-            clip.videoFile = scene.videoPath
-            clip.sourceStart = scene.startTime + cut.sceneOffset
-            clip.sourceEnd = scene.startTime + cut.sceneOffset + duration
+            clip.sceneID = sceneID
+            clip.videoFile = file
+            clip.sourceStart = origin + cut.sceneOffset
+            clip.sourceEnd = origin + cut.sceneOffset + duration
             clip.startTime = reelStart + cut.start - sourceRange.lowerBound
             clip.duration = duration
             clip.role = .cutaway

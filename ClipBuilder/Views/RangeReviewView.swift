@@ -171,6 +171,9 @@ struct RangeReviewView<Footer: View>: View {
     @State private var playingAll = false
     /// Set while Play All moves the selection, so the pause it causes is not taken as the end.
     @State private var advancingPlayAll = false
+    /// What Play All walks, fixed when it starts: the sequence depends on the
+    /// selection, which Play All itself moves (from the draft to the first item).
+    @State private var playAllMode: RangeReviewPlayAll.Mode = .list(keptOnly: false)
     @AppStorage("transcriptQA.listWidth") private var listWidth = 220.0
     /// The list column as laid out: under `stackedRowWidth` a row's title goes
     /// below its buttons, where it has the row's whole width.
@@ -357,6 +360,10 @@ struct RangeReviewView<Footer: View>: View {
         .onChange(of: playback.endCount) { _, _ in
             guard pageVisible, isEnabled, playingAll, !advancingPlayAll else { return }
             advancePlayAll()
+        }
+        // However Play All ends, a pending advance ends with it.
+        .onChange(of: playingAll) { _, playing in
+            if !playing { advancingPlayAll = false }
         }
         .onChange(of: rowIdentities) { _, _ in reconcileSelection() }
         .speakerColors(for: Set(labels.values).union(speakerSpans.map(\.label)))
@@ -901,9 +908,13 @@ struct RangeReviewView<Footer: View>: View {
     }
 
     private func startPlayAll() {
-        guard pageVisible, isEnabled, let first = playableItems.first else { return }
+        let order = playableItems
+        guard pageVisible, isEnabled, let first = order.first else { return }
+        playAllMode = RangeReviewPlayAll.mode(items: items, selectedOwnerID: selectedID?.ownerID,
+                                              kept: kept?.wrappedValue)
         playingAll = true
         if selectedID == first.id, playback.player != nil {
+            advancingPlayAll = false
             playback.setRange(first.range)
             playback.seek(to: first.range.lowerBound)
             playback.play()
@@ -922,13 +933,14 @@ struct RangeReviewView<Footer: View>: View {
     /// The item that just finished moves the selection on; after the last one Play All ends.
     private func advancePlayAll() {
         guard pageVisible, isEnabled else { stopPlayAll(); return }
-        let items = playableItems
-        guard let index = items.firstIndex(where: { $0.id == selectedID }), index + 1 < items.count else {
+        guard let current = selectedID,
+              let next = RangeReviewPlayAll.next(after: current, mode: playAllMode, items: items,
+                                                 kept: kept?.wrappedValue) else {
             playingAll = false
             return
         }
         advancingPlayAll = true
-        selectedID = items[index + 1].id
+        selectedID = next.id
     }
 
     /// Up/down buttons beside each row when the adapter supports reordering.
@@ -1416,6 +1428,10 @@ struct RangeReviewView<Footer: View>: View {
 
     private func splitAtPlayhead() {
         guard canSplit, let selected, let onSplit else { return }
+        // The second half is saved after the first is shortened: Play All
+        // would read the list in between, so a split ends it (this half
+        // still plays to its new end).
+        playingAll = false
         onSplit(selected, playback.time)
     }
 

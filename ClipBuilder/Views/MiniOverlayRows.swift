@@ -38,25 +38,28 @@ struct MiniOverlayRows: View {
                     CaptionStylePicker(selection: $settings.captionStyleID, profile: store.activeProfile)
                 }
                 CaptionSpeakerStylesEditor(people: nil, videoIDs: videoIDs,
-                    runStyleID: settings.captionStyleID, profile: store.activeProfile, positions: $settings.speakerCaptionPositions)
+                    runStyleID: settings.captionStyleID, profile: store.activeProfile, positions: $settings.speakerCaptionPositions,
+                    styles: $settings.speakerCaptionStyles)
                 // Captions are always in the language heard (user rule
                 // 2026-12-15); only a dub makes that worth saying.
                 if settings.dub {
                     FormCaption("Captions are in the language spoken in each version.")
                 }
+                avoidRow(.captions)
             }
         }
         if showsNameTags {
             MiniRow("Name tags") {
                 HStack {
                     Toggle("Name tags", isOn: $settings.nameTags)
-                    if settings.nameTags { MiniModelButton(tasks: ["tag_text"]) }
+                    if settings.nameTags { MiniModelButton(tasks: ["tag_text"], models: $settings.aiModels) }
                 }
             }
             if settings.nameTags {
                 MiniDependents {
                     NameTagControls(style: $settings.nameTagStyleID, profile: store.activeProfile,
                                     videoIDs: videoIDs)
+                    avoidRow(.nameTags)
                 }
             }
         }
@@ -109,6 +112,9 @@ struct MiniOverlayRows: View {
                 Toggle("Action overlays", isOn: $settings.resolvedActionOverlays)
                     .lineLimit(1).fixedSize()
             }
+            if settings.resolvedActionOverlays {
+                MiniDependents { avoidRow(.stats) }
+            }
             MiniRow("Highlight style") {
                 StrikeHighlightStylePicker(selection: Binding(
                     get: { settings.strikeHighlightStyle ?? "outline" },
@@ -128,6 +134,29 @@ struct MiniOverlayRows: View {
                 set: { settings.drawnPauses = $0 }))
                 .lineLimit(1).fixedSize().help(TelestratorRequest.drawingsHelp)
         }
+        if avoidanceShown {
+            MiniRow("Allowed overlap") {
+                TextAvoidanceTolerance(values: $settings.textAvoidance)
+            }
+            FormCaption(TextAvoidanceCopy.caption).lineLimit(nil)
+        }
+    }
+
+    /// The element's own Avoid text and faces switch, under its settings.
+    private func avoidRow(_ kind: TextAvoidanceOptions.Kind) -> some View {
+        MiniRow(TextAvoidanceCopy.rowLabel) {
+            TextAvoidanceToggle(kind: kind, values: $settings.textAvoidance)
+        }
+    }
+
+    /// Some element shown here moves clear: the overlap allowance matters.
+    /// (Express has no title card.)
+    private var avoidanceShown: Bool {
+        let values = settings.textAvoidance
+        return settings.captions && values.isOn(.captions)
+            || showsNameTags && settings.nameTags && values.isOn(.nameTags)
+            || settings.overlay && values.isOn(.overlays)
+            || showsStrikeActions && settings.resolvedActionOverlays && values.isOn(.stats)
     }
 
     /// Overlay: a saved template over the finished video, from a chosen
@@ -214,13 +243,7 @@ struct MiniOverlayRows: View {
                 .overlayFillFlash(form, OverlayFieldCatalog.durationKey)
                 FormCaption("The overlay starts this many seconds into the finished video and stays on for the whole video unless you give it a length.")
                     .lineLimit(nil)
-                MiniRow("Avoid overlaps") {
-                    Toggle("Avoid overlaps", isOn: $settings.overlayAvoidOverlap)
-                        .toggleStyle(.checkbox)
-                        .help("Move the overlay clear of text on screen at the same time")
-                }
-                FormCaption("Moves the overlay up or down just enough to clear captions, name tags and other text. Only what is on screen at the same time counts.")
-                    .lineLimit(nil)
+                avoidRow(.overlays)
             }
             .onAppear {
                 // A remembered design that was renamed or removed falls back to the first one.

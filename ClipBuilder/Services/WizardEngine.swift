@@ -27,13 +27,14 @@ import Foundation
 
 nonisolated struct WizardOptions: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
-        case dubLanguage, dubLanguages, dubLanguagesFrom, manualBRoll, lipSync
+        case dubLanguage, dubLanguages, dubLanguagesFrom, manualBRoll, placedBRoll, lipSync, previewLanguage
         case voiceOverBedLevel
         case removeFillerWords, drawnPauses, strikeHighlightStyle
         case strikeStats, strikeHighlights, strikeImpactFreeze, strikeSlowMotion, strikeFlash, strikeUnits, strikeSpeedCallouts, strikeGrapplingCard, strikeRoundCard
         case safeAreaOnly = "safe_area_only"
         case safeAreaPlatforms = "safe_area_platforms"
         case nameTags, nameTagContent, nameTagStyle, nameTagStyleID, nameTagPosition
+        case speakerCaptionStyles, aiModels
         case captionPosition, speakerCaptionPositions, captionStyleID, nameTagsOnly, workflow, critiqueTargetScore, critiqueMaxVersions, musicTrack, overlayStyle, overlayAnimation, overlayPlacement
         case highlightFraming, interviewZoom, useBRoll, brollInstructions, highlightMaxSeconds, highlightMaxCount, sourceSceneSelection, sourceSceneIDs, sourceVideoPaths, sourcesRestricted, stackLevel, projectID, renderSettings, pacing, captionLanguage, muteSource, addCaptions, enableTextOverlays, useMusic, aiInstructions, useFightResearch, selectedRunIDs, favoritesOnly, tastePreset, sourcePeople, modelOverride, templateJSON, templateLabel, targetDurationSeconds, framingCamera, podcastFraming, screenCropLayouts, allowedTransitions, pinnedOverlayTemplate, pinnedOverlayText, formatPreset, critiqueLoop, includeWatermark, includeHeadline, includeOutro, includeIntroBumper, includeOutroBumper, includeMiddleBumper, musicFolder
         case fixedOverlayPosition
@@ -41,6 +42,7 @@ nonisolated struct WizardOptions: Codable, Sendable {
         case recipeID, recipeVersion
         case fixedOverlayEdits
         case fixedOverlayAvoidOverlap
+        case avoidCaptions, avoidNameTags, avoidOverlays, avoidTitle, avoidStats, avoidToleranceSeconds
         case trimEdges, overlayTextLanguage
         case interviewZoomMoves
         case interviewCuts
@@ -55,6 +57,8 @@ nonisolated struct WizardOptions: Codable, Sendable {
         try c.encodeIfPresent(dubLanguagesFrom, forKey: .dubLanguagesFrom)
         try c.encodeIfPresent(lipSync, forKey: .lipSync)
         try c.encodeIfPresent(manualBRoll, forKey: .manualBRoll)
+        try c.encodeIfPresent(placedBRoll, forKey: .placedBRoll)
+        try c.encodeIfPresent(previewLanguage, forKey: .previewLanguage)
         try c.encodeIfPresent(strikeStats, forKey: .strikeStats)
         try c.encodeIfPresent(drawnPauses, forKey: .drawnPauses)
         try c.encodeIfPresent(removeFillerWords, forKey: .removeFillerWords)
@@ -77,6 +81,8 @@ nonisolated struct WizardOptions: Codable, Sendable {
         try c.encodeIfPresent(nameTagPosition, forKey: .nameTagPosition)
         try c.encodeIfPresent(captionPosition, forKey: .captionPosition)
         try c.encodeIfPresent(speakerCaptionPositions, forKey: .speakerCaptionPositions)
+        try c.encodeIfPresent(speakerCaptionStyles, forKey: .speakerCaptionStyles)
+        try c.encodeIfPresent(aiModels, forKey: .aiModels)
         try c.encodeIfPresent(captionStyleID, forKey: .captionStyleID)
         try c.encodeIfPresent(nameTagsOnly, forKey: .nameTagsOnly)
         try c.encodeIfPresent(workflow, forKey: .workflow)
@@ -132,6 +138,12 @@ nonisolated struct WizardOptions: Codable, Sendable {
         try c.encodeIfPresent(requestedFraming, forKey: .framing)
         try c.encodeIfPresent(fixedOverlayEdits, forKey: .fixedOverlayEdits)
         try c.encodeIfPresent(fixedOverlayAvoidOverlap, forKey: .fixedOverlayAvoidOverlap)
+        try c.encodeIfPresent(avoidCaptions, forKey: .avoidCaptions)
+        try c.encodeIfPresent(avoidNameTags, forKey: .avoidNameTags)
+        try c.encodeIfPresent(avoidOverlays, forKey: .avoidOverlays)
+        try c.encodeIfPresent(avoidTitle, forKey: .avoidTitle)
+        try c.encodeIfPresent(avoidStats, forKey: .avoidStats)
+        try c.encodeIfPresent(avoidToleranceSeconds, forKey: .avoidToleranceSeconds)
         try c.encodeIfPresent(trimEdges, forKey: .trimEdges)
         try c.encodeIfPresent(overlayTextLanguage, forKey: .overlayTextLanguage)
         try c.encodeIfPresent(fixedOverlayTemplate, forKey: .fixedOverlayTemplate)
@@ -161,6 +173,11 @@ nonisolated struct WizardOptions: Codable, Sendable {
     var pacing = EditPacing()
     var captionPosition: String?
     var speakerCaptionPositions: [String: String]?
+    /// Caption style id per speaker slot ("speaker 1", …), like the positions;
+    /// over the profile's per-person styles.
+    var speakerCaptionStyles: [String: String]?
+    /// The recipe's own AI model per task ("provider|model"), `AITaskRouting`.
+    var aiModels: [String: String]?
     var captionStyleID: String?
     var captionLanguage: String?
     var dubLanguage: String?
@@ -196,7 +213,10 @@ nonisolated struct WizardOptions: Codable, Sendable {
     }
     /// The captions a preview draws: the original reel's, in the language
     /// spoken in the video, never a dub's. Always nil.
-    var previewCaptionLanguage: String? { nil }
+    var previewCaptionLanguage: String? { previewLanguage }
+    /// A still's captions in this dub language (Nano step 4 shows the first
+    /// language picked); never read by a render.
+    var previewLanguage: String?
     var workflow: WizardWorkflow?
     var resolvedWorkflow: WizardWorkflow { workflow ?? .automatic }
     var muteSource = false
@@ -282,6 +302,9 @@ nonisolated struct WizardOptions: Codable, Sendable {
     var interviewCuts: Bool? = nil
     var interviewPunchIn: String? = nil
     var manualBRoll: Bool?
+    /// The user placed every cutaway by hand (Nano): they render whatever
+    /// `useBRoll` says, which stays off so no planner adds any of its own.
+    var placedBRoll: Bool?
     var useBRoll = true
     var brollInstructions = ""
     /// Screen-crop layouts (by name) the planner may use to show several
@@ -349,6 +372,17 @@ nonisolated struct WizardOptions: Codable, Sendable {
     /// Moves the design up or down clear of captions and other text on
     /// screen at the same time; nil leaves it where it was placed.
     var fixedOverlayAvoidOverlap: Bool?
+    /// "Avoid collision and faces" per text element (docs/Text-Avoidance-Plan.md):
+    /// the element moves just enough not to cover other text or a face. Nil
+    /// is on: every recipe that does not say otherwise avoids.
+    var avoidCaptions: Bool?
+    var avoidNameTags: Bool?
+    var avoidOverlays: Bool?
+    var avoidTitle: Bool?
+    var avoidStats: Bool?
+    /// How long (continuous) text may cover other text or a face before it
+    /// moves; nil is `TextAvoidanceOptions.defaultTolerance`.
+    var avoidToleranceSeconds: Double?
     /// Talking Head: cut the silence before the first word and after the
     /// last (`TalkingHeadRange.trimmed`); nil leaves the clip whole.
     var trimEdges: Bool?
@@ -4250,6 +4284,24 @@ actor WizardEngine {
     /// Where each planned cut starts on the document's timeline, by its
     /// place in the jobs: the main track's cuts in order, one per origin
     /// (a cut split by a bumper counts once), after the intro card.
+    /// The reel-wide overlays (the fixed overlay, an overlay watermark) as
+    /// obstacles on each cut's clock, one list per job. Empty when nothing
+    /// avoids, or the cuts' places on the reel are not known.
+    nonisolated static func reelTextObstacles(_ blocks: [OverlayBlockItem], document: TimelineDocument, jobCount: Int,
+                                              introCard: Bool, options: WizardOptions, profile: BrandProfile,
+                                              scratch: URL) -> [[TextAvoidance.Obstacle]] {
+        guard !blocks.isEmpty, TextAvoidanceOptions.anyAvoids(options) else { return [] }
+        let starts = jobTimelineStarts(document: document, jobCount: jobCount, introCard: introCard)
+        guard !starts.isEmpty else { return [] }
+        let measure = OverlayMeasure(width: RenderEngine.outputWidth, height: RenderEngine.outputHeight,
+                                     textStyles: profile.textStyles ?? [], scratch: scratch)
+        let boxes = measure.boxes(of: blocks, within: 0...Double.greatestFiniteMagnitude)
+        return starts.map { start in
+            boxes.map { TextAvoidance.Obstacle(rect: $0.rect, start: $0.start - start, end: $0.end - start) }
+                .filter { $0.end > 0 }
+        }
+    }
+
     nonisolated static func jobTimelineStarts(document: TimelineDocument, jobCount: Int, introCard: Bool) -> [Double] {
         let main = document.videoTrack.filter { $0.track == 0 && !$0.isCutaway && !$0.bumper }
             .sorted { $0.startTime < $1.startTime }
@@ -4551,11 +4603,27 @@ actor WizardEngine {
             var languageOptions = targetOptions[index]
             if let words = overlayWords[target], !words.isEmpty { languageOptions.fixedOverlayTexts = words }
             if several { emit("Preparing \(name(target))…") }
+            // The headline card in a dub says it in the dub's language: the
+            // words the user reviewed in Nano's Title section, else translated
+            // once. The file keeps the original's name.
+            var languagePlan = plan
+            if let code = target.dubLanguage, languageOptions.includeHeadline, DubOverlayTranslation.translates(base),
+               let headline = plan.headline, !headline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let translated: [String]
+                do {
+                    translated = try await DubOverlayTranslation.translate([headline], language: code, database: database.path,
+                                                                           ai: ai, log: emit)
+                } catch { discardAll(); throw error }
+                if let words = translated.first, words != headline {
+                    languagePlan.fileName = plan.outputBaseName
+                    languagePlan.headline = words
+                }
+            }
             let scratch: URL
             do { scratch = try await render.makeScratchDirectory() } catch { discardAll(); throw error }
             let assembly: PreparedAssembly
             do {
-                assembly = try await prepareAssembly(plan: plan, options: languageOptions, profile: profile, database: database,
+                assembly = try await prepareAssembly(plan: languagePlan, options: languageOptions, profile: profile, database: database,
                     sceneMap: sceneMap, brollCache: &brollCache, batchID: batchID, scratch: scratch, reviewsDub: false,
                     pauseEligibility: pauseEligibility, share: &share, emit: emit)
             } catch {
@@ -4798,8 +4866,12 @@ actor WizardEngine {
         // their name tags are planned after retiming, on screen time.
         var manualOrdinaryCuts: Set<Int> = []
         if options.requestedFraming.subject != .layout, options.manualBRoll == true, plan.clips.contains(where: { !($0.brollCuts ?? []).isEmpty }) {
-            let ids = Set(plan.clips.flatMap { ($0.brollCuts ?? []).map(\.sceneID) })
+            let ids = Set(plan.clips.flatMap { ($0.brollCuts ?? []).map(\.sceneID) }).subtracting([0])
             let brollScenes = try await database.fetchScenes(ids: ids)
+            var brollVideos: [VideoRecord] = []
+            for id in Set(plan.clips.flatMap { ($0.brollCuts ?? []).compactMap(\.videoID) }) {
+                if let video = try await database.video(id: id) { brollVideos.append(video) }
+            }
             // Only clips with reviewed cutaways are wrapped: the rest keep the
             // ordinary path below, with its full framing context.
             for (index, clip) in plan.clips.enumerated() where !(clip.brollCuts ?? []).isEmpty {
@@ -4820,7 +4892,7 @@ actor WizardEngine {
                     manualOrdinaryCuts.insert(index)
                 }
                 preparedPodcastCuts[index] = MiniBRollTimeline.adding(to: original, clip: clip,
-                    scenes: brollScenes, enabled: options.useBRoll)
+                    scenes: brollScenes, videos: brollVideos, enabled: options.useBRoll || options.placedBRoll == true)
             }
         }
         var podcastCuts = preparedPodcastCuts.reduce(into: [Int: TimelineDocument]()) { result, entry in
@@ -5107,7 +5179,7 @@ actor WizardEngine {
         }
 
         var captionEvidence = CaptionSpeakerEvidence()
-        if options.addCaptions, options.speakerCaptionPositions?.isEmpty == false {
+        if options.addCaptions, options.speakerCaptionPositions?.isEmpty == false || options.speakerCaptionStyles?.isEmpty == false {
             let sourceScenes = try await database.fetchScenes(projectID: options.projectID,
                 scope: options.selectedRunIDs.isEmpty && !options.sourceSceneSelection ? .active : .history,
                 includeExcluded: false)
@@ -5212,6 +5284,8 @@ actor WizardEngine {
             }
         }
         document.speakerCaptionPositions = speakerPositions.isEmpty ? nil : speakerPositions
+        document.speakerCaptionStyles = options.addCaptions
+            ? CaptionSpeakerOrder.styles(slots: options.speakerCaptionStyles, ordinals: captionOrdinals) : nil
         document.brandLayers = brandLayers.isEmpty ? nil : brandLayers
         // Express burns brand over its extraction, which holds the manual
         // cutaways; the full Wizard's cutaways cover the branded cut later.
@@ -5342,6 +5416,11 @@ actor WizardEngine {
         let phraseBands = CaptionPhraseLayout.bands(of: document)
         let jobStarts = phraseBands.isEmpty ? [] : Self.jobTimelineStarts(document: document, jobCount: jobs.count,
                                                                           introCard: prepared.introCard != nil)
+        // Avoid text and faces: the reel-wide overlays are already placed, so
+        // each cut's text keeps clear of them, on the cut's own clock.
+        let reelText = Self.reelTextObstacles(finalOverlayBlocks, document: document, jobCount: jobs.count,
+                                              introCard: prepared.introCard != nil, options: options,
+                                              profile: profile, scratch: scratch)
         let captionFallbacks = WizardCaptionFallbackLog()
         var clipURLs: [URL] = []
         var clipTransitions: [String] = []
@@ -5409,7 +5488,8 @@ actor WizardEngine {
                                                       brandOverlays: brandOverlayFiles, topOverlays: clipWatermark,
                                                       plannedNameTags: podcastCuts[job.index]?.textOverlays.filter { $0.design == "nameTag" }, nameTagPeople: people, tagText: tagText, profile: profile,
                                                       database: database, scratch: scratch,
-                                                      strikeHighlightTracks: strikeHighlightTracks, emit: emit)
+                                                      strikeHighlightTracks: strikeHighlightTracks,
+                                                      reelText: reelText[safe: position] ?? [], emit: emit)
                 }
             }
           }
@@ -5625,7 +5705,10 @@ actor WizardEngine {
     private func clearOverlayOverlaps(_ prepared: inout PreparedAssembly, voice: VoiceOverPlan?, options: WizardOptions,
                                       database: Database, sceneMap: [Int64: SceneRecord], scratch: URL,
                                       emit: @escaping @Sendable (String) -> Void) async throws {
-        guard options.fixedOverlayAvoidOverlap == true, let id = prepared.fixedOverlayID,
+        // The overlay's "Avoid text and faces" switch alone: the retired
+        // "Avoid overlaps" flag older settings still hold cannot keep it on.
+        guard TextAvoidanceOptions.avoids(.overlays, options),
+              let id = prepared.fixedOverlayID,
               let index = prepared.finalOverlayBlocks.firstIndex(where: { $0.uid == id }) else { return }
         let block = prepared.finalOverlayBlocks[index]
         let window = block.startTime...max(block.startTime, block.endTime)
@@ -5790,6 +5873,7 @@ actor WizardEngine {
                                     plannedNameTags: [TextOverlayItem]? = nil, nameTagPeople: [PersonRecord] = [], tagText: [String: String], profile: BrandProfile,
                                     database: Database, scratch: URL,
                                     strikeHighlightTracks: [String: [StrikeHighlightRules.Track]] = [:],
+                                    reelText: [TextAvoidance.Obstacle] = [],
                                     emit: @escaping @Sendable (String) -> Void) async throws -> URL {
         let lookEffect = Self.lookEffect(for: options)
         // Keep pagination and timed artwork on the planned screen clock,
@@ -5813,6 +5897,15 @@ actor WizardEngine {
         var overlays: [RenderEngine.ClipOverlay] = brandOverlays.map {
             RenderEngine.ClipOverlay(png: $0, x: 0, y: 0, start: 0, end: duration)
         }
+        // What each picture is, for Avoid text and faces (one role per
+        // overlay, in step with `overlays` and `outputClockOverlays`).
+        var outputClockRoles: [ClipTextPlacement.Role] = []
+        var nextGroup = 0
+        func group() -> Int { nextGroup += 1; return nextGroup }
+        // The headline is the title; the watermark stays where the brand put it.
+        var roles: [ClipTextPlacement.Role] = brandOverlays.map {
+            $0.lastPathComponent.hasPrefix(BrandRenderer.headlineName) ? .init(kind: .title, group: group()) : .fixed
+        }
         // Planned tags (podcast pieces) already skip a person introduced in an
         // earlier piece, and keep someone who first speaks after a filler
         // cut; `ordinary` applies `WizardNameTags.shows` itself.
@@ -5827,6 +5920,7 @@ actor WizardEngine {
             for item in tags {
                 let png = try renderer.render(item, to: scratch)
                 overlays.append(RenderEngine.ClipOverlay(png: png, x: 0, y: 0, start: item.startTime, end: item.endTime))
+                roles.append(.init(kind: .nameTags, group: group()))
             }
         }
         if options.enableTextOverlays && !options.usesNameTags {
@@ -5837,6 +5931,7 @@ actor WizardEngine {
                 overlays.append(RenderEngine.ClipOverlay(png: png, x: 0, y: 0,
                                                          start: introduction.startTime,
                                                          end: introduction.endTime))
+                roles.append(.init(kind: .nameTags, group: group()))
             }
         }
         if options.addCaptions {
@@ -5846,7 +5941,8 @@ actor WizardEngine {
                                            style: captionStyle.applyingSharedStyle(profile.textStyles ?? []), safeArea: options.resolvedSafeArea,
                                            safeAreaOnly: options.safeAreaOnly == true)
             let renderers = CaptionRendererSet(base: renderer,
-                speakerStyles: profile.speakerCaptionStyles(runStyleID: options.captionStyleID))
+                speakerStyles: profile.speakerCaptionStyles(runStyleID: options.captionStyleID,
+                    overrides: CaptionSpeakerOrder.styles(slots: options.speakerCaptionStyles, ordinals: captionOrdinals)))
             let captionSpeed = clip.speed
             let dubbed = DubPlanning.captionSegments(lines: dubLines, sourceStart: clip.start, sourceEnd: clip.end,
                                                     speed: captionSpeed, words: dubClocks)
@@ -5895,6 +5991,7 @@ actor WizardEngine {
                     .position(for: rendered, positionOverride: overlay.position)
                 overlays.append(RenderEngine.ClipOverlay(png: rendered.pngURL, x: x, y: y,
                                                          start: overlay.start, end: overlay.end))
+                roles.append(.init(kind: .captions))
             }
             if !voiceCaptions.isEmpty {
                 // Voice-over lines are already on this cut's output clock. They are
@@ -5917,6 +6014,7 @@ actor WizardEngine {
                         .position(for: rendered, positionOverride: overlay.position)
                     outputClockOverlays.append(RenderEngine.ClipOverlay(png: rendered.pngURL, x: x, y: y,
                                                                         start: overlay.start, end: overlay.end))
+                    outputClockRoles.append(.init(kind: .captions))
                 }
             }
         }
@@ -5924,6 +6022,8 @@ actor WizardEngine {
             // Punchy text overlay — styled preset or user template
             // composition (full-frame PNGs, so x/y are 0).
             let (composition, isTemplate) = wizardPlanOverlay(for: clip, text: overlayText)
+            // The overlay's pictures move as one.
+            let overlayRole = ClipTextPlacement.Role(kind: .overlays, group: group())
             let renderer = TextOverlayRenderer(videoWidth: RenderEngine.outputWidth,
                                                videoHeight: RenderEngine.outputHeight, textStyles: profile.textStyles ?? [])
             if isTemplate {
@@ -5937,6 +6037,7 @@ actor WizardEngine {
                           let png = try? imageRenderer.render(item, to: scratch) else { continue }
                     overlays.append(RenderEngine.ClipOverlay(png: png, x: 0, y: 0,
                                                              start: item.startTime, end: end))
+                    roles.append(overlayRole)
                 }
                 for item in composition.texts {
                     let end = item.unbounded ? duration : min(item.endTime, duration)
@@ -5950,9 +6051,11 @@ actor WizardEngine {
                         overlays.append(RenderEngine.ClipOverlay(png: png, x: 0, y: 0,
                                                                  start: nil, end: nil,
                                                                  animation: animation))
+                        roles.append(overlayRole)
                     } else {
                         overlays.append(RenderEngine.ClipOverlay(png: png, x: 0, y: 0,
                                                                  start: item.startTime, end: end))
+                        roles.append(overlayRole)
                     }
                 }
             } else if let item = composition.texts.first {
@@ -5967,16 +6070,19 @@ actor WizardEngine {
                                                              visibleWords: step.visibleWords) else { continue }
                         outputClockOverlays.append(RenderEngine.ClipOverlay(png: png, x: 0, y: 0,
                                                                             start: step.start, end: step.end))
+                        outputClockRoles.append(overlayRole)
                     }
                 } else if let png = try? renderer.render(item, to: scratch) {
                     overlays.append(RenderEngine.ClipOverlay(
                         png: png, x: 0, y: 0, start: nil, end: nil,
                         animation: animation == "word_reveal" ? "fade" : animation))
+                    roles.append(overlayRole)
                 }
             }
         }
 
         overlays += topOverlays
+        roles += Array(repeating: .fixed, count: topOverlays.count)
         if !timing.pauses.isEmpty || !timing.stretches.isEmpty {
             for index in overlays.indices {
                 overlays[index].start = overlays[index].start.map { timing.outputTime($0) }
@@ -5984,6 +6090,13 @@ actor WizardEngine {
             }
         }
         overlays += outputClockOverlays
+        roles += outputClockRoles
+        let moving = Set(TextAvoidanceOptions.Kind.allCases.filter { TextAvoidanceOptions.avoids($0, options) })
+        let measure = OverlayMeasure(width: RenderEngine.outputWidth, height: RenderEngine.outputHeight,
+                                     textStyles: profile.textStyles ?? [], scratch: scratch)
+        let placement = moving.isEmpty ? nil : ClipTextPlacement.Request(
+            roles: roles, moving: moving, tolerance: TextAvoidanceOptions.tolerance(options),
+            frame: measure.frame(safeArea: options.resolvedSafeArea), drawn: reelText)
         let output = scratch.appendingPathComponent("clip_\(index).mp4")
         let sources = sceneMap.merging([scene.id: scene]) { _, current in current }
         try await ExpressPodcastRenderer.extract(document: cutDocument, scenes: Array(sources.values),
@@ -5991,7 +6104,7 @@ actor WizardEngine {
             overlays: overlays, look: lookEffect, mute: options.muteSource,
             clipNumber: index + 1, duration: timing.outputDuration, output: output,
             contentSource: scene.videoURL, contentBox: contentBox,
-            strikeHighlightTracks: strikeHighlightTracks, emit: emit)
+            strikeHighlightTracks: strikeHighlightTracks, placement: placement, emit: emit)
         return output
     }
 

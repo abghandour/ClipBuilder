@@ -49,8 +49,14 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
     var onDeleteSpan: ((Int) -> Void)? = nil
     /// Shown after the Follow / Translation controls (Express puts its Add button here).
     var accessory: AnyView? = nil
+    /// Words carrying something placed over them (Nano's B-roll): a coloured
+    /// underline, and a badge on the first word.
+    var underlines: [TranscriptUnderline] = []
     /// A row pinned under the words (the range review puts Add / Clear / Reset here).
     var footer: AnyView? = nil
+    /// False: no Transcript title, Follow toggle or Find row (Nano's reel
+    /// column, a short transcript in a narrow pane).
+    var showsChrome = true
 
     @State private var followsPlayback = true
     @AppStorage("transcriptQA.showTranslation") private var showTranslation = false
@@ -166,6 +172,7 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
         // invokes the current selection's callbacks after Clear or a pick switch.
         let actions = lineActions.update(onSelect: onSelect, onSeek: { [playback] in playback.seek(to: $0) })
         VStack(alignment: .leading, spacing: 0) {
+            if showsChrome {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Theme.spaceS) {
                     SectionLabel("Transcript")
@@ -194,6 +201,7 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
                                   doubtCount: 0, onStep: stepMatch, onDoubtStep: { _ in }, stacksWhenNarrow: true)
                     .controlSize(.small)
                     .padding(.horizontal, Theme.spaceS).padding(.bottom, Theme.spaceS)
+            }
             }
             if transcript.lines.isEmpty {
                 FormCaption("No transcript for this recording. Use the filmstrip handles to adjust the exchange.")
@@ -286,6 +294,7 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
                                     selection: TranscriptQATrim.selectionRange(range, in: line),
                                     startEdgeWordIDs: spanSelection ? [] : TranscriptQATrim.startEdgeWordIDs(in: line, range: range),
                                     otherRanges: paintedRanges.filter { TranscriptQATrim.touches($0.range, line: line) },
+                                    underlines: underlines.filter { TranscriptQATrim.touches($0.range, line: line) },
                                     spokenWordID: spokenWordID.flatMap { id in line.words.contains { $0.id == id } ? id : nil },
                                     showsTranslation: showsTranslation,
                                     translation: translationLanguage.flatMap { translationsByLanguage[$0]?[line.id] },
@@ -671,6 +680,7 @@ private struct TranscriptQALineView: View, Equatable {
     let selection: ClosedRange<Double>?
     let startEdgeWordIDs: Set<Int>
     let otherRanges: [RangeReviewMarkedRange]
+    var underlines: [TranscriptUnderline] = []
     let spokenWordID: Int?
     let showsTranslation: Bool
     let translation: String?
@@ -686,7 +696,7 @@ private struct TranscriptQALineView: View, Equatable {
         lhs.line == rhs.line && lhs.columnWidth == rhs.columnWidth
             && lhs.matchedWordIDs == rhs.matchedWordIDs && lhs.currentMatchWordIDs == rhs.currentMatchWordIDs
             && lhs.selection == rhs.selection && lhs.startEdgeWordIDs == rhs.startEdgeWordIDs
-            && lhs.otherRanges == rhs.otherRanges && lhs.spokenWordID == rhs.spokenWordID
+            && lhs.otherRanges == rhs.otherRanges && lhs.underlines == rhs.underlines && lhs.spokenWordID == rhs.spokenWordID
             && lhs.showsTranslation == rhs.showsTranslation && lhs.translation == rhs.translation
             && lhs.canTrim == rhs.canTrim && lhs.spanSelection == rhs.spanSelection && lhs.addsSpans == rhs.addsSpans
     }
@@ -752,9 +762,34 @@ private struct TranscriptQALineView: View, Equatable {
                            rowSpacing: TranscriptQAWordCursor.rowSpacing,
                            onPlace: FlowLayoutPlacementReporter(report: reportPlacement)) {
                     let marks = line.words.map(mark)
+                    let lines = line.words.map(underline)
                     ForEach(line.words.indices, id: \.self) { index in
                         wordToken(line.words[index], mark: marks[index],
                                   joinsPrevious: joins(marks, index, index - 1), joinsNext: joins(marks, index, index + 1))
+                            .overlay(alignment: .bottomLeading) {
+                                if let under = lines[index] {
+                                    let reach = TranscriptQAWordCursor.wordSpacing + 1
+                                    let joined = lines.indices.contains(index + 1) && lines[index + 1] == under
+                                    Rectangle().fill(under.color).frame(height: 3)
+                                        .padding(.trailing, joined ? -reach : 0)
+                                        .offset(y: 3)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                            .overlay(alignment: .topLeading) {
+                                if let under = lines[index], let label = under.label,
+                                   index == 0 ? under.range.lowerBound >= line.words[index].start - 0.01
+                                              : lines[index - 1] != under {
+                                    Text(label).font(.system(size: 9, weight: .bold)).foregroundStyle(.black)
+                                        .padding(.horizontal, 3)
+                                        .background(under.color, in: RoundedRectangle(cornerRadius: 3))
+                                        .fixedSize()
+                                        .offset(x: -2, y: -10)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                            // Above the next row's blocks, which reach up into the gap.
+                            .zIndex(lines[index] == nil ? 0 : 1)
                             .layoutValue(key: FlowLayoutItemID.self, value: line.words[index].id)
                     }
                 }
@@ -786,6 +821,12 @@ private struct TranscriptQALineView: View, Equatable {
         return otherRanges.filter { TranscriptQATrim.contains(word, in: $0.range) }
             .min { ($0.range.upperBound - $0.range.lowerBound) < ($1.range.upperBound - $1.range.lowerBound) }
             .map { .other($0.paletteIndex, dimmed: $0.dimmed) }
+    }
+
+    /// The tightest underline holding a word.
+    private func underline(_ word: TranscriptQATrim.Word) -> TranscriptUnderline? {
+        underlines.filter { TranscriptQATrim.contains(word, in: $0.range) }
+            .min { ($0.range.upperBound - $0.range.lowerBound) < ($1.range.upperBound - $1.range.lowerBound) }
     }
 
     private func joins(_ marks: [Mark?], _ index: Int, _ neighbour: Int) -> Bool {
@@ -904,4 +945,12 @@ nonisolated struct TranscriptLineScrollID: Hashable, Sendable {
 
 extension PodcastHighlightTrim.Line {
     nonisolated var scrollID: TranscriptLineScrollID { .init(line: id) }
+}
+
+/// Something placed over a run of words, drawn as a coloured underline with
+/// an optional badge (Nano's "B1", "B2"…) on its first word.
+struct TranscriptUnderline: Hashable {
+    var range: ClosedRange<Double>
+    var color: Color
+    var label: String?
 }

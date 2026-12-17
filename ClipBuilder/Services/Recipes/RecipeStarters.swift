@@ -77,14 +77,16 @@ nonisolated enum RecipeStarters {
     /// What every starter sets off unless it turns it on: switching from one
     /// starter to another never leaves the first one's dub, intro, strike
     /// effects, name tags or framing behind.
-    static let baseline: [String: JSONSetting] = [
+    /// Every starter's text avoids other text and faces, with 1 s of overlap
+    /// allowed (docs/Text-Avoidance-Plan.md), stated so the recipe shows it.
+    static let baseline: [String: JSONSetting] = TextAvoidanceValues().fields.merging([
         "framing": framing(Framing()), "dubLanguage": .string(""),
         "nameTags": .bool(false), "includeIntroBumper": .bool(false), "removeFillerWords": .bool(false),
         "strikeHighlights": .bool(false), "strikeImpactFreeze": .null, "strikeSlowMotion": .null,
         "strikeFlash": .bool(false), "drawnPauses": .bool(false), "captionPosition": .null,
         "fixedOverlayEnabled": .bool(false), "captionStyleID": .null,
         "trimEdges": .null, "overlayTextLanguage": .null, "dubLanguages": .null,
-    ]
+    ]) { _, own in own }
 
     /// Every starter dubs into the project's languages with lip sync
     /// (docs/Dub-All-Recipes-Plan.md), except one that mutes the source. `dubSnapshot` is the list written
@@ -241,8 +243,7 @@ nonisolated enum RecipeStarters {
                     "fixedOverlayEnabled": .bool(true),
                     "fixedOverlayTemplate": .string(OverlayTemplateStore.talkingHeadTitleName),
                     "fixedOverlayStart": .number(0), "fixedOverlayDuration": .number(3.5),
-                    // Captions move clear of the title; the title never moves for them.
-                    "fixedOverlayAvoidOverlap": .bool(false),
+                    // Captions move clear of the title: it is up first, so it never yields to them.
                 ],
                 createdAt: now)
         case "Landscape YouTube Clip":

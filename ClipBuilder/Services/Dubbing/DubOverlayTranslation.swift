@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Synchronization
 
 /// The fixed overlay's words in a dub (docs/Talking-Head-Plan.md, phase 2b):
 /// one short model call per language, remembered beside the profile's
@@ -23,6 +24,15 @@ nonisolated enum DubOverlayTranslation {
 
         Reply with JSON only: {"texts": ["…", …]} with exactly \(texts.count) entries, in the same order.
         """
+    }
+
+    /// Why a reply could not be used, for the log; nil when `parse` reads it.
+    static func problem(_ reply: String, count: Int) -> String? {
+        guard parse(reply, count: count) == nil else { return nil }
+        guard let object = AIResponseParser.jsonObject(from: reply) else { return "the reply was not the JSON asked for" }
+        guard let texts = object["texts"] as? [Any] else { return "the reply had no \"texts\" list" }
+        let usable = texts.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        return "the reply had \(usable.count) usable text(s), \(count) asked for"
     }
 
     /// The translations, one per original; nil unless the reply has exactly
@@ -65,24 +75,89 @@ nonisolated enum DubOverlayTranslation {
         return stored
     }
 
-    /// Every text's remembered translation, or nil when any is missing.
+    /// Every text's remembered translation, or nil when any is missing
+    /// (an empty one counts as missing).
     static func remembered(texts: [String], language: String, in stored: [String: String]) -> [String]? {
-        let found = texts.map { text in text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? text : stored[key(text: text, language: language)] }
+        let found = texts.map { text in
+            text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? text
+                : stored[key(text: text, language: language)].flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        }
         guard found.allSatisfy({ $0 != nil }) else { return nil }
         return found.compactMap { $0 }
     }
 
     static let limit = 5_000
 
-    static func remember(originals: [String], translations: [String], language: String, file: URL) throws {
-        guard originals.count == translations.count, !originals.isEmpty else { return }
-        var stored = load(file)
-        for (original, translation) in zip(originals, translations)
-        where !original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            stored[key(text: original, language: language)] = translation
+    /// One translation typed or made, for `rememberAll`.
+    struct Entry: Sendable, Equatable {
+        var original: String
+        var language: String
+        var text: String
+        /// When the words were chosen: a write that comes late (a debounced
+        /// save overtaken by a newer one) never replaces newer words.
+        var sequence: Int = DubOverlayTranslation.nextSequence()
+    }
+
+    private static let sequences = Mutex(0)
+
+    static func nextSequence() -> Int {
+        sequences.withLock { value in
+            value &+= 1
+            return value
         }
-        if stored.count > limit { stored = Dictionary(uniqueKeysWithValues: stored.sorted { $0.key < $1.key }.suffix(limit).map { ($0.key, $0.value) }) }
-        try JSONEncoder().encode(stored).write(to: file, options: .atomic)
+    }
+
+    /// Every read-modify-write of the file in this app, one at a time (the
+    /// Nano title fields, Translate and Dub Review all write it), with the
+    /// newest sequence written for each file and slot.
+    private static let writing = Mutex([String: Int]())
+
+    static func remember(originals: [String], translations: [String], language: String, file: URL) throws {
+        try rememberAll(entries(originals: originals, translations: translations, language: language), file: file)
+    }
+
+    /// One entry per slot, dated now; none when the counts differ.
+    static func entries(originals: [String], translations: [String], language: String) -> [Entry] {
+        guard originals.count == translations.count else { return [] }
+        return zip(originals, translations).map { Entry(original: $0, language: language, text: $1) }
+    }
+
+    /// `entries` written in order, in one read and one write of the file.
+    static func rememberAll(_ entries: [Entry], file: URL) throws {
+        guard !entries.isEmpty else { return }
+        try writing.withLock { written in
+            var marks: [String: Int] = [:]
+            var changes: [(slot: String, text: String?)] = []
+            for entry in entries where !entry.original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let slot = key(text: entry.original, language: entry.language)
+                let mark = file.path + "|" + slot
+                // Newer (or these same) words for this slot were written already.
+                if max(written[mark] ?? .min, marks[mark] ?? .min) >= entry.sequence { continue }
+                marks[mark] = entry.sequence
+                // An emptied translation is forgotten, never kept as blank words.
+                changes.append((slot, entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : entry.text))
+            }
+            // Nothing newer: the file is not even read.
+            guard !marks.isEmpty else { return }
+            var stored = load(file)
+            for change in changes { stored[change.slot] = change.text }
+            if stored.count > limit { stored = Dictionary(uniqueKeysWithValues: stored.sorted { $0.key < $1.key }.suffix(limit).map { ($0.key, $0.value) }) }
+            try JSONEncoder().encode(stored).write(to: file, options: .atomic)
+            // Only words that reached the disk count as written.
+            written.merge(marks) { max($0, $1) }
+        }
+    }
+
+    /// The same, off the main actor (typed words, once typing pauses).
+    @concurrent
+    static func rememberLater(_ entries: [Entry], file: URL) async {
+        try? rememberAll(entries, file: file)
+    }
+
+    /// The same, off the main actor, reporting a failed write.
+    @concurrent
+    static func rememberOffMain(_ entries: [Entry], file: URL) async throws {
+        try rememberAll(entries, file: file)
     }
 
     /// The words for one dub: remembered, else asked once. Blank slots stay

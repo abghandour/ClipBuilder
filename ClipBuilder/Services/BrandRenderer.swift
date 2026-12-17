@@ -50,11 +50,14 @@ nonisolated enum BrandRenderer {
 
     /// Lower-third result headline: accent chip with the brand name over
     /// up-to-two lines of condensed caps, bottom-left, above broadcast HUDs.
+    /// The headline picture's file name, which says it is the title (`ClipTextPlacement`).
+    static let headlineName = "brand_headline"
+
     static func headline(_ text: String, brandName: String, accent: String,
                          to directory: URL) -> URL? {
         let s = scale
         let frame = canvasFrame
-        return draw(named: "brand_headline", in: directory) { context in
+        return draw(named: headlineName, in: directory) { context in
             let accentColor = color(accent)
             let margin = 52.0 * s
             // Above the platform's description area when one is chosen.

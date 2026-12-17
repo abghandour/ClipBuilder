@@ -123,6 +123,7 @@ private struct NanoVideoCard: View {
     @Environment(AppStore.self) private var store
     let video: VideoRecord
     let selected: Bool
+    @State private var reviewing = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.spaceXS) {
@@ -160,6 +161,26 @@ private struct NanoVideoCard: View {
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
         .accessibilityAction { store.nanoOpen(video) }
         .help("Make the reel from \(video.filename). Double-click to go on.")
+        .sheet(isPresented: $reviewing) {
+            TranscriptSheet(video: video, focusLanguages: store.transcriptFacts[video.id].map { [$0.language] }?
+                .filter { !$0.isEmpty } ?? [])
+                .environment(store)
+        }
+    }
+
+    /// The review warning is the way to the review: the transcript sheet,
+    /// on the spoken language.
+    private func reviewLink(_ text: String) -> some View {
+        Button { reviewing = true } label: {
+            HStack(spacing: 4) {
+                Label(text, systemImage: "exclamationmark.triangle").symbolRenderingMode(.multicolor)
+                Text("Review…").foregroundStyle(Color.accentColor)
+            }
+            .lineLimit(1)
+        }
+        .buttonStyle(.borderlessHover)
+        .foregroundStyle(.secondary)
+        .help("Open the transcript to review \(NanoVideoStatus.language(video, store: store) ?? "it")")
     }
 
     private func badge(_ text: String) -> some View {
@@ -188,13 +209,9 @@ private struct NanoVideoCard: View {
             Label("\(language.map { "\($0) transcript" } ?? "Transcript") reviewed", systemImage: "checkmark")
                 .foregroundStyle(.secondary).lineLimit(1)
         case .notReviewed:
-            Label("Transcript not reviewed", systemImage: "exclamationmark.triangle")
-                .foregroundStyle(.secondary).lineLimit(1)
-                .symbolRenderingMode(.multicolor)
+            reviewLink("\(language ?? "Transcript") not reviewed")
         case .changedSinceReview:
-            Label("Transcript changed since review", systemImage: "exclamationmark.triangle")
-                .foregroundStyle(.secondary).lineLimit(1)
-                .symbolRenderingMode(.multicolor)
+            reviewLink("Changed since review")
         }
     }
 

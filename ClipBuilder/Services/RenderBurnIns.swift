@@ -31,11 +31,14 @@ nonisolated enum RenderBurnIns {
                     "setpts=PTS+%.6f/TB,format=rgba,fade=t=in:st=0:d=%.3f:alpha=1,fade=t=out:st=%.3f:d=%.3f:alpha=1,setpts=PTS-%.6f/TB",
                     offset, fadeIn, duration - anim, anim, offset) + animated)
                 input = animated
+                // The motion settles at the overlay's own place: a picture moved
+                // clear of text and faces keeps its offset.
+                let atY = overlay.y == 0 ? "" : "\(overlay.y)+", atX = overlay.x == 0 ? "" : "\(overlay.x)+"
                 switch animation {
-                case "pop": y = String(format: "if(lt(%@,%.3f),round(H*0.05*pow(1-%@/%.3f,3)),0)", time, anim, time, anim)
-                case "slide_up": y = String(format: "if(lt(%@,%.3f),H-H*%@/%.3f,0)", time, anim, time, anim)
-                case "slide_left": x = String(format: "if(lt(%@,%.3f),-W+W*%@/%.3f,0)", time, anim, time, anim)
-                case "slide_right": x = String(format: "if(lt(%@,%.3f),W-W*%@/%.3f,0)", time, anim, time, anim)
+                case "pop": y = atY + String(format: "if(lt(%@,%.3f),round(H*0.05*pow(1-%@/%.3f,3)),0)", time, anim, time, anim)
+                case "slide_up": y = atY + String(format: "if(lt(%@,%.3f),H-H*%@/%.3f,0)", time, anim, time, anim)
+                case "slide_left": x = atX + String(format: "if(lt(%@,%.3f),-W+W*%@/%.3f,0)", time, anim, time, anim)
+                case "slide_right": x = atX + String(format: "if(lt(%@,%.3f),W-W*%@/%.3f,0)", time, anim, time, anim)
                 default: break
                 }
             }

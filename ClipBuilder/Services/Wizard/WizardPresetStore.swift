@@ -55,7 +55,9 @@ nonisolated enum WizardPresetStore {
 
     /// An explicit default replaces a previous choice; an absent key leaves it alone.
     static let nullableFields: Set<String> = [
-        "captionStyleID", "captionPosition", "speakerCaptionPositions",
+        "captionStyleID", "captionPosition", "speakerCaptionPositions", "speakerCaptionStyles", "aiModels",
+        // Null at the default: saved there, applying puts the default back.
+        "voiceOverLevel", "voiceOverInclude",
         // Both null: Automatic on-screen text.
         "addCaptions", "enableTextOverlays",
         "strikeHighlights", "strikeImpactFreeze", "strikeSlowMotion", "strikeFlash", "slowIntoContact", "slowIntoContactStrength", "flashOnContact", "removeFillerWords", "drawnPauses", "strikeHighlightStyle", "pauseOnContact", "pauseOnContactSeconds",
@@ -63,7 +65,7 @@ nonisolated enum WizardPresetStore {
         "nameTagContent", "nameTagStyle", "nameTagStyleID", "nameTagPosition", "safe_area_platforms",
         "watermarkOverlayTemplate", "watermarkOpacity", "lookPreset", "musicTrack", "useBRoll",
         "fixedOverlayTemplate", "fixedOverlayDuration", "fixedOverlayTextsJoined", "fixedOverlayPosition", "fixedOverlayEdits",
-        "fixedOverlayAvoidOverlap", "trimEdges", "overlayTextLanguage", "dubLanguages", "dubLanguagesFrom",
+        "fixedOverlayAvoidOverlap", "avoidCaptions", "avoidNameTags", "avoidOverlays", "avoidTitle", "avoidStats", "avoidToleranceSeconds", "trimEdges", "overlayTextLanguage", "dubLanguages", "dubLanguagesFrom",
     ]
 
     /// The preset shape of a settings dictionary: run and source fields and

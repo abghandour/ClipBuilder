@@ -540,3 +540,42 @@ struct VoiceOverPanel: View {
         await store.voiceOver.load(owner, database: store.database, language: language, ai: store.ai)
     }
 }
+
+/// Express: the profile's Voice Over preferences and the page's settings
+/// kept equal, so a recipe saves them and applying one sets them. The
+/// preferences win when the page opens or its settings are reloaded
+/// (they carry none); a recipe applied writes them.
+struct VoiceOverSettingsSync: View {
+    @Environment(AppStore.self) private var store
+    @Binding var settings: MiniWizardSettings
+    @AppStorage private var level: Double
+    @AppStorage private var include: Bool
+
+    init(settings: Binding<MiniWizardSettings>, profile: String) {
+        _settings = settings
+        _level = AppStorage(wrappedValue: VoiceOverMixer.defaultBedLevel, VoiceOverPreferences.levelKey(profile: profile))
+        _include = AppStorage(wrappedValue: true, VoiceOverPreferences.includeKey(profile: profile))
+    }
+
+    var body: some View {
+        Color.clear.frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .onAppear(perform: pull)
+            .onChange(of: level) { _, _ in pull() }
+            .onChange(of: include) { _, _ in pull() }
+            .onChange(of: settings.voiceOverLevel) { _, value in
+                guard let value else { pull(); return }
+                let clamped = min(1, max(0, value))
+                if clamped != level { level = clamped; store.voiceOver.mixRevision += 1 }
+            }
+            .onChange(of: settings.voiceOverInclude) { _, value in
+                guard let value else { pull(); return }
+                if value != include { include = value; store.voiceOver.mixRevision += 1 }
+            }
+    }
+
+    private func pull() {
+        if settings.voiceOverLevel != level { settings.voiceOverLevel = level }
+        if settings.voiceOverInclude != include { settings.voiceOverInclude = include }
+    }
+}

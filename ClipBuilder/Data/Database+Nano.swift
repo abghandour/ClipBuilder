@@ -12,6 +12,25 @@ extension Database {
         return try JSONDecoder().decode([NanoClip].self, from: Data(json.utf8))
     }
 
+    /// The languages left out of this reel in step 4; empty when none
+    /// (or the reel was never saved).
+    func nanoSkippedLanguages(projectID: Int64, videoID: Int64) throws -> Set<String> {
+        guard let json = try connection.query("SELECT skipped_languages FROM neo_reels WHERE project_id = ? AND video_id = ?",
+                                              [.integer(projectID), .integer(videoID)]).first?["skipped_languages"]?.stringValue,
+              let keys = try? JSONDecoder().decode([String].self, from: Data(json.utf8)) else { return [] }
+        return Set(keys)
+    }
+
+    /// Saved beside the clips; a reel not saved yet starts as an empty one.
+    func saveNanoSkippedLanguages(projectID: Int64, videoID: Int64, skipped: Set<String>) throws {
+        let json = skipped.isEmpty ? nil : String(decoding: try JSONEncoder().encode(skipped.sorted()), as: UTF8.self)
+        try connection.execute("""
+            INSERT INTO neo_reels (project_id, video_id, skipped_languages) VALUES (?, ?, ?)
+            ON CONFLICT(project_id, video_id) DO UPDATE SET skipped_languages = excluded.skipped_languages,
+                updated_at = datetime('now')
+            """, [.integer(projectID), .integer(videoID), json.map { .text($0) } ?? .null])
+    }
+
     func saveNeoDraft(projectID: Int64, videoID: Int64, clips: [NanoClip]) throws {
         let json = String(decoding: try JSONEncoder().encode(clips), as: UTF8.self)
         try connection.execute("""

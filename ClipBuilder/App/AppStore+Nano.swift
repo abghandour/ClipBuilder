@@ -39,6 +39,8 @@ extension AppStore {
             if nano.sourcesProjectID != projectID {
                 nano.sourcesProjectID = projectID
                 nano.step = .video
+                // Languages switched off are the left project's reels'.
+                nano.skippedLanguages = [:]
                 let key = NanoSettings.videoKey(profileName: activeProfile.profileName, projectID: projectID)
                 let path = UserDefaults.standard.string(forKey: key)
                 // Another project: whatever was open belongs to the one left,
@@ -50,7 +52,7 @@ extension AppStore {
             nanoClampStep()
         } catch {
             guard !Task.isCancelled, generation == profileGeneration else { return }
-            nano.sourcesError = "Could not load this project's videos: \(error.logged())"
+            nano.sourcesError = "Could not load this project's videos: \(String(describing: error))"
         }
     }
 
@@ -59,7 +61,20 @@ extension AppStore {
         guard force || nano.videoID != video?.id else { return }
         // A voice check for the video left would hold Continue until it ends.
         cancelGenerateCheck(panels: [.nano])
+        nano.reelPlayTask?.cancel()
+        nano.reelPlayTask = nil
         nano.playback.tearDown()
+        // The rough cut, the B-roll sheet and any pending question are the video left's.
+        if let left = nano.roughCut?.jobID {
+            // Still being made: stopped, since nothing will show it now.
+            if jobs.items.first(where: { $0.id == left })?.status == .running { jobs.cancel(left) }
+            jobs.dismiss(left)
+        }
+        nano.roughCut = nil
+        nano.roughCutShown = false
+        nano.brollSheet = nil
+        nano.passageChange = nil
+        nano.titleProblem = nil
         nano.loadedVideoPath = nil
         nano.playingClip = nil
         nano.videoID = video?.id
@@ -120,7 +135,9 @@ extension AppStore {
             if nano.draftKey != key {
                 await nano.saveTask?.value
                 let clips = try await database.nanoDraft(projectID: projectID, videoID: video.id)
+                let skipped = try await database.nanoSkippedLanguages(projectID: projectID, videoID: video.id)
                 guard current() else { return }
+                nano.skippedLanguages[video.id] = skipped
                 nano.draft = NanoDraft(clips: clips ?? [])
                 nano.draftKey = key
                 nano.draftIsNew = clips == nil
@@ -185,6 +202,9 @@ extension AppStore {
         let before = nano.draft.clips
         change(&nano.draft)
         guard nano.draft.clips != before else { return }
+        // The passages still to play were the old reel's.
+        nano.reelPlayTask?.cancel()
+        nano.reelPlayTask = nil
         nano.playingClip = nil
         if let id = nano.selectedClipID, nano.draft.number(of: id) == nil { nano.clearSelection() }
         nanoSaveDraft()
@@ -220,12 +240,18 @@ extension AppStore {
         nano.playback.seek(to: clip.start)
     }
 
-    /// The words let go: a drag over several is a clip, one word is only selected.
+    /// The words let go: a drag over several is a clip, one word is only
+    /// selected. A drag over words already in the reel stays a selection
+    /// (Remove from Reel, Play).
     func nanoCommitWords() {
         if nano.isSpanning {
             nano.isSpanning = false
             guard let range = nano.wordRange else { return }
-            if NanoWords.count(in: range, words: nano.words) > 1 {
+            nano.selectedBRollID = nil
+            if NanoBRollRules.passage(holding: range, in: nano.draft.clips) != nil {
+                // Words already in the reel: the strip offers Remove from Reel and Play.
+                nano.selectedClipID = nil
+            } else if NanoWords.count(in: range, words: nano.words) > 1 {
                 nanoAdd(range)
             } else {
                 nano.selectedClipID = nil
@@ -251,6 +277,122 @@ extension AppStore {
               let range = TranscriptQATrim.stepped(nano.markedRange, by: step, words: nano.words, limits: nano.limits) else { return }
         if nano.wordRange != nil { nano.wordRange = range }
         else if let id = nano.selectedClipID { nanoEdit { $0.trim(id, to: range) } }
+    }
+
+    // MARK: B-roll
+
+    /// Put `broll` on the reel (new, or in place of the one with its id).
+    func nanoSetBRoll(_ broll: NanoReelBRoll) {
+        nanoEdit { $0.setBRoll(broll) }
+        nano.reelRange = nil
+        nano.selectedBRollID = NanoBRollRules.reel(nano.draft.clips).contains { $0.id == broll.id } ? broll.id : nil
+    }
+
+    func nanoRemoveBRoll(_ id: UUID) {
+        nanoEdit { $0.removeBRoll(id) }
+        if nano.selectedBRollID == id { nano.selectedBRollID = nil }
+    }
+
+    /// Remove a passage, or move it `.move(step)` places. With B-roll on
+    /// it the user is asked first (`nano.passageChange`); `confirmed` skips that.
+    func nanoChangePassage(_ clipID: UUID, _ kind: NanoPassageChange.Kind, confirmed: Bool = false) {
+        let touching = NanoBRollRules.touching(clipID, in: nano.draft.clips)
+        if !confirmed, !touching.isEmpty, let number = nano.draft.number(of: clipID) {
+            nano.passageChange = NanoPassageChange(clipID: clipID, kind: kind, number: number, brolls: touching.map(\.number))
+            return
+        }
+        nano.passageChange = nil
+        if touching.contains(where: { $0.broll.id == nano.selectedBRollID }) { nano.selectedBRollID = nil }
+        switch kind {
+        case .remove:
+            if nano.selectedClipID == clipID { nano.selectedClipID = nil }
+            nanoEdit { $0.removePassage(clipID) }
+        case .move(let step):
+            nanoEdit { $0.movePassage(clipID, by: step) }
+        }
+        nano.reelRange = nil
+    }
+
+    /// Words let go in the reel's transcript: inside a B-roll's words that
+    /// B-roll is selected (Edit, Change Scene, Remove); otherwise the words
+    /// stay selected for Add B-roll.
+    func nanoCommitReelWords() {
+        nano.reelSpanning = false
+        guard let range = nano.reelRange else { return }
+        let words = NanoReelTranscript.make(nano.draft.clips, source: nano.content.transcript).words
+        if let hit = NanoBRollRules.reel(nano.draft.clips).first(where: {
+            let covered = NanoBRollRules.coveredRange($0.range, words: words)
+            return covered.lowerBound <= range.lowerBound + 0.01 && range.upperBound <= covered.upperBound + 0.01
+        }) {
+            nano.reelRange = nil
+            nano.selectedBRollID = hit.id
+        } else {
+            nano.selectedBRollID = nil
+        }
+        nano.wordRange = nil
+        nano.selectedClipID = nil
+    }
+
+    /// Play reel words with their own voice: each passage part in turn.
+    func nanoPlayReel(_ range: ClosedRange<Double>) {
+        nano.reelPlayTask?.cancel()
+        nano.reelPlayTask = nil
+        let pieces = NanoReelClock.pieces(range, in: nano.draft.clips)
+        guard let first = pieces.first else { return }
+        nano.watchingID = nil
+        nano.playback.play(from: first.source.lowerBound, until: first.source.upperBound, alwaysStop: true)
+        let rest = Array(pieces.dropFirst().map(\.source))
+        guard !rest.isEmpty else { return }
+        let playback = nano.playback
+        nano.reelPlayTask = Task {
+            for source in rest {
+                // Wait for the part before to stop; go on only if it reached
+                // its stop on its own. A pause leaves the stop count alone;
+                // another play, an edit or the sheet closing cancels this task.
+                let stops = playback.stopCount, generation = playback.playGeneration
+                do {
+                    try await Task.sleep(for: .milliseconds(150))
+                    while playback.isPlaying, playback.playGeneration == generation { try await Task.sleep(for: .milliseconds(50)) }
+                } catch { return }
+                // Any other play or pause since (a word heard in the
+                // transcript, Space) ends the sequence.
+                guard !Task.isCancelled, playback.playGeneration == generation, playback.stopCount != stops else { return }
+                playback.play(from: source.lowerBound, until: source.upperBound, alwaysStop: true)
+            }
+        }
+    }
+
+    /// Stops reel words playing, the passages still to come included.
+    func nanoStopReelPlay() {
+        nano.reelPlayTask?.cancel()
+        nano.reelPlayTask = nil
+        nano.playback.pause()
+    }
+
+    /// Take the selected words out of the reel (Remove from Reel).
+    func nanoRemoveWords(_ range: ClosedRange<Double>) {
+        nano.clearSelection()
+        nanoEdit { $0.removeWords(range) }
+    }
+
+    /// The footage B-roll can come from: this project's active scenes and
+    /// its videos. Kept on the model for the reel column and the sheet.
+    func nanoLoadBRollLibrary() async {
+        guard let database, let projectID = activeProjectID else { return }
+        let generation = profileGeneration
+        do {
+            let videos = try await database.fetchVideos(projectID: projectID).filter(\.isLocal)
+            // Only scenes of the project's shown videos with footage here.
+            let shown = Set(videos.map(\.id))
+            let scenes = try await database.fetchScenes(projectID: projectID, scope: .active, includeExcluded: true)
+                .filter { shown.contains($0.videoID) }
+            let library = await NanoBRollLibrary.make(scenes: scenes, videos: videos, people: people)
+            guard generation == profileGeneration, activeProjectID == projectID else { return }
+            nano.brollLibrary = library
+            nano.brollLibraryProjectID = projectID
+        } catch {
+            if generation == profileGeneration { appendLog(\.wizardLog, ["Nano: could not load B-roll footage: \(String(describing: error))"]) }
+        }
     }
 
     // MARK: Fixing words and speakers
@@ -398,6 +540,297 @@ extension AppStore {
         }
     }
 
+    /// The reel's passages, for words written about what it says rather
+    /// than the whole video.
+    var nanoPassageRanges: [Int64: [ClosedRange<Double>]] {
+        guard let id = nano.videoID, !nano.draft.clips.isEmpty else { return [:] }
+        return [id: nano.draft.clips.map(\.range)]
+    }
+
+    /// The AI button beside a title field: writes slot `slot` of the
+    /// recipe's overlay (or the plain headline when the recipe has no
+    /// overlay words) from the reel's passages. Only that slot changes;
+    /// `slot` nil writes every slot. One short call (30 s), not an AppJob.
+    func nanoWriteTitle(slot: Int?, direction: NanoAIDirection? = nil) {
+        guard let video = nano.video, let database else { return }
+        let mark = slot ?? -1
+        guard nano.writingTitle.isEmpty else { return }
+        // Already being written for these words (the recipe's own fill): that
+        // run's words arrive; no second call, and no false "nothing usable".
+        if let key = nanoOverlayKey(videoID: video.id), overlayWords.running.contains(key) {
+            return
+        }
+        if let direction { nano.titleDirection = direction }
+        let mood = nano.titleDirection
+        let language = runSpokenLanguages(videos: [video]).first.map(DubLanguageChoices.languageName)
+        let generation = profileGeneration
+        let ranges = nanoPassageRanges
+        nano.writingTitle.insert(mark)
+        nano.titleProblem = nil
+        nanoLog("Title: writing with AI (\(mood.label)\(language.map { ", in \($0)" } ?? ""))…")
+        if let key = nanoOverlayKey(videoID: video.id) {
+            let asked = [mood.forTitle, language.map { "Write the words in \($0), the language spoken in the video." }]
+                .compactMap { $0 }.joined(separator: "\n")
+            Task {
+                // Another profile's state is not this call's to clear.
+                defer { if generation == profileGeneration { nano.writingTitle.remove(mark) } }
+                guard let words = await fillOverlayWords(key, ranges: ranges, direction: asked.isEmpty ? nil : asked) else {
+                    if generation == profileGeneration, nano.videoID == video.id {
+                        nano.titleProblem = "The AI wrote nothing usable. Try again, or pick another mood."
+                        nanoLog("Title: the AI's reply had no usable words (the call failed, or it left every slot empty or as the example)")
+                    }
+                    return
+                }
+                guard generation == profileGeneration, nano.videoID == video.id, nanoOverlayKey(videoID: video.id) == key else { return }
+                // The words as they are now: slots typed while the AI wrote stay.
+                var next = nano.settings.overlayWords
+                while next.count < key.design.count { next.append(key.design[next.count]) }
+                for index in key.design.indices where slot == nil || slot == index {
+                    if words.indices.contains(index), !words[index].isEmpty { next[index] = words[index] }
+                }
+                nanoSet(OverlayTextFill.textsKey, .string(WizardExpressExtras.joinedTexts(next)))
+                OverlayWords.remember(next, for: key)
+                nanoLog("Title: \(next.filter { !$0.isEmpty }.joined(separator: " / "))")
+                nanoTranslateTitle()
+            }
+            return
+        }
+        let ai = ai
+        Task {
+            defer { if generation == profileGeneration { nano.writingTitle.remove(mark) } }
+            let result: Result<String, Error>
+            do {
+                guard let footage = try await OverlayWords.footage(videos: [video], ranges: ranges, database: database) else {
+                    throw AIError.notConfigured("the passages have no transcript")
+                }
+                let prompt = NanoTitleWriting.prompt(footage: footage, language: language, direction: mood.forTitle)
+                let reply = try await ai.call(prompt: prompt, task: .overlayText, timeout: 45, maximumAttempts: 2,
+                                           log: { line in Task { @MainActor in self.nanoLog("Title AI: \(line)") } })
+                switch NanoTitleWriting.parse(reply.text) {
+                case .success(let title): result = .success(title)
+                case .failure(let problem):
+                    throw AIError.unusableResponse("\(problem.message): \(String(reply.text.prefix(160)))")
+                }
+            } catch {
+                result = .failure(error)
+            }
+            guard generation == profileGeneration, nano.videoID == video.id else { return }
+            switch result {
+            case .success(let title):
+                nano.settings.setHeadline(title, overlayDesign: [])
+                nanoSettingsChanged()
+                nanoLog("Title: \(title)")
+                nanoTranslateTitle()
+            case .failure(let error):
+                nano.titleProblem = "The AI could not write a title: \(String(describing: error))"
+                nanoLog("Title: could not write it (\(String(describing: error)))")
+            }
+        }
+    }
+
+    /// Nano's lines in the app log (the Wizard section).
+    func nanoLog(_ line: String) {
+        appendLog(\.wizardLog, ["Nano: \(line)"])
+    }
+
+    // MARK: Title in each dub
+
+    /// The dub languages of the reel as Generate makes it: the video's own
+    /// language is never dubbed.
+    func nanoDubLanguages(_ options: WizardOptions, video: VideoRecord) -> [String] {
+        let spokenCode = runSpokenLanguages(videos: [video]).first
+        return options.effectiveDubLanguages.filter { code in
+            spokenCode.map { ProjectLanguageResolver.languageCode($0).lowercased()
+                != ProjectLanguageResolver.languageCode(code).lowercased() } ?? true
+        }
+    }
+
+    /// The reel's languages in step 4, and those the user kept on.
+    func nanoLanguageTargets(_ options: WizardOptions, video: VideoRecord) -> [LanguageTarget] {
+        NanoLanguagePick.all(dubs: nanoDubLanguages(options, video: video))
+    }
+
+    func nanoSelectedLanguages(_ options: WizardOptions, video: VideoRecord) -> [LanguageTarget] {
+        NanoLanguagePick.selected(nanoLanguageTargets(options, video: video), skipped: nano.skippedLanguages[video.id] ?? [])
+    }
+
+    /// Saved with the reel (neo_reels.skipped_languages), after its clips so
+    /// a reel saved here for the first time keeps them too.
+    func nanoToggleLanguage(_ target: LanguageTarget, video: VideoRecord) {
+        let skipped = NanoLanguagePick.toggled(target, in: nano.skippedLanguages[video.id] ?? [])
+        nano.skippedLanguages[video.id] = skipped
+        guard let database, let key = nano.draftKey, key.videoID == video.id, key.generation == profileGeneration else { return }
+        let clips = nano.draft.clips, previous = nano.saveTask
+        nano.saveTask = Task {
+            await previous?.value
+            do {
+                try await database.saveNeoDraft(projectID: key.projectID, videoID: key.videoID, clips: clips)
+                try await database.saveNanoSkippedLanguages(projectID: key.projectID, videoID: key.videoID, skipped: skipped)
+            } catch {
+                if key.generation == profileGeneration { presentError("Could not save the reel's languages", error) }
+            }
+        }
+    }
+
+    /// The title words a dub translates: the plain headline, or each overlay
+    /// slot that says something other than the design's example.
+    var nanoTitleOriginals: [String] {
+        let design = nanoOverlayKey(videoID: nano.videoID)?.design ?? []
+        if design.isEmpty { return [nano.settings.headline ?? ""] }
+        let words = nano.settings.overlayWords
+        return design.indices.map { index in
+            let text = words.indices.contains(index) ? words[index] : ""
+            return text == design[index] ? "" : text
+        }
+    }
+
+    private var nanoTitleTranslationsFile: URL? {
+        database.map { DubOverlayTranslation.file(database: $0.path) }
+    }
+
+    func nanoLoadTitleTranslations() {
+        guard let file = nanoTitleTranslationsFile else { return }
+        var loaded = DubOverlayTranslation.load(file)
+        // Words typed and not written yet stay as typed.
+        if let pending = nano.pendingTitleTranslations, pending.file == file {
+            for entry in pending.entries {
+                loaded[DubOverlayTranslation.key(text: entry.original, language: entry.language)] =
+                    entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : entry.text
+            }
+        }
+        nano.titleTranslations = loaded
+    }
+
+    /// False when the recipe keeps the original words in dubs ("Overlay
+    /// words in dubs: Original"): no translations are asked for or shown.
+    var nanoTranslatesTitle: Bool {
+        var options = WizardOptions()
+        options.overlayTextLanguage = nano.settings.fields["overlayTextLanguage"]?.string
+        return DubOverlayTranslation.translates(options)
+    }
+
+    /// One remembered translation of `original` into `language`, or nil.
+    func nanoTitleTranslation(_ original: String, language: String) -> String? {
+        nano.titleTranslations[DubOverlayTranslation.key(text: original, language: language)]
+            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+    }
+
+    /// The user's words for `original` in `language`: remembered where the
+    /// dub render reads them, so the render uses them as typed.
+    /// Emptied, the translation is forgotten (the dub translates again).
+    /// Shown at once; written to the file once typing pauses, off the main actor.
+    func nanoSetTitleTranslation(_ text: String, original: String, language: String) {
+        guard let file = nanoTitleTranslationsFile else { return }
+        let key = DubOverlayTranslation.key(text: original, language: language)
+        nano.titleTranslations[key] = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+        nanoQueueTitleTranslations([DubOverlayTranslation.Entry(original: original, language: language, text: text)],
+                                   file: file, after: .milliseconds(400))
+    }
+
+    /// Writes pending title translations now. False (with the notice shown)
+    /// when they could not be saved: they stay pending.
+    func nanoFlushTitleTranslations() -> Bool {
+        if let error = nano.flushTitleTranslations() {
+            nanoLog("Title translations: could not save (\(String(describing: error)))")
+            nano.titleProblem = Self.titleSaveProblem
+            return false
+        }
+        if nano.titleProblem == Self.titleSaveProblem { nano.titleProblem = nil }
+        return true
+    }
+
+    static let titleSaveProblem = "Could not save the title translations. They are kept and saved again on the next edit or Generate."
+
+    /// Words to write to the title translations file, off the main actor
+    /// after `delay`. Pending until written: a reload meanwhile shows them,
+    /// and Generate, Translate, a profile switch and quitting write them first.
+    private func nanoQueueTitleTranslations(_ new: [DubOverlayTranslation.Entry], file: URL, after delay: Duration) {
+        // Another file's words (a profile switched mid-pause) are written first.
+        if let pending = nano.pendingTitleTranslations, pending.file != file {
+            // Could not be written (logged): never mixed into this file's words.
+            if nano.flushTitleTranslations() != nil { nano.pendingTitleTranslations = nil }
+        }
+        var entries = nano.pendingTitleTranslations?.entries ?? []
+        for entry in new {
+            entries.removeAll { $0.original == entry.original && $0.language == entry.language }
+            entries.append(entry)
+        }
+        nano.pendingTitleTranslations = (file, entries)
+        nano.titleSaveTask?.cancel()
+        let generation = profileGeneration
+        nano.titleSaveTask = Task {
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard !Task.isCancelled, generation == profileGeneration,
+                  let pending = nano.pendingTitleTranslations, pending.file == file else { return }
+            do {
+                try await DubOverlayTranslation.rememberOffMain(pending.entries, file: pending.file)
+                // Words queued during the write stay pending for the next one.
+                if let now = nano.pendingTitleTranslations, now.file == pending.file, now.entries == pending.entries {
+                    nano.pendingTitleTranslations = nil
+                }
+                if nano.pendingTitleTranslations == nil, nano.titleProblem == Self.titleSaveProblem { nano.titleProblem = nil }
+            } catch {
+                // Still pending: the next edit, Generate or quitting tries
+                // again. A newer save (this one cancelled) reports for itself.
+                nanoLog("Title translations: could not save (\(String(describing: error)))")
+                if !Task.isCancelled, generation == profileGeneration, nano.pendingTitleTranslations?.file == pending.file {
+                    nano.titleProblem = Self.titleSaveProblem
+                }
+            }
+        }
+    }
+
+    /// Translates the title into each dub language that has none for these
+    /// words yet (`languages` nil: every dub of the reel). `force` asks again
+    /// even when remembered. Short calls, one per language; not an AppJob.
+    func nanoTranslateTitle(languages: [String]? = nil, force: Bool = false) {
+        guard let video = nano.video, let file = nanoTitleTranslationsFile, nanoTranslatesTitle else { return }
+        guard nanoFlushTitleTranslations() else { return }
+        let originals = nanoTitleOriginals
+        let shownIndices = originals.indices.filter { !originals[$0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !shownIndices.isEmpty else { return }
+        let shown = shownIndices.map { originals[$0] }
+        nanoLoadTitleTranslations()
+        let wanted = languages ?? nanoDubLanguages(nanoOptions(nano.settings, video: video), video: video)
+        let generation = profileGeneration
+        let ai = ai
+        for language in wanted where !nano.translatingTitle.contains(language) {
+            let known = DubOverlayTranslation.remembered(texts: originals, language: language, in: nano.titleTranslations) != nil
+            guard force || !known else { continue }
+            let name = DubLanguageChoices.languageName(language)
+            nano.translatingTitle.insert(language)
+            nanoLog("Title: translating into \(name)…")
+            Task {
+                defer { if generation == profileGeneration { nano.translatingTitle.remove(language) } }
+                do {
+                    let reply = try await ai.call(prompt: DubOverlayTranslation.prompt(texts: shown, language: language),
+                                                  task: .translate, timeout: 60, maximumAttempts: 2,
+                                                  log: { line in Task { @MainActor in self.nanoLog("Translate AI: \(line)") } })
+                    guard let translated = DubOverlayTranslation.parse(reply.text, count: shown.count) else {
+                        let why = DubOverlayTranslation.problem(reply.text, count: shown.count) ?? "unusable reply"
+                        throw AIError.unusableResponse("\(why): \(String(reply.text.prefix(160)))")
+                    }
+                    guard generation == profileGeneration else { return }
+                    // The same words back (a name, a word both languages share) are an answer too.
+                    // Saved like typed words (pending until written, flushed
+                    // by Generate and quitting); dated now, so a later edit wins.
+                    nanoQueueTitleTranslations(
+                        DubOverlayTranslation.entries(originals: shown, translations: translated, language: language),
+                        file: file, after: .zero)
+                    nanoLog("Title in \(name): \(translated.joined(separator: " / "))")
+                    if nano.titleProblem?.contains(name) == true { nano.titleProblem = nil }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard generation == profileGeneration else { return }
+                    nano.titleProblem = "Could not translate the title into \(name): \(String(describing: error))"
+                    nanoLog("Title: could not translate into \(name) (\(String(describing: error)))")
+                }
+                nanoLoadTitleTranslations()
+            }
+        }
+    }
+
     func nanoUndoRecipe() {
         guard let before = nano.settingsBefore else { return }
         nano.settings = before
@@ -466,11 +899,73 @@ extension AppStore {
     /// Generate button's menu); nil makes every language the look asks for.
     /// A queued Generate keeps the choice. `projectLanguages`: the
     /// languages Generate's checks were made with; nil reads them now.
+    /// What a rough cut of the reel now would be made from.
+    var nanoRoughCutKey: NanoRoughCut.Key? {
+        guard let projectID = activeProjectID, let video = nano.video, !nano.draft.clips.isEmpty else { return nil }
+        return NanoRoughCut.Key(projectID: projectID, videoID: video.id, clips: nano.draft.clips,
+                                settings: nano.settings, headline: nanoHeadline)
+    }
+
+    /// The rough cut's job, while it is the reel's current one.
+    var nanoRoughCutJob: AppJob? {
+        guard let cut = nano.roughCut, cut.key == nanoRoughCutKey else { return nil }
+        return jobs.items.first { $0.id == cut.jobID }
+    }
+
+    /// The rendered rough cut of the reel as it is now, if there is one.
+    var nanoRoughCutURL: URL? {
+        guard let job = nanoRoughCutJob, job.status == .done, case .roughCut(let review)? = job.result else { return nil }
+        return review.cuts.first?.url
+    }
+
+    /// Step 4's Play: show the rough cut, rendering it first when the reel
+    /// changed since the last one (a job with Stop; no sheet opens).
+    /// The rough-cut request a finished job's review came from, if any.
+    static func roughCutRequestID(_ job: AppJob?) -> UUID? {
+        if case .roughCut(let review)? = job?.result { return review.requestID }
+        return nil
+    }
+
+    /// True when a rough cut is ready or on its way (Play then waits for it).
+    @discardableResult func nanoPlayRoughCut() -> Bool {
+        guard let key = nanoRoughCutKey, let projectID = activeProjectID else { return false }
+        if let job = nanoRoughCutJob, job.status == .running || job.status == .done && nanoRoughCutURL != nil {
+            nano.roughCutShown = true
+            return true
+        }
+        let superseded = nano.roughCut?.jobID
+        let before = Set(jobs.items.map(\.id))
+        nanoMake(.inlineRoughCut)
+        guard let job = jobs.items.last(where: { $0.kind == .roughCut && $0.projectID == projectID && !before.contains($0.id) })
+        else { return false }
+        // The rough cut of an older reel is never shown again: once its
+        // replacement is under way, its job, request and folder go.
+        if let superseded {
+            if let request = Self.roughCutRequestID(jobs.items.first { $0.id == superseded }) { roughCutRequests[request] = nil }
+            jobs.dismiss(superseded)
+        }
+        nano.roughCut = NanoRoughCut(key: key, jobID: job.id)
+        nano.roughCutShown = true
+        return true
+    }
+
     func nanoMake(_ mode: WizardBatchMode, languages: [LanguageTarget]? = nil, projectLanguages: ProjectLanguages? = nil) {
         guard let projectID = activeProjectID, let video = nano.video, !nano.draft.clips.isEmpty else { return }
         guard video.isPresent else { presentError(VideoRecord.notPresentReason); return }
+        // A render with translated titles reads them from their file: never
+        // made from words that could not be saved there. Other runs go on.
+        // Which words a render translates is the engine's to work out
+        // (headline, overlay slots, inferred words): any unsaved one stops it,
+        // with the reason, rather than a render with older words.
+        if !nanoFlushTitleTranslations(), mode == .render, nanoTranslatesTitle {
+            presentError(Self.titleSaveProblem)
+            return
+        }
+        nano.reelPlayTask?.cancel()
+        nano.reelPlayTask = nil
         nano.playback.pause()
         let headline = nanoHeadline
+        nano.brollSheet = nil
         let request = NanoReelRequest(projectID: projectID, video: video, clips: nano.draft.clips, settings: nano.settings,
             title: NanoPlan.title(clips: nano.draft.clips, words: nano.words, headline: headline), headline: headline,
             targets: languages, projectLanguages: projectLanguages ?? self.projectLanguages)
@@ -495,6 +990,8 @@ extension AppStore {
         var options = nanoOptions(request.settings, video: request.video, languages: request.projectLanguages)
         options.projectID = request.projectID
         if mode == .render { options.voiceOverBedLevel = nil }
+        // B-roll the user placed always renders; no planner adds any.
+        if request.clips.contains(where: { !($0.brollCuts ?? []).isEmpty }) { options.placedBRoll = true }
         let step1 = options.step1
         let generation = profileGeneration
         generateWizardBatch(projectID: request.projectID, options: options, oneReel: true,
@@ -705,9 +1202,11 @@ extension AppStore {
         return jobs.latest(.soundbites, subjectID: nanoSuggestJobID(id))?.status == .running
     }
 
-    /// Step 3 on a reel never saved: the AI's passages, or the whole clip.
+    /// Step 3 on a reel never saved: a Talking Head recipe starts on the
+    /// whole clip (no AI). Other recipes start empty: the user drags
+    /// passages or presses Suggest Passages (user rule 2026-12-16).
     func nanoSuggestIfNew() {
-        guard nano.sourcesProjectID == activeProjectID, nano.draftIsNew, nano.draft.clips.isEmpty,
+        guard nanoUsesWholeClip, nano.sourcesProjectID == activeProjectID, nano.draftIsNew, nano.draft.clips.isEmpty,
               nano.contentVideoID == nano.videoID,
               !nano.content.rows.isEmpty, !nanoIsSuggesting else { return }
         nano.draftIsNew = false
@@ -717,7 +1216,9 @@ extension AppStore {
     /// Suggest Again: the whole clip for Talking Head, else the AI's
     /// soundbites fitted to the recipe's length, as one Undo step. The AI
     /// call runs as a background job.
-    func nanoSuggestPassages(avoiding: [ClosedRange<Double>] = []) {
+    func nanoSuggestPassages(avoiding: [ClosedRange<Double>] = [], direction: NanoAIDirection? = nil) {
+        if let direction { nano.passageDirection = direction }
+        let asked = nano.passageDirection.forPassages
         guard let video = nano.video, let key = nano.draftKey else { return }
         nano.suggestError = nil
         if nanoUsesWholeClip {
@@ -733,7 +1234,8 @@ extension AppStore {
                    profileGeneration: generation, subjectID: nanoSuggestJobID(video.id)) { [weak self] log in
             guard let self else { return nil }
             do {
-                let outcome = try await self.findSoundbites(in: video, provider: nil, model: nil, log: log)
+                if let asked { log("Looking for: \(self.nano.passageDirection.label)") }
+                let outcome = try await self.findSoundbites(in: video, provider: nil, model: nil, direction: asked, log: log)
                 guard generation == self.profileGeneration, self.nano.draftKey == key else { return nil }
                 let ranges = NanoPassagePick.fit(outcome.value.map { $0.start...$0.end }, target: target, avoiding: avoiding)
                 let clips = ranges.map { range in
@@ -766,7 +1268,10 @@ extension AppStore {
         let checkedLanguages = projectLanguages
         let options = nanoOptions(nano.settings, video: video, languages: checkedLanguages)
         let all = options.effectiveDubLanguages
-        let dubs = (languages ?? LanguageTarget.all(for: options)).compactMap(\.dubLanguage)
+        // Nil: every language the user kept on in step 4.
+        let requested = languages ?? nanoSelectedLanguages(options, video: video)
+        guard !requested.isEmpty else { return }
+        let dubs = requested.compactMap(\.dubLanguage)
         let settings = nano.settings
         // Only while step 4 is still open: Generate left for another step neither prompts nor renders.
         let onPreview: @MainActor () -> Bool = { [weak self] in self?.nano.step == .preview }
@@ -780,7 +1285,7 @@ extension AppStore {
                 self.presentNotice("Generate", "The video or its recipe changed since Generate was pressed. Press Generate again.")
                 return
             }
-            self.nanoMake(.render, languages: UnreviewedTranscriptNotice.targets(requested: languages, allDubs: all,
+            self.nanoMake(.render, languages: UnreviewedTranscriptNotice.targets(requested: requested, allDubs: all,
                                                                                   skipping: skipped),
                           projectLanguages: checkedLanguages)
         }

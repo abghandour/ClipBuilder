@@ -74,9 +74,9 @@ struct NanoWizardView: View {
         .task(id: "\(store.activeProfile.profileName)|\(store.teamSync.syncing)") { await store.ensureVideoRecipes() }
         // The recipe in use saved again in Recipes: its new version takes over.
         .onChange(of: store.nanoRecipe?.version) { _, _ in if pageVisible { store.nanoSyncRecipe() } }
-        .onChange(of: pageVisible) { _, visible in if !visible { nano.playback.pause() } }
+        .onChange(of: pageVisible) { _, visible in if !visible { store.nanoStopReelPlay() } }
         .unreviewedTranscriptAlert([.nano])
-        .onDisappear { nano.playback.pause() }
+        .onDisappear { store.nanoStopReelPlay() }
         .onChange(of: nano.playback.isPlaying) { _, playing in if !playing { playNextClip() } }
         // The rough cut sheet's Apply.
         .onAssistantCommand("\(NanoBatch.namespace).") { command in

@@ -20,6 +20,12 @@ final class PodcastHighlightTrimPlayback {
     /// Bumped each time playback reaches the range's end (not on a pause or
     /// scrub), so Play All advances only on a finished cut.
     private(set) var endCount = 0
+    /// Bumped each time a `play(from:until:)` reaches its stop on its own
+    /// (not on a pause), so the next stretch starts only after a finished one.
+    private(set) var stopCount = 0
+    /// Bumped by every play and pause from outside: a caller that started a
+    /// stretch knows another play (or a pause) has taken over since.
+    private(set) var playGeneration = 0
 
     func load(url: URL, range: ClosedRange<Double>, autoplay: Bool, muted: Bool = false) {
         tearDown()
@@ -47,20 +53,38 @@ final class PodcastHighlightTrimPlayback {
             guard !Task.isCancelled else { return }
             timeObserver = player.addPeriodicTimeObserver(
                 forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self] time in
-                Task { @MainActor in self?.time = time.seconds }
-            }
-            endObserver = NotificationCenter.default.addObserver(
-                forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.reachedEnd() }
+                // On the main queue: no hop, so no tick arrives after a newer play began.
+                MainActor.assumeIsolated { self?.observed(time.seconds) }
             }
             self.player = player
             if autoplay { play() }
         }
     }
 
+    /// The item's end time is not always honoured (it was not in the Nano
+    /// B-roll sheet, which then played on through the whole video): a
+    /// playhead past the range's end stops as if it reached it.
+    private func observed(_ seconds: Double) {
+        // While an exact seek decodes, ticks still carry the old place.
+        guard !seeking else { return }
+        time = seconds
+        guard isPlaying else { return }
+        if let stopTime {
+            if seconds > stopTime + 0.12 { reachedStop() }
+        } else if seconds > range.upperBound + 0.12 {
+            player?.pause()
+            reachedEnd()
+        }
+    }
+
     private func reachedEnd() {
+        // A stretch ending at the file's end reached its stop too.
+        let stretch = stopTime != nil
+        clearStop()
+        player?.pause()
         isPlaying = false
         endCount &+= 1
+        if stretch { stopCount &+= 1 }
         seek(to: range.lowerBound)
     }
 
@@ -90,27 +114,122 @@ final class PodcastHighlightTrimPlayback {
         }
     }
 
+    /// A seek under way: the playhead it left is no reason to stop.
+    private var seeking = false
+    private var seekGeneration = 0
+
     func seek(to seconds: Double) {
         time = seconds
-        player?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        guard let player else { return }
+        seekGeneration &+= 1
+        let generation = seekGeneration
+        seeking = true
+        holdForSeek()
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            Task { @MainActor in self?.finishSeek(generation: generation, finished: finished) }
+        }
+    }
+
+    /// Playing when a seek begins: held still, its stop and end let go,
+    /// until the seek lands and `begin` picks the play up again there.
+    private func holdForSeek() {
+        guard isPlaying else { return }
+        player?.pause()
+        clearObservers()
+        pendingStart = playGeneration
+    }
+
+    private func finishSeek(generation: Int, finished: Bool) {
+        guard seekGeneration == generation else { return }
+        seeking = false
+        // Not reached: the playhead is still where it was.
+        if !finished, let current = player?.currentTime().seconds, current.isFinite { time = current }
+        guard let start = pendingStart else { return }
+        if finished {
+            // A play asked for while this seek decoded starts now.
+            begin(start)
+        } else if isPlaying, playGeneration == start {
+            // The seek did not land: never play on from the old place.
+            pause()
+        } else {
+            pendingStart = nil
+        }
+    }
+
+    /// The stop and end watchers of the current play; `stopTime` stays.
+    private func clearObservers() {
+        // A callback already on its way to the main queue is stale now.
+        observerGeneration &+= 1
+        if let stopObserver { player?.removeTimeObserver(stopObserver) }
+        stopObserver = nil
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
+    }
+
+    /// Bumped whenever the stop and end watchers are let go.
+    private var observerGeneration = 0
+
+    /// A play waiting for its seek to land.
+    private var pendingStart: Int?
+
+    /// Start the play just asked for: once any seek under way has landed,
+    /// so nothing the old playhead reaches (its stop, the file's end) counts.
+    private func start() {
+        if seeking { pendingStart = playGeneration } else { begin(playGeneration) }
+    }
+
+    private func begin(_ generation: Int) {
+        pendingStart = nil
+        guard let player, isPlaying, playGeneration == generation else { return }
+        clearObservers()
+        watchEnd()
+        let watchers = observerGeneration
+        if let stop = stopTime {
+            stopObserver = player.addBoundaryTimeObserver(
+                forTimes: [NSValue(time: CMTime(seconds: stop, preferredTimescale: 600))], queue: .main) { [weak self] in
+                MainActor.assumeIsolated {
+                    // Queued before a newer play replaced this one: not its stop.
+                    guard let self, !self.seeking, self.isPlaying, self.playGeneration == generation,
+                          self.observerGeneration == watchers else { return }
+                    self.reachedStop()
+                }
+            }
+        }
+        player.playImmediately(atRate: Float(rate))
     }
 
     /// Show the frame under a dragged handle without playing.
     func scrub(to seconds: Double) {
         pause()
         time = seconds
-        player?.currentItem?.cancelPendingSeeks()
-        player?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
-                     toleranceBefore: CMTime(seconds: 0.1, preferredTimescale: 600),
-                     toleranceAfter: CMTime(seconds: 0.1, preferredTimescale: 600))
+        guard let player else { return }
+        player.currentItem?.cancelPendingSeeks()
+        seekGeneration &+= 1
+        let generation = seekGeneration
+        seeking = true
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
+                    toleranceBefore: CMTime(seconds: 0.1, preferredTimescale: 600),
+                    toleranceAfter: CMTime(seconds: 0.1, preferredTimescale: 600)) { [weak self] finished in
+            Task { @MainActor in self?.finishSeek(generation: generation, finished: finished) }
+        }
+    }
+
+    /// The stretch's own stop: not a pause from outside, so the play
+    /// generation stays and its caller can go on to the next stretch.
+    private func reachedStop() {
+        player?.pause()
+        isPlaying = false
+        clearStop()
+        stopCount &+= 1
     }
 
     func play() {
-        guard let player else { return }
+        guard player != nil else { return }
+        playGeneration &+= 1
         clearStop()
         if time >= range.upperBound - 0.05 || time < range.lowerBound - 0.05 { seek(to: range.lowerBound) }
-        player.playImmediately(atRate: Float(rate))
         isPlaying = true
+        start()
     }
 
     /// Change the speed now (when playing) and for every later play, here and
@@ -118,12 +237,14 @@ final class PodcastHighlightTrimPlayback {
     func setRate(_ newRate: Double) {
         rate = PlaybackSpeed.nearest(newRate)
         PlaybackSpeed.store(rate)
-        if isPlaying { player?.rate = Float(rate) }
+        if isPlaying, pendingStart == nil { player?.rate = Float(rate) }
     }
 
     func pause() {
         player?.pause()
         isPlaying = false
+        playGeneration &+= 1
+        pendingStart = nil
         clearStop()
     }
 
@@ -133,24 +254,36 @@ final class PodcastHighlightTrimPlayback {
 
     /// Play from `start` and stop at `stop` (both inside the range): a
     /// boundary waveform's stretch. Reaching the range's end stops on its own.
-    func play(from start: Double, until stop: Double) {
-        guard let player, stop > start else { return }
+    func play(from start: Double, until stop: Double, alwaysStop: Bool = false) {
+        guard player != nil, stop > start else { return }
+        playGeneration &+= 1
         clearStop()
         seek(to: start)
-        if stop < range.upperBound - 0.01 {
-            stopTime = stop
-            stopObserver = player.addBoundaryTimeObserver(
-                forTimes: [NSValue(time: CMTime(seconds: stop, preferredTimescale: 600))], queue: .main) { [weak self] in
-                Task { @MainActor in self?.pause() }
-            }
-        }
-        player.playImmediately(atRate: Float(rate))
+        if alwaysStop || stop < range.upperBound - 0.01 { stopTime = stop }
         isPlaying = true
+        self.start()
     }
 
+    /// The item's end, for this play only: an end posted for an earlier play
+    /// (queued while a newer one started) is not this one's.
+    private func watchEnd() {
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
+        guard let item = player?.currentItem else { return }
+        let generation = playGeneration, watchers = observerGeneration
+        endObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.seeking, self.isPlaying, self.playGeneration == generation,
+                      self.observerGeneration == watchers else { return }
+                self.reachedEnd()
+            }
+        }
+    }
+
+    /// The play's watchers and its stop, all gone.
     private func clearStop() {
-        if let stopObserver { player?.removeTimeObserver(stopObserver) }
-        stopObserver = nil
+        clearObservers()
         stopTime = nil
     }
 
@@ -159,10 +292,11 @@ final class PodcastHighlightTrimPlayback {
     /// item's end time stops the player; reaching it rewinds as usual.
     func playEnding(seconds: Double = 3) {
         guard player != nil else { return }
+        playGeneration &+= 1
         clearStop()
         seek(to: max(range.lowerBound, range.upperBound - seconds))
-        player?.playImmediately(atRate: Float(rate))
         isPlaying = true
+        start()
     }
 
     func togglePlay() { isPlaying ? pause() : play() }
@@ -181,6 +315,10 @@ final class PodcastHighlightTrimPlayback {
         player = nil
         loadedURL = nil
         isPlaying = false
+        seeking = false
+        pendingStart = nil
+        seekGeneration &+= 1
+        playGeneration &+= 1
     }
 }
 

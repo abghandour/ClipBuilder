@@ -35,6 +35,36 @@ struct MiniHighlightReviewTests {
         #expect(RangeReviewPlayAll.sequence(items: items, selectedOwnerID: nil, kept: [2]).map(\.id.ownerID) == [2])
         #expect(RangeReviewPlayAll.sequence(items: items, selectedOwnerID: nil, kept: []).map(\.id.ownerID) == [1, 2])
         #expect(RangeReviewPlayAll.sequence(items: items, selectedOwnerID: nil, kept: [99]).map(\.id.ownerID) == [1, 2])
+        // Play All keeps its mode while it moves the selection: started from
+        // nothing it walks the list, from a reel its cuts, from one item that item.
+        let list = RangeReviewPlayAll.mode(items: items, selectedOwnerID: nil)
+        #expect(list == .list(keptOnly: false))
+        #expect(RangeReviewPlayAll.next(after: items[0].id, mode: list, items: items)?.id.ownerID == 2)
+        #expect(RangeReviewPlayAll.next(after: items[1].id, mode: list, items: items) == nil)
+        let reel = RangeReviewPlayAll.mode(items: items, selectedOwnerID: 1)
+        #expect(reel == .cuts(ownerID: 1))
+        #expect(RangeReviewPlayAll.next(after: cuts[0].id, mode: reel, items: items)?.id == cuts[1].id)
+        #expect(RangeReviewPlayAll.next(after: cuts[1].id, mode: reel, items: items) == nil)
+        #expect(RangeReviewPlayAll.mode(items: items, selectedOwnerID: 2) == .single)
+        #expect(RangeReviewPlayAll.next(after: items[1].id, mode: .single, items: items) == nil)
+        // Started on kept items: keeping more mid-play joins them, unkeeping
+        // the playing one still leads on, and nothing kept ends it.
+        let keptList = RangeReviewPlayAll.mode(items: items, selectedOwnerID: nil, kept: [1])
+        #expect(keptList == .list(keptOnly: true))
+        #expect(RangeReviewPlayAll.next(after: items[0].id, mode: keptList, items: items, kept: [1]) == nil)
+        #expect(RangeReviewPlayAll.next(after: items[0].id, mode: keptList, items: items, kept: [1, 2])?.id.ownerID == 2)
+        #expect(RangeReviewPlayAll.next(after: items[0].id, mode: keptList, items: items, kept: [2])?.id.ownerID == 2)
+        #expect(RangeReviewPlayAll.next(after: items[0].id, mode: keptList, items: items, kept: []) == nil)
+        // Started on every item: keeping one mid-play does not narrow the walk.
+        #expect(RangeReviewPlayAll.next(after: items[0].id, mode: list, items: items, kept: [1])?.id.ownerID == 2)
+        // The reel whose cuts are playing deleted: the walk ends.
+        #expect(RangeReviewPlayAll.next(after: cuts[0].id, mode: .cuts(ownerID: 99), items: items) == nil)
+        // A cut split while playing: the walk reads the cuts as they are now.
+        let split = candidate(id: 1, clips: [Fixtures.planClip(start: 2, end: 3), Fixtures.planClip(start: 3, end: 4),
+                                             Fixtures.planClip(start: 4, end: 6)])
+        let splitItems = MiniHighlightReview.items(candidates: [split, oneCut], video: Fixtures.video(), scenes: [Fixtures.scene()])
+        let splitCuts = RangeReviewPlayAll.sequence(items: splitItems, selectedOwnerID: 1)
+        #expect(RangeReviewPlayAll.next(after: splitCuts[1].id, mode: reel, items: splitItems)?.id == splitCuts[2].id)
         // Missing footage drops out of the walk.
         let missing = MiniHighlightReview.items(candidates: [twoCuts], video: Fixtures.video(), scenes: [])
         #expect(RangeReviewPlayAll.sequence(items: missing, selectedOwnerID: 1).isEmpty)

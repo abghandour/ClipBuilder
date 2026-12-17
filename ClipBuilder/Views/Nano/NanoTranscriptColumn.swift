@@ -93,7 +93,7 @@ struct NanoTranscriptColumn: View {
             },
             onDeleteSpan: { number in
                 guard clips.indices.contains(number - 1) else { return }
-                store.nanoEdit { $0.remove(clips[number - 1].id) }
+                store.nanoChangePassage(clips[number - 1].id, .remove)
             },
             accessory: nano.content.doubts.isEmpty ? nil : AnyView(doubtButton),
             footer: AnyView(strip))
@@ -121,7 +121,21 @@ struct NanoTranscriptColumn: View {
     @ViewBuilder
     private var strip: some View {
         let nano = store.nano
-        if let range = nano.wordRange, !nano.isSpanning {
+        if let range = nano.wordRange, !nano.isSpanning, NanoBRollRules.passage(holding: range, in: nano.draft.clips) != nil {
+            // Words already in the reel: take them out, or hear them.
+            HStack(spacing: Theme.spaceS) {
+                let picked = nano.words.filter { TranscriptQATrim.contains($0, in: range) }
+                Text(String(format: "%.1f s · %d word%@", range.upperBound - range.lowerBound, picked.count, picked.count == 1 ? "" : "s"))
+                    .font(.callout.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+                Spacer(minLength: 0)
+                Button("Remove from Reel", systemImage: "xmark") { store.nanoRemoveWords(range) }
+                    .lineLimit(1).fixedSize().help("Take these words out of the reel. Undo brings them back.")
+                Button("Play", systemImage: "play.fill") { hear(range.lowerBound, range.upperBound) }
+                    .lineLimit(1).fixedSize()
+                wordMenu(range: range, picked: picked)
+            }
+            .controlSize(.small)
+        } else if let range = nano.wordRange, !nano.isSpanning {
             HStack(spacing: Theme.spaceS) {
                 let picked = nano.words.filter { TranscriptQATrim.contains($0, in: range) }
                 Text(picked.count == 1 ? "“\(picked[0].text)”" : "\(picked.count) words")
@@ -240,5 +254,30 @@ private struct NanoWordFix: View {
         }
         .padding(Theme.spaceM)
         .onAppear { text = heard; focused = true }
+    }
+}
+
+/// Each B-roll's colour, by its number in the reel (B1, B2…): its underline,
+/// badge and list row.
+enum NanoBRollPalette {
+    static let colors: [Color] = [
+        Color(red: 0.25, green: 0.78, blue: 0.88), Color(red: 1.0, green: 0.48, blue: 0.72),
+        Color(red: 1.0, green: 0.84, blue: 0.04), Color(red: 0.19, green: 0.82, blue: 0.35),
+        Color(red: 1.0, green: 0.62, blue: 0.04), Color(red: 0.75, green: 0.35, blue: 0.95),
+    ]
+    static func color(_ number: Int) -> Color { colors[(max(1, number) - 1) % colors.count] }
+}
+
+/// "B2" in the B-roll's colour.
+struct NanoBRollBadge: View {
+    let number: Int
+    var body: some View {
+        Label("B\(number)", systemImage: "film")
+            .font(.caption2.weight(.bold)).foregroundStyle(.black)
+            .labelStyle(.titleAndIcon)
+            .padding(.horizontal, 4).padding(.vertical, 1)
+            .background(NanoBRollPalette.color(number), in: RoundedRectangle(cornerRadius: 4))
+            .lineLimit(1).fixedSize()
+            .accessibilityLabel("B-roll \(number)")
     }
 }

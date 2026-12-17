@@ -461,6 +461,12 @@ extension AppStore {
     /// autosave debounce or an unawaited task when the process exits.
     func flushForTermination() async {
         flushPendingProfileSave()
+        // Title translations typed in the last moments before quitting; a
+        // failure is logged now, before the app goes.
+        if let error = nano.flushTitleTranslations(recordError: false) {
+            let count = nano.pendingTitleTranslations?.entries.count ?? 0
+            logEvent("error", "Title translations: \(count) not saved before quitting (\(error.localizedDescription))")
+        }
         clearBuilderPreviewCache()
         guard let database else { return }
         await flushMiniReel()

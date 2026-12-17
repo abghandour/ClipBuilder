@@ -43,6 +43,7 @@ nonisolated struct PreviewKey: Hashable, Sendable {
         visual.captions = options.addCaptions
         visual.captionPosition = options.captionPositionOverride
         visual.speakerCaptionPositions = options.speakerCaptionPositions
+        visual.speakerCaptionStyles = options.speakerCaptionStyles
         self.shownSpeakers = shownSpeakers
         self.captionOrdinals = captionOrdinals
         visual.captionStyleID = options.captionStyleID

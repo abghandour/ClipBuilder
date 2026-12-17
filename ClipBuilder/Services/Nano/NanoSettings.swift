@@ -129,3 +129,58 @@ nonisolated struct NanoSettings: Codable, Equatable, Sendable {
         return options
     }
 }
+
+/// The plain headline (a recipe with no overlay words) written by AI from
+/// the reel's passages: its own prompt, so the model never treats an
+/// example as something to copy or to leave blank.
+nonisolated enum NanoTitleWriting {
+    static let maxWords = 8
+
+    /// `language`: the name of the language spoken ("Portuguese"); the title
+    /// is written in it, and each dub gets a translation.
+    static func prompt(footage: [OverlayTextFill.Footage], language: String?, direction: String?) -> String {
+        var lines = [
+            "Write the on-screen title for a short vertical video (a reel) made from the passages below.",
+            "It is a hook: at most \(maxWords) words, specific to what is said, no hashtags, no emoji, no quotes around it.",
+            "Use only names and facts the passages give.",
+        ]
+        if let language { lines.append("Write it in \(language), the language spoken in the video.") }
+        if let direction { lines.append(direction) }
+        for item in footage {
+            lines.append("Video: \(item.title)")
+            if let subject = item.subject { lines.append("The person this video is about: \(subject)") }
+            if !item.people.isEmpty { lines.append("People in it: " + item.people.joined(separator: "; ")) }
+            if !item.transcript.isEmpty { lines.append("What is said in the passages: \(item.transcript)") }
+        }
+        lines.append("Reply with JSON only: {\"title\": \"…\"}")
+        return lines.joined(separator: "\n")
+    }
+
+    /// The title, or nil with why it could not be used.
+    static func parse(_ reply: String) -> Result<String, Problem> {
+        let raw: String
+        if let object = AIResponseParser.jsonObject(from: reply) {
+            guard let title = object["title"] as? String else { return .failure(.noTitleField) }
+            raw = title
+        } else {
+            // A bare line is a title too.
+            let lines = reply.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            guard lines.count == 1, !lines[0].hasPrefix("{") else { return .failure(.notJSON) }
+            raw = lines[0]
+        }
+        let title = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"“”'‘’ ").union(.whitespacesAndNewlines))
+        guard !title.isEmpty else { return .failure(.empty) }
+        return .success(title)
+    }
+
+    enum Problem: Error, Equatable {
+        case notJSON, noTitleField, empty
+        var message: String {
+            switch self {
+            case .notJSON: "the reply was not the JSON asked for"
+            case .noTitleField: "the reply had no title"
+            case .empty: "the title came back empty"
+            }
+        }
+    }
+}

@@ -87,6 +87,9 @@ nonisolated enum WizardExpressExtras {
             options.fixedOverlayEdits = nil
             options.fixedOverlayAvoidOverlap = nil
         }
+        // Avoid text and faces: what the wizard stores (a recipe applied writes it there),
+        // like every key above; a pasted snapshot's values never shadow the switches.
+        TextAvoidanceOptions.stored(defaults).apply(to: &options)
         // A recipe's choice of overlay words in dubs (written by `AISettingsPreferences.write`).
         if options.overlayTextLanguage == nil {
             let language = (defaults.string(forKey: overlayTextLanguageKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

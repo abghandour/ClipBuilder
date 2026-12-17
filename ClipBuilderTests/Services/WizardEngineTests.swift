@@ -1075,7 +1075,10 @@ extension WizardEngineTests {
         options.dubLanguage = "en"
         try await engine.prepareCaptionTranslations(plan: Fixtures.plan(clips: [cut, cut]), options: options,
             sceneMap: [first.id: first, second.id: second], database: temp.database, emit: { stub.log($0) })
-        #expect(stub.calls().map(\.texts) == [["Second \(firstID)", "Area \(firstID)"], ["Area \(secondID)"]])
+        // One call per row; the rows translate side by side, so in either order.
+        let calls = stub.calls().map(\.texts)
+        #expect(calls.count == 2)
+        #expect(Set(calls) == [["Second \(firstID)", "Area \(firstID)"], ["Area \(secondID)"]])
         let stored = try await temp.database.fetchTranscripts(videoID: firstID).filter(\.isTranslation)
         #expect(stored.map(\.text) == ["Already translated", "English Second \(firstID)", "English Area \(firstID)"])
     }

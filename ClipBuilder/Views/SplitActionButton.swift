@@ -146,8 +146,12 @@ struct GenerateLanguagesButton: View {
     var shortcut: KeyboardShortcut?
     var help: String?
     let videoIDs: [Int64]
-    /// The dub languages; the original is always in the menu too.
+    /// The dub languages; the original is in the menu too unless
+    /// `includesOriginal` is off (Nano step 4, the original switched off).
     let dubLanguages: [String]
+    var includesOriginal = true
+    /// A narrow column: "Generate 2" rather than "Generate · 2 languages".
+    var compactTitle = false
     let generate: ([LanguageTarget]?) -> Void
     @State private var states: GenerateLanguageMenu.States?
 
@@ -159,8 +163,10 @@ struct GenerateLanguagesButton: View {
     }
 
     var body: some View {
-        let items = GenerateLanguageMenu.items(dubLanguages: dubLanguages, videoIDs: videoIDs, states: states)
-        let title = GenerateLanguageMenu.mainTitle(base: base, reelCount: reelCount, languageCount: items.count)
+        let items = GenerateLanguageMenu.items(dubLanguages: dubLanguages, includesOriginal: includesOriginal,
+                                               videoIDs: videoIDs, states: states)
+        let title = compactTitle ? (items.count > 1 ? "\(base) \(items.count)" : base)
+            : GenerateLanguageMenu.mainTitle(base: base, reelCount: reelCount, languageCount: items.count)
         SplitActionButton(title: title, icon: icon, controlSize: controlSize, fullWidth: fullWidth,
                           help: help ?? "Make the original and each dub language: \(items.map(\.target.label).joined(separator: ", "))",
                           menuHelp: "Make one language only; each shows whether its transcript is reviewed",

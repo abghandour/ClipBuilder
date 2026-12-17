@@ -111,13 +111,13 @@ nonisolated enum OverlayWords {
     /// `slotHints` are what the design says each slot should hold; nil reads
     /// them from the saved or built-in template of that name.
     static func infer(template: String, design: [String], hints: [String] = [], slotHints: [String?]? = nil,
-                      videos: [VideoRecord], ranges: [Int64: [ClosedRange<Double>]] = [:],
+                      videos: [VideoRecord], ranges: [Int64: [ClosedRange<Double>]] = [:], direction: String? = nil,
                       database: Database, ai: AIService) async -> [String]? {
         guard !videos.isEmpty, !design.isEmpty,
               let footage = try? await footage(videos: videos, ranges: ranges, database: database), !Task.isCancelled else { return nil }
         let slotHints = slotHints ?? OverlayTemplateStore.composition(named: template).map(WizardFixedOverlay.dynamicHints) ?? []
         let prompt = OverlayTextFill.prompt(template: template, design: design, hints: hints, slotHints: slotHints,
-                                            footage: footage)
+                                            footage: footage, direction: direction)
         guard let reply = try? await ai.call(prompt: prompt, task: .overlayText, timeout: 30, maximumAttempts: 2) else { return nil }
         return OverlayTextFill.parse(reply.text, design: design)
     }

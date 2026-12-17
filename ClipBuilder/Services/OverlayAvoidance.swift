@@ -201,9 +201,8 @@ nonisolated enum OverlayAvoidancePreview {
         var obstacles: [OverlayAvoidance.Box] = []
         if options.addCaptions {
             let style = profile.renderCaptionStyle(id: options.captionStyleID)
-            let renderers = CaptionRendererSet(base: CaptionRenderer(videoWidth: settings.width, videoHeight: settings.height,
-                    style: style, safeArea: options.resolvedSafeArea, safeAreaOnly: options.safeAreaOnly == true),
-                speakerStyles: profile.speakerCaptionStyles(runStyleID: options.captionStyleID))
+            let base = CaptionRenderer(videoWidth: settings.width, videoHeight: settings.height,
+                style: style, safeArea: options.resolvedSafeArea, safeAreaOnly: options.safeAreaOnly == true)
             let run = options.captionPositionOverride ?? "auto"
             for cut in cuts where cut.start < window.upperBound && cut.start + cut.duration > window.lowerBound {
                 guard !Task.isCancelled, cut.duration > 0, cut.clip.duration > 0 else { continue }
@@ -214,6 +213,10 @@ nonisolated enum OverlayAvoidancePreview {
                                                                        language: options.previewCaptionLanguage)) ?? []
                 let evidence = await CaptionSpeakerEvidence.load(database: database, videoID: video)
                 let ordinals = CaptionSpeakerOrder.ordinals(turns: evidence.turns, rows: evidence.rows, roster: evidence.rosterKeys)
+                // Each speaker's style as the render draws it: the run's own by speaking order first.
+                let renderers = CaptionRendererSet(base: base, speakerStyles: profile.speakerCaptionStyles(
+                    runStyleID: options.captionStyleID,
+                    overrides: CaptionSpeakerOrder.styles(slots: options.speakerCaptionStyles, ordinals: ordinals)))
                 let pages = CaptionOverlayPlan.pages(segments: segments, renderers: renderers, sourceStart: cut.clip.start,
                     speed: cut.clip.duration / cut.duration, duration: cut.duration, position: run,
                     language: options.previewCaptionLanguage ?? "", speakerTurns: evidence.turns, speakerRows: evidence.rows,

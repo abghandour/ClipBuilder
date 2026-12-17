@@ -39,6 +39,14 @@ nonisolated enum WizardPresetBridge {
         fields["addCaptions"] = .bool(settings.captions)
         fields["captionPosition"] = settings.captionPosition.map(JSONSetting.string) ?? .null
         fields["speakerCaptionPositions"] = settings.speakerCaptionPositions.map(JSONSetting.dictionaryValue) ?? .null
+        fields["speakerCaptionStyles"] = settings.speakerCaptionStyles.map(JSONSetting.dictionaryValue) ?? .null
+        fields[AITaskRouting.key] = AITaskRouting.cleaned(settings.aiModels).map(JSONSetting.dictionaryValue) ?? .null
+        // Null at the default, so a recipe saved there sets the default back;
+        // left out when unknown (settings never mirrored from the profile).
+        if let level = settings.voiceOverLevel {
+            fields["voiceOverLevel"] = abs(level - VoiceOverMixer.defaultBedLevel) > 0.001 ? .number(level) : .null
+        }
+        if let include = settings.voiceOverInclude { fields["voiceOverInclude"] = include ? .null : .bool(false) }
         fields["captionStyleID"] = settings.captionStyleID.map(JSONSetting.string) ?? .null
         // No "captionLanguage": captions follow the spoken language (user rule 2026-12-15).
         fields["includeIntroBumper"] = .bool(settings.introVideo)
@@ -64,7 +72,9 @@ nonisolated enum WizardPresetBridge {
         fields["fixedOverlayTextsJoined"] = settings.overlayTexts.isEmpty ? .null : .string(WizardExpressExtras.joinedTexts(settings.overlayTexts))
         fields["fixedOverlayPosition"] = settings.overlayPosition.flatMap { CustomPosition.isCustom($0) ? .string($0) : nil } ?? .null
         fields["fixedOverlayEdits"] = settings.overlayEdits.trimmed.map { .string($0.joined) } ?? .null
-        fields["fixedOverlayAvoidOverlap"] = settings.overlayAvoidOverlap ? .bool(true) : .null
+        // No "fixedOverlayAvoidOverlap": retired (`RecipeFields.retiredKeys`);
+        // each element's "Avoid text and faces" switch decides now.
+        fields.merge(settings.textAvoidance.fields) { _, new in new }
         fields["transitionChoice"] = .string(settings.transition)
         fields["lookPreset"] = settings.lookName.map(JSONSetting.string) ?? .null
         fields["outputMode"] = .string(settings.outputMode.rawValue)
@@ -196,6 +206,13 @@ nonisolated enum WizardPresetBridge {
         if let captions = fields["addCaptions"]?.bool { settings.captions = captions }
         if let value = fields["captionPosition"] { settings.captionPosition = value.string }
         if let value = fields["speakerCaptionPositions"] { settings.speakerCaptionPositions = value.decodeValue() }
+        if let value = fields["speakerCaptionStyles"] { settings.speakerCaptionStyles = value.decodeValue() }
+        if let value = fields[AITaskRouting.key] { settings.aiModels = AITaskRouting.cleaned(value.decodeValue()) }
+        // Present but unset (a reverted hand change) is the default.
+        if let value = fields["voiceOverLevel"] {
+            settings.voiceOverLevel = value.number.map { min(1, max(0, $0)) } ?? VoiceOverMixer.defaultBedLevel
+        }
+        if let value = fields["voiceOverInclude"] { settings.voiceOverInclude = value.bool ?? true }
         if let value = fields["captionStyleID"] { settings.captionStyleID = value.string }
         // A stored "captionLanguage" is ignored: captions follow the spoken language.
         if let intro = fields["includeIntroBumper"]?.bool { settings.introVideo = intro }
@@ -223,6 +240,7 @@ nonisolated enum WizardPresetBridge {
         if let value = fields["fixedOverlayPosition"] { settings.overlayPosition = value.string.flatMap { CustomPosition.isCustom($0) ? $0 : nil } }
         if let value = fields["fixedOverlayEdits"] { settings.overlayEdits = OverlayEdits.split(value.string) }
         if let value = fields["fixedOverlayAvoidOverlap"] { settings.overlayAvoidOverlap = value.bool ?? false }
+        settings.textAvoidance.read(fields)
         if let transition = fields["transitionChoice"]?.string, !transition.isEmpty { settings.transition = transition }
         if let value = fields["lookPreset"] { settings.look = value.string ?? "" }
         if let mode = fields["outputMode"]?.string.flatMap(MiniWizardFlow.OutputMode.init(rawValue:)) { settings.outputMode = mode }

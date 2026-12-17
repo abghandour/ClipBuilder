@@ -144,7 +144,7 @@ nonisolated struct AISettingsEnvelope: Codable, Sendable {
                 "includeOutro",
                 "includeIntroBumper", "includeOutroBumper", "includeMiddleBumper", "lookPreset", "transitionChoice",
                 "lookIntensity", "fixedOverlayEnabled", "fixedOverlayTemplate", "fixedOverlayStart", "fixedOverlayDuration",
-                "fixedOverlayTextsJoined", "fixedOverlayPosition", "fixedOverlayEdits", "fixedOverlayAvoidOverlap", "framing", "watermarkOverlayTemplate", "watermarkOpacity",
+                "fixedOverlayTextsJoined", "fixedOverlayPosition", "fixedOverlayEdits", "fixedOverlayAvoidOverlap", "avoidCaptions", "avoidNameTags", "avoidOverlays", "avoidTitle", "avoidStats", "avoidToleranceSeconds", "framing", "watermarkOverlayTemplate", "watermarkOpacity",
                 "trimEdges", "overlayTextLanguage",
                 "introBumperLibraryPath", "outroBumperLibraryPath", "outputMode",
             ]

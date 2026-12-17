@@ -77,6 +77,22 @@ nonisolated enum CaptionSpeakerOrder {
         return value
     }
 
+    /// A speaker slot's choice of the run's own caption style, over a
+    /// person's profile style (no style id is ever this).
+    static let runStyle = "run"
+
+    /// A run's caption style per speaker slot as one per person key, for the
+    /// people the ordinals place; nil when none applies. `runStyle` passes
+    /// through, so the profile's style for that person is set aside.
+    static func styles(slots: [String: String]?, ordinals: [String: Int]) -> [String: String]? {
+        guard let slots, !slots.isEmpty else { return nil }
+        var result: [String: String] = [:]
+        for (person, ordinal) in ordinals {
+            if let id = slots[slot(ordinal)], id == runStyle || UUID(uuidString: id) != nil { result[person] = id }
+        }
+        return result.isEmpty ? nil : result
+    }
+
     static func position(forPerson key: String?, ordinals: [String: Int],
                          positions: [String: String]?, runPosition: String) -> String {
         guard let key, let ordinal = ordinals[key], let position = positions?[slot(ordinal)],

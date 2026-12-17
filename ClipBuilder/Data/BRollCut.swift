@@ -12,4 +12,10 @@ nonisolated struct BRollCut: Codable, Sendable, Hashable, Identifiable {
     var sceneOffset: Double
     var reason: String
     var origin: Origin
+    /// A whole project video picked as B-roll (Nano's Sources tab), not a
+    /// scene: `sceneID` is 0 and `sceneOffset` counts from the video's start.
+    var videoID: Int64? = nil
+    /// Nano: the pieces of one B-roll that runs across passage cuts share
+    /// this id (the B-roll's own); a B-roll inside one passage has none.
+    var spanID: UUID? = nil
 }

@@ -315,13 +315,14 @@ nonisolated enum WizardPreviewComposite {
             if options.addCaptions, shows(.captions) {
                 let base = CaptionRenderer(videoWidth: settings.width, videoHeight: settings.height, style: style,
                     safeArea: options.resolvedSafeArea, safeAreaOnly: options.safeAreaOnly == true)
+                let ordinals = input.scene.resolvedCaptionOrdinals
                 let renderers = CaptionRendererSet(base: base,
-                    speakerStyles: input.profile.speakerCaptionStyles(runStyleID: options.captionStyleID))
+                    speakerStyles: input.profile.speakerCaptionStyles(runStyleID: options.captionStyleID,
+                        overrides: CaptionSpeakerOrder.styles(slots: options.speakerCaptionStyles, ordinals: ordinals)))
                 let moment = TranscriptSegment(start: input.scene.time, end: input.scene.time.nextUp, text: "")
                 let speakers = CaptionSpeakerColors.Sorted(turns: input.scene.speakerTurns, rows: input.scene.speakerRows)
                 let talking = CaptionSpeakerColors.personKey(CaptionSpeakerColors.speakerKey(for: moment,
                     sorted: speakers))
-                let ordinals = input.scene.resolvedCaptionOrdinals
                 func drawCaption(person: String?, isTalking: Bool) throws {
                     let styleID = person.flatMap { renderers.perSpeaker[$0] == nil ? nil : $0 }
                     let renderer = renderers.renderer(styleID: styleID)

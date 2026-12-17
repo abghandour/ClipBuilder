@@ -38,12 +38,15 @@ nonisolated extension BrandProfile {
     }
 
     /// Keep only valid overrides that change the run's appearance.
-    func speakerCaptionStyles(runStyleID: String?) -> [String: CaptionStyle] {
+    /// `overrides` (person key → style id) are the run's own per-speaker
+    /// choices (a recipe's, by speaking order) over the profile's per-person ones.
+    func speakerCaptionStyles(runStyleID: String?, overrides: [String: String]? = nil) -> [String: CaptionStyle] {
         let runStyle = captionStyle(id: runStyleID)
         var styles: [String: CaptionStyle] = [:]
-        for (key, id) in personCaptionStyles ?? [:] {
+        let chosen = (personCaptionStyles ?? [:]).merging(overrides ?? [:]) { _, run in run }
+        for (key, id) in chosen {
             guard let uuid = UUID(uuidString: id),
-                  let named = captionStyles?.first(where: { $0.id == uuid }),
+                  let named = captionStyles?.first(where: { $0.id == uuid }) ?? CaptionPresets.builtIn(id: uuid),
                   named.style != runStyle else { continue }
             styles[key] = named.style.applyingSharedStyle(textStyles ?? [])
         }

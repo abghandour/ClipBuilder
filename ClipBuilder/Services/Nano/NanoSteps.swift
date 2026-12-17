@@ -322,25 +322,46 @@ nonisolated enum NanoPassagePick {
         return picked.sorted { $0.lowerBound < $1.lowerBound }
     }
 
-    /// The length meter: how full the reel is against the recipe's target,
-    /// 0...1 for the bar, and whether it is over.
+    /// The length meter: how full the reel is against the recipe's length.
+    /// The reel may be any length; the meter only says how it compares.
     struct Meter: Equatable, Sendable {
+        enum Fit: Equatable, Sendable {
+            /// No recipe length to compare with (Talking Head, no target).
+            case none
+            /// More than a second short of the recipe.
+            case short
+            /// Within a second of the recipe.
+            case onLength
+            /// More than a second over it.
+            case long
+        }
         var fraction: Double
-        var isOver: Bool
+        var fit: Fit
         var caption: String
+        var isOver: Bool { fit == .long }
     }
+
+    /// How close counts as the recipe's length.
+    static let tolerance = 1.0
 
     static func meter(seconds: Double, target: Double?, recorded: Double, wholeClip: Bool) -> Meter {
         if wholeClip || (target ?? 0) <= 0 {
             let whole = max(recorded, 0.1)
-            return Meter(fraction: min(1, seconds / whole), isOver: false,
+            return Meter(fraction: min(1, seconds / whole), fit: .none,
                          caption: wholeClip ? "Of \(clock(recorded)) recorded" : "No set length · \(clock(recorded)) recorded")
         }
         let target = target!
-        // The bar's end is the most the recipe allows.
-        let most = target * overrun
-        return Meter(fraction: min(1, seconds / most), isOver: seconds > most,
-                     caption: "Recipe aims for \(clock(target))–\(clock(most))")
+        // Whole seconds, as the meter shows them: 0:14 against 0:13 is on length.
+        let gap = seconds.rounded() - target.rounded()
+        let fit: Meter.Fit = abs(gap) <= tolerance ? .onLength : gap < 0 ? .short : .long
+        let difference = Int(abs(gap))
+        let caption = switch fit {
+        case .onLength: "On the recipe's \(clock(target))"
+        case .short: "\(difference) s shorter than the recipe's \(clock(target))"
+        default: "\(difference) s longer than the recipe's \(clock(target))"
+        }
+        // The recipe's length sits two thirds along the bar.
+        return Meter(fraction: min(1, seconds / (target * 1.5)), fit: fit, caption: caption)
     }
 
     /// "0:33", "1:04:10".

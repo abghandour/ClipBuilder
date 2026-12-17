@@ -752,7 +752,7 @@ struct RecipeCard: View {
                 .fixedSize(horizontal: false, vertical: true)
             RecipeChipsRow(chips: RecipeDescription.chips(recipe.settings))
             if let comparedKeys {
-                let fullOnly = Set(recipe.settings.keys).subtracting(comparedKeys)
+                let fullOnly = Set(recipe.settings.keys).subtracting(comparedKeys).subtracting(RecipeFields.retiredKeys)
                     .map { RecipeFields.field($0).label }
                 if !fullOnly.isEmpty {
                     Text("Full wizard only: " + Array(Set(fullOnly)).sorted().joined(separator: ", "))

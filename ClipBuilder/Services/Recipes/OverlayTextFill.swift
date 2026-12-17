@@ -82,7 +82,7 @@ nonisolated enum OverlayTextFill {
     /// `hints` are words the user typed before; `slotHints` what the design
     /// says each slot should hold, one per slot (nil for none).
     static func prompt(template: String, design: [String], hints: [String], slotHints: [String?] = [],
-                       footage: [Footage]) -> String {
+                       footage: [Footage], direction: String? = nil) -> String {
         var lines = [
             "Write the on-screen title texts for a short video made from the footage below.",
             "The title design is \"\(template)\". It has \(design.count) text slot(s). Each slot shows an example from another video:",
@@ -105,6 +105,7 @@ nonisolated enum OverlayTextFill {
             lines.append("The user typed these words for the previous title; reuse them where they fit: "
                          + hints.map { "\"\($0)\"" }.joined(separator: ", "))
         }
+        if let direction { lines.append(direction) }
         lines.append("Footage:")
         for item in footage {
             lines.append("- Video: \(item.title)")

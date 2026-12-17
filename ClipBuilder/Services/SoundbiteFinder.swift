@@ -19,7 +19,8 @@ nonisolated enum SoundbiteFinder {
     /// opening hours' worth with a log note.
     static let maxTranscriptChars = 16000
 
-    static func prompt(video: VideoRecord, transcript: [TranscriptRow]) -> String {
+    /// `direction`: what the user asked for (a mood or their own words), or nil.
+    static func prompt(video: VideoRecord, transcript: [TranscriptRow], direction: String? = nil) -> String {
         var lines: [String] = []
         var used = 0
         for row in transcript {
@@ -34,7 +35,7 @@ nonisolated enum SoundbiteFinder {
         ## TRANSCRIPT of "\(video.filename)" (each line is [start–end] in seconds)
         \(lines.joined(separator: "\n"))
 
-        ## OUTPUT
+        \(direction.map { "## WHAT THIS REEL IS AFTER\n\($0)\nAmong the moments that fit, still pick the strongest. Never pick a weak moment only because it fits.\n\n" } ?? "")## OUTPUT
         Pick the 3–5 strongest soundbites. Each must stand on its own without setup, start and end at natural sentence boundaries, and run roughly 5–25 seconds. Return ONLY a JSON object:
         {"soundbites": [{"start": <seconds>, "end": <seconds>, "quote": "<the words, verbatim from the transcript>", "overlay_line": "<a punchy on-screen caption for it, at most 8 words>", "why": "<at most 12 words on why it lands>"}]}
         Fewer is fine when the material is thin; never invent words the transcript doesn't contain.

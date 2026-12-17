@@ -344,6 +344,19 @@ struct RecipesView: View {
                                     .foregroundStyle(asked ? Color.orange : Color.secondary)
                                     .frame(width: 28)
                             }
+                            // Framing holds many choices: each listed under it.
+                            if key == "framing" {
+                                ForEach(Array(RecipeFields.framingDetails(flat[key]).enumerated()), id: \.offset) { _, detail in
+                                    HStack(spacing: Theme.spaceXS) {
+                                        Text(detail.label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                            .padding(.leading, Theme.spaceM)
+                                        Spacer(minLength: Theme.spaceXS)
+                                        Text(detail.value).font(.caption).foregroundStyle(.secondary)
+                                            .lineLimit(1).truncationMode(.tail)
+                                        Color.clear.frame(width: 28, height: 1)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

@@ -100,6 +100,67 @@ final class NanoModel {
     /// Play Clips: the place in the reel that is playing.
     var playingClip: Int?
 
+    /// Words selected in the reel's own transcript (reel clock): what
+    /// Add B-roll covers. `reelSpanning` while the drag is under way.
+    var reelRange: ClosedRange<Double>?
+    /// A passage removal or move waiting for the user to accept losing
+    /// the B-roll on it.
+    var passageChange: NanoPassageChange?
+    var reelSpanning = false
+    /// The B-roll sheet on screen, if any.
+    var brollSheet: NanoBRollSheetRequest?
+    /// Step 4's Play: the rough cut asked for, the reel it was made from and
+    /// whether it is on screen in place of the still.
+    var roughCut: NanoRoughCut?
+    var roughCutShown = false
+    /// The B-roll whose words were clicked: the strip offers Edit,
+    /// Change Scene and Remove.
+    var selectedBRollID: UUID?
+    /// Title slots the AI is writing now (0 is the title; -1 every slot).
+    var writingTitle: Set<Int> = []
+    var titleProblem: String?
+    /// The mood or prompt Suggest Passages used last; its plain press reuses it.
+    var passageDirection = NanoAIDirection.strongest
+    /// The same for the title's write buttons.
+    var titleDirection = NanoAIDirection.strongest
+    /// Remembered dub translations of title words (`DubOverlayTranslation`'s
+    /// file), keyed as it keys them; the Title section shows and edits them.
+    var titleTranslations: [String: String] = [:]
+    /// Languages the user switched off in step 4, for the open project's
+    /// reels by video (saved in neo_reels.skipped_languages): "native" for
+    /// the original, else the dub code, lowercased (NanoLanguagePick).
+    var skippedLanguages: [Int64: Set<String>] = [:]
+    /// Dub languages whose title is being translated now.
+    var translatingTitle: Set<String> = []
+    /// Playing reel words that span passages: the task stepping through them.
+    @ObservationIgnored var reelPlayTask: Task<Void, Never>?
+    /// Typed title translations not yet written (debounced), with the file
+    /// of the profile they were typed in.
+    @ObservationIgnored var pendingTitleTranslations: (file: URL, entries: [DubOverlayTranslation.Entry])?
+    @ObservationIgnored var titleSaveTask: Task<Void, Never>?
+
+    /// Writes typed translations now: before a render or a translation
+    /// reads the file, and before another profile's state replaces this one.
+    /// The error when the write failed; the words then stay pending.
+    @discardableResult
+    func flushTitleTranslations(recordError: Bool = true) -> (any Error)? {
+        titleSaveTask?.cancel()
+        titleSaveTask = nil
+        guard let pending = pendingTitleTranslations else { return nil }
+        do {
+            try DubOverlayTranslation.rememberAll(pending.entries, file: pending.file)
+            pendingTitleTranslations = nil
+            return nil
+        } catch {
+            if recordError { ErrorLog.record("Title translations: could not save \(pending.entries.count)", error.localizedDescription) }
+            return error
+        }
+    }
+    /// The project's footage for B-roll: names in the reel column, the
+    /// sheet's tabs. Loaded on the Transcript step.
+    var brollLibrary = NanoBRollLibrary()
+    var brollLibraryProjectID: Int64?
+
     var selectedClip: NanoClip? { draft.clips.first { $0.id == selectedClipID } }
     var words: [TranscriptQATrim.Word] { content.transcript.words }
     var limits: ClosedRange<Double> { 0...max(0, video?.duration ?? 0) }
@@ -114,10 +175,32 @@ final class NanoModel {
         wordRange = nil
         trimRange = nil
         selectedClipID = nil
+        selectedBRollID = nil
         isSpanning = false
+        reelRange = nil
+        reelSpanning = false
     }
 
     func reset(generation: Int) {
+        flushTitleTranslations()
+        // Another profile's words never stay pending into this one.
+        pendingTitleTranslations = nil
+        reelPlayTask?.cancel()
+        reelPlayTask = nil
+        selectedBRollID = nil
+        passageChange = nil
+        writingTitle = []
+        titleProblem = nil
+        translatingTitle = []
+        titleTranslations = [:]
+        skippedLanguages = [:]
+        roughCut = nil
+        roughCutShown = false
+        brollLibrary = NanoBRollLibrary()
+        brollLibraryProjectID = nil
+        brollSheet = nil
+        reelRange = nil
+        reelSpanning = false
         playback.tearDown()
         loadedVideoPath = nil
         self.generation = generation
@@ -155,4 +238,41 @@ final class NanoModel {
         previewClipID = nil
         previewTime = nil
     }
+}
+
+/// What the B-roll window opens for: a new B-roll over words of the reel
+/// (reel clock), or a B-roll to adjust or put other footage on.
+nonisolated struct NanoBRollSheetRequest: Identifiable, Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case add(ClosedRange<Double>)
+        case edit(UUID)
+        case changeScene(UUID)
+    }
+    var id = UUID()
+    var kind: Kind
+}
+
+/// Remove or move a passage that carries B-roll: asked first, since the
+/// B-roll goes with it.
+nonisolated struct NanoPassageChange: Identifiable, Equatable, Sendable {
+    enum Kind: Equatable, Sendable { case remove, move(Int) }
+    var id = UUID()
+    var clipID: UUID
+    var kind: Kind
+    var number: Int
+    var brolls: [Int]
+}
+
+/// A rough cut of the reel being edited (step 4's Play), and what it was
+/// made from: an edit since makes it stale.
+struct NanoRoughCut: Equatable {
+    struct Key: Equatable {
+        var projectID: Int64
+        var videoID: Int64
+        var clips: [NanoClip]
+        var settings: NanoSettings
+        var headline: String?
+    }
+    var key: Key
+    var jobID: UUID
 }

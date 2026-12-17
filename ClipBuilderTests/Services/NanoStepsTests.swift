@@ -143,10 +143,17 @@ struct NanoStepsTests {
     }
 
     @Test func meterAgainstTheRecipeOrTheWholeClip() {
-        let meter = NanoPassagePick.meter(seconds: 33, target: 30, recorded: 600, wholeClip: false)
-        #expect(!meter.isOver)
-        #expect(meter.caption == "Recipe aims for 0:30–0:38")
-        #expect(NanoPassagePick.meter(seconds: 40, target: 30, recorded: 600, wholeClip: false).isOver)
+        // Any length is allowed; the meter says how it compares (user rule 2026-12-16).
+        let on = NanoPassagePick.meter(seconds: 31, target: 30, recorded: 600, wholeClip: false)
+        #expect(on.fit == .onLength && on.caption == "On the recipe's 0:30")
+        #expect(NanoPassagePick.meter(seconds: 29, target: 30, recorded: 600, wholeClip: false).fit == .onLength)
+        // Compared as shown, in whole seconds: 0:14 against 0:13 is on length.
+        #expect(NanoPassagePick.meter(seconds: 14.4, target: 13, recorded: 600, wholeClip: false).fit == .onLength)
+        #expect(NanoPassagePick.meter(seconds: 14.6, target: 13, recorded: 600, wholeClip: false).fit == .long)
+        let short = NanoPassagePick.meter(seconds: 25, target: 30, recorded: 600, wholeClip: false)
+        #expect(short.fit == .short && short.caption == "5 s shorter than the recipe's 0:30")
+        let long = NanoPassagePick.meter(seconds: 40, target: 30, recorded: 600, wholeClip: false)
+        #expect(long.fit == .long && long.isOver && long.caption == "10 s longer than the recipe's 0:30")
         let whole = NanoPassagePick.meter(seconds: 69, target: nil, recorded: 72, wholeClip: true)
         #expect(whole.caption == "Of 1:12 recorded")
         #expect(abs(whole.fraction - 69.0 / 72) < 0.001)

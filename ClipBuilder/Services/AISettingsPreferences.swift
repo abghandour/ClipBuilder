@@ -61,6 +61,9 @@ import Foundation
         "fixedOverlayPosition": WizardExpressExtras.overlayPositionKey,
         "fixedOverlayEdits": WizardExpressExtras.overlayEditsKey,
         "fixedOverlayAvoidOverlap": WizardExpressExtras.overlayAvoidOverlapKey,
+        "avoidCaptions": "wizard.avoidCaptions", "avoidNameTags": "wizard.avoidNameTags",
+        "avoidOverlays": "wizard.avoidOverlays", "avoidTitle": "wizard.avoidTitle", "avoidStats": "wizard.avoidStats",
+        "avoidToleranceSeconds": "wizard.avoidToleranceSeconds",
         // Stored for the Talking Head recipe; the run reads them in a later phase.
         "trimEdges": "wizard.trimEdges", "overlayTextLanguage": "wizard.overlayTextLanguage",
         "framing": WizardExpressExtras.framingKey,

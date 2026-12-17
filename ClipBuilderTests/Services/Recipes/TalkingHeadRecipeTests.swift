@@ -54,7 +54,8 @@ struct TalkingHeadRecipeTests {
         #expect(recipe.kind == VideoRecipes.talkingHeadKind)
         #expect(recipe.settings["captionStyleID"] == .string(CaptionPresets.talkingHeadID.uuidString))
         #expect(recipe.settings["fixedOverlayTemplate"] == .string(OverlayTemplateStore.talkingHeadTitleName))
-        #expect(recipe.settings["fixedOverlayAvoidOverlap"] == .bool(false))
+        // "Avoid overlaps" is retired: avoidance decides who moves.
+        #expect(recipe.settings["fixedOverlayAvoidOverlap"] == nil)
         #expect(recipe.settings["trimEdges"] == .bool(true))
         #expect(BuiltInItems.isBuiltIn(recipe))
         // Never seeded on its own.

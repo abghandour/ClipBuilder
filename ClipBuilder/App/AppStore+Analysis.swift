@@ -562,6 +562,12 @@ extension AppStore {
                     }
                     if let runID { try await database.updateAnalysisModels(id: runID) }
                     guard generation == profileGeneration else { throw CancellationError() }
+                    // Faces for text to keep clear of, so renders need not look
+                    // for them (docs/Text-Avoidance-Plan.md). Never fails the run.
+                    analysisStage = "finding faces"
+                    _ = await SourceFaces.track(videoID: video.id, url: video.url, database: database,
+                                                log: logSink(\.analysisLog))
+                    try Task.checkCancellation()
                     await clearAnalysisCheckpoint(videoID: videoID)
                     analyzed += 1
                     appendLog(\.analysisLog, ["\(video.filename): done"])

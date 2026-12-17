@@ -135,6 +135,52 @@ nonisolated enum RangeReviewPlayAll {
         return all
     }
 
+    /// What a running Play All walks, fixed when it starts. The next item is
+    /// read again at each step, because Play All moves the selection (from the
+    /// draft to the first item) and items can be split, kept or unkept while
+    /// it plays.
+    enum Mode: Equatable {
+        /// One item: it ends when that item does.
+        case single
+        /// One reel's cuts back to back.
+        case cuts(ownerID: Int64)
+        /// The top-level items in order: only the kept ones when it started on
+        /// kept items, else all of them.
+        case list(keptOnly: Bool)
+    }
+
+    static func mode(items: [RangeReviewItem], selectedOwnerID: Int64?, kept: Set<Int64>? = nil) -> Mode {
+        if let owner = selectedOwnerID, playsCuts(items: items, selectedOwnerID: owner) { return .cuts(ownerID: owner) }
+        if let selected = items.first(where: { $0.id.ownerID == selectedOwnerID }), !selected.isDraft,
+           playable(selected) { return .single }
+        let all = items.filter { !$0.isDraft && $0.id.cutIndex == nil && playable($0) }
+        let keptOnly = kept.map { kept in all.contains { kept.contains($0.id.ownerID) } } ?? false
+        return .list(keptOnly: keptOnly)
+    }
+
+    /// The item after `current` as the items stand now: the next playable
+    /// one at or past its place, whether or not `current` still qualifies
+    /// (an item unkept while it plays still leads on). Nil after the last,
+    /// or when `current` (or the reel whose cuts are playing) is gone.
+    static func next(after current: RangeReviewItem.ID, mode: Mode, items: [RangeReviewItem],
+                     kept: Set<Int64>? = nil) -> RangeReviewItem? {
+        let candidates: [RangeReviewItem]
+        let qualifies: (RangeReviewItem) -> Bool
+        switch mode {
+        case .single:
+            return nil
+        case .cuts(let owner):
+            guard let reel = items.first(where: { $0.id.ownerID == owner }) else { return nil }
+            candidates = reel.children
+            qualifies = playable
+        case .list(let keptOnly):
+            candidates = items.filter { !$0.isDraft && $0.id.cutIndex == nil }
+            qualifies = { item in playable(item) && (!keptOnly || kept?.contains(item.id.ownerID) == true) }
+        }
+        guard let index = candidates.firstIndex(where: { $0.id == current }) else { return nil }
+        return candidates[(index + 1)...].first(where: qualifies)
+    }
+
     /// True when `sequence` walks one reel's cuts rather than the list.
     static func playsCuts(items: [RangeReviewItem], selectedOwnerID: Int64?) -> Bool {
         items.first { $0.id.ownerID == selectedOwnerID }?.children.isEmpty == false

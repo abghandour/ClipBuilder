@@ -145,6 +145,27 @@ extension WizardView {
     }
 
     /// Captions, name tags, overlays and branding: everything drawn over the picture.
+    var textAvoidanceBinding: Binding<TextAvoidanceValues> {
+        Binding(get: {
+            TextAvoidanceValues(captions: avoidCaptions, nameTags: avoidNameTags, overlays: avoidOverlays, title: avoidTitle,
+                                stats: avoidStats, toleranceSeconds: avoidToleranceSeconds)
+        }, set: { values in
+            avoidCaptions = values.isOn(.captions)
+            avoidNameTags = values.isOn(.nameTags)
+            avoidOverlays = values.isOn(.overlays)
+            avoidTitle = values.isOn(.title)
+            avoidStats = values.isOn(.stats)
+            avoidToleranceSeconds = values.tolerance
+        })
+    }
+
+    /// An element's own Avoid text and faces switch, under its settings.
+    func avoidRow(_ kind: TextAvoidanceOptions.Kind) -> some View {
+        WizardControlRow(TextAvoidanceCopy.rowLabel) {
+            TextAvoidanceToggle(kind: kind, values: textAvoidanceBinding)
+        }
+    }
+
     @ViewBuilder var overlaysFields: some View {
         if lookCapabilities.onScreenText {
             FormGroupHeader("Captions & names")
@@ -184,6 +205,7 @@ extension WizardView {
                     FormCaption("Captions are in the language spoken in each version.")
                         .formDependent()
                 }
+                avoidRow(.captions).formDependent()
             }
         }
 
@@ -193,6 +215,7 @@ extension WizardView {
                 NameTagControls(style: $nameTagStyleID, profile: store.activeProfile,
                                 people: eligibleSourcePeople)
                     .formDependent()
+                avoidRow(.nameTags).formDependent()
             }
         }
         SafeAreaControls(enabled: $safeAreaOnly, platforms: safeAreaPlatformSelection)
@@ -200,10 +223,12 @@ extension WizardView {
             FormGroupHeader("Overlays")
             overlayControls
             fixedOverlayRows
+            avoidRow(.overlays)
             if lookHasFightSources {
                 StrikeStatsLookControls(enabled: $strikeStats, units: $strikeUnits,
                                         speedCallouts: $strikeSpeedCallouts,
                                         grapplingCard: $strikeGrapplingCard, roundCard: $strikeRoundCard)
+                if strikeStats { avoidRow(.stats).formDependent() }
                 WizardControlRow("Highlight strikes") {
                     Toggle("Highlight strikes", isOn: $strikeHighlights)
                         .lineLimit(1).fixedSize()
@@ -227,6 +252,8 @@ extension WizardView {
             Toggle("Drawings", isOn: $drawnPauses).lineLimit(1).fixedSize()
                 .help(TelestratorRequest.drawingsHelp)
         }
+        WizardControlRow("Allowed overlap") { TextAvoidanceTolerance(values: textAvoidanceBinding) }
+        FormCaption(TextAvoidanceCopy.caption)
         if lookCapabilities.branding {
             FormGroupHeader("Branding")
             WizardControlRow("Brand elements") {
@@ -244,6 +271,7 @@ extension WizardView {
                     .formDependent()
             }
             if resolvedBranding.includeWatermark { watermarkRows }
+            if resolvedBranding.includeHeadline { avoidRow(.title) }
         }
 
     }
@@ -617,14 +645,6 @@ extension WizardView {
             .formDependent()
             .overlayFillFlash("full", OverlayFieldCatalog.durationKey)
             FormCaption("The overlay starts this many seconds into the finished video and stays on for the whole video unless you give it a length.")
-                .formDependent()
-            WizardControlRow("Avoid overlaps") {
-                Toggle("Avoid overlaps", isOn: $fixedOverlayAvoidOverlap)
-                    .toggleStyle(.checkbox)
-                    .help("Move the overlay clear of text on screen at the same time")
-            }
-            .formDependent()
-            FormCaption("Moves the overlay up or down just enough to clear captions, name tags and other text. Only what is on screen at the same time counts.")
                 .formDependent()
         }
     }

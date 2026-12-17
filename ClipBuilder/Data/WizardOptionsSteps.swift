@@ -62,6 +62,8 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
     var safeAreaPlatforms: [SocialPlatform]?
     var captionPosition: String?
     var speakerCaptionPositions: [String: String]?
+    var speakerCaptionStyles: [String: String]?
+    var aiModels: [String: String]?
     var captionStyleID: String?
     var captionLanguage: String?
     var dubLanguage: String?
@@ -97,6 +99,12 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
     var framing: Framing?
     var fixedOverlayEdits: OverlayEdits?
     var fixedOverlayAvoidOverlap: Bool?
+    var avoidCaptions: Bool?
+    var avoidNameTags: Bool?
+    var avoidOverlays: Bool?
+    var avoidTitle: Bool?
+    var avoidStats: Bool?
+    var avoidToleranceSeconds: Double?
     var trimEdges: Bool?
     var overlayTextLanguage: String?
     var introBumperPath: String?
@@ -135,6 +143,7 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
         case safeAreaPlatforms = "safe_area_platforms"
         case captionPosition
         case speakerCaptionPositions
+        case speakerCaptionStyles, aiModels
         case captionStyleID
         case captionLanguage
         case dubLanguage
@@ -170,6 +179,7 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
         case framing
         case fixedOverlayEdits
         case fixedOverlayAvoidOverlap
+        case avoidCaptions, avoidNameTags, avoidOverlays, avoidTitle, avoidStats, avoidToleranceSeconds
         case trimEdges, overlayTextLanguage
         case introBumperPath
         case outroBumperPath
@@ -213,6 +223,8 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
         try c.encodeIfPresent(safeAreaPlatforms, forKey: .safeAreaPlatforms)
         try c.encodeIfPresent(captionPosition, forKey: .captionPosition)
         try c.encodeIfPresent(speakerCaptionPositions, forKey: .speakerCaptionPositions)
+        try c.encodeIfPresent(speakerCaptionStyles, forKey: .speakerCaptionStyles)
+        try c.encodeIfPresent(aiModels, forKey: .aiModels)
         try c.encodeIfPresent(captionStyleID, forKey: .captionStyleID)
         try c.encodeIfPresent(captionLanguage, forKey: .captionLanguage)
         try c.encodeIfPresent(dubLanguage, forKey: .dubLanguage)
@@ -241,6 +253,12 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
         try c.encodeIfPresent(framing ?? WizardOptions.merge(step1: WizardStep1Options(), step2: self).requestedFraming, forKey: .framing)
         try c.encodeIfPresent(fixedOverlayEdits, forKey: .fixedOverlayEdits)
         try c.encodeIfPresent(fixedOverlayAvoidOverlap, forKey: .fixedOverlayAvoidOverlap)
+        try c.encodeIfPresent(avoidCaptions, forKey: .avoidCaptions)
+        try c.encodeIfPresent(avoidNameTags, forKey: .avoidNameTags)
+        try c.encodeIfPresent(avoidOverlays, forKey: .avoidOverlays)
+        try c.encodeIfPresent(avoidTitle, forKey: .avoidTitle)
+        try c.encodeIfPresent(avoidStats, forKey: .avoidStats)
+        try c.encodeIfPresent(avoidToleranceSeconds, forKey: .avoidToleranceSeconds)
         try c.encodeIfPresent(trimEdges, forKey: .trimEdges)
         try c.encodeIfPresent(overlayTextLanguage, forKey: .overlayTextLanguage)
         try c.encodeIfPresent(introBumperPath, forKey: .introBumperPath)
@@ -319,6 +337,8 @@ nonisolated extension WizardOptions {
         result.safeAreaPlatforms = safeAreaPlatforms
         result.captionPosition = captionPosition
         result.speakerCaptionPositions = speakerCaptionPositions
+        result.speakerCaptionStyles = speakerCaptionStyles
+        result.aiModels = aiModels
         result.captionStyleID = captionStyleID
         result.captionLanguage = captionLanguage
         result.dubLanguage = dubLanguage
@@ -354,6 +374,12 @@ nonisolated extension WizardOptions {
         result.framing = framing
         result.fixedOverlayEdits = fixedOverlayEdits
         result.fixedOverlayAvoidOverlap = fixedOverlayAvoidOverlap
+        result.avoidCaptions = avoidCaptions
+        result.avoidNameTags = avoidNameTags
+        result.avoidOverlays = avoidOverlays
+        result.avoidTitle = avoidTitle
+        result.avoidStats = avoidStats
+        result.avoidToleranceSeconds = avoidToleranceSeconds
         result.trimEdges = trimEdges
         result.overlayTextLanguage = overlayTextLanguage
         result.introBumperPath = introBumperPath
@@ -427,6 +453,8 @@ nonisolated extension WizardOptions {
         result.safeAreaPlatforms = step2.safeAreaPlatforms
         result.captionPosition = step2.captionPosition
         result.speakerCaptionPositions = step2.speakerCaptionPositions
+        result.speakerCaptionStyles = step2.speakerCaptionStyles
+        result.aiModels = step2.aiModels
         result.captionStyleID = step2.captionStyleID
         result.captionLanguage = step2.captionLanguage
         result.dubLanguage = step2.dubLanguage
@@ -462,6 +490,12 @@ nonisolated extension WizardOptions {
         result.framing = step2.framing ?? base.framing
         result.fixedOverlayEdits = step2.fixedOverlayEdits
         result.fixedOverlayAvoidOverlap = step2.fixedOverlayAvoidOverlap
+        result.avoidCaptions = step2.avoidCaptions
+        result.avoidNameTags = step2.avoidNameTags
+        result.avoidOverlays = step2.avoidOverlays
+        result.avoidTitle = step2.avoidTitle
+        result.avoidStats = step2.avoidStats
+        result.avoidToleranceSeconds = step2.avoidToleranceSeconds
         result.trimEdges = step2.trimEdges
         result.overlayTextLanguage = step2.overlayTextLanguage
         result.introBumperPath = step2.introBumperPath

@@ -124,24 +124,14 @@ struct WizardPreviewColumn: View {
 
     /// The overlay is checked against what plays with it.
     private var avoidsOverlap: Bool {
-        options.fixedOverlayAvoidOverlap == true && options.fixedOverlayTemplate != nil && !reel.isEmpty
+        TextAvoidanceOptions.avoids(.overlays, options) && options.fixedOverlayTemplate != nil && !reel.isEmpty
     }
 
-    /// The options this still is drawn with: with "Avoid overlaps" on, the
-    /// overlay shows only while it is on screen in the reel.
-    private var shownOptions: WizardOptions {
-        guard avoidsOverlap else { return options }
-        let start = options.fixedOverlayStart ?? 0
-        let end = options.fixedOverlayDuration.map { start + $0 } ?? .infinity
-        guard playhead < start || playhead >= end else { return options }
-        var hidden = options
-        hidden.fixedOverlayTemplate = nil
-        return hidden
-    }
-
-    /// Sample captions of people who are not talking would cover the
-    /// overlay in the still but not in the reel.
-    private var shownSpeakers: Set<String> { avoidsOverlap ? [] : Set(speakerKeys) }
+    /// The still shows the overlay and every speaker's sample caption at all
+    /// times, so the overlay can be placed (the retired "Avoid overlaps"
+    /// switch used to hide them outside the overlay's time).
+    private var shownOptions: WizardOptions { options }
+    private var shownSpeakers: Set<String> { Set(speakerKeys) }
 
     private struct AvoidanceKey: Equatable {
         var visual: PreviewKey
@@ -311,7 +301,7 @@ struct WizardPreviewColumn: View {
         scene.captionOrdinals = captionOrdinals ?? scene.captionOrdinals
         model.update(key: key) {
             .init(scene: scene, options: shownOptions, profile: profile, templates: model.templates,
-                  frameData: Data(), shownSpeakers: avoidsOverlap || speakerKeys.isEmpty ? nil : shownSpeakers,
+                  frameData: Data(), shownSpeakers: speakerKeys.isEmpty ? nil : shownSpeakers,
                   overlayShift: avoidsOverlap ? overlayShift : 0)
         }
     }

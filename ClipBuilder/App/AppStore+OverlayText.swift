@@ -35,7 +35,8 @@ extension AppStore {
     /// Writes a design's words from the videos and remembers them. One call
     /// per design and video at a time; it outlives the view that asked.
     @discardableResult
-    func fillOverlayWords(_ key: OverlayWords.Key, hints: [String] = [], slotHints: [String?]? = nil) async -> [String]? {
+    func fillOverlayWords(_ key: OverlayWords.Key, hints: [String] = [], slotHints: [String?]? = nil,
+                          ranges: [Int64: [ClosedRange<Double>]] = [:], direction: String? = nil) async -> [String]? {
         guard let database, key.profile == activeProfile.profileName, !overlayWords.running.contains(key) else { return nil }
         let generation = profileGeneration
         let sources = videos.filter { key.videoIDs.contains($0.id) }
@@ -46,7 +47,7 @@ extension AppStore {
         overlayWords.failed.remove(key)
         let texts = await Task {
             await OverlayWords.infer(template: key.template, design: key.design, hints: hints, slotHints: slotHints,
-                                     videos: sources, database: database, ai: ai)
+                                     videos: sources, ranges: ranges, direction: direction, database: database, ai: ai)
         }.value
         overlayWords.running.remove(key)
         guard generation == profileGeneration else { return nil }

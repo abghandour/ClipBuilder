@@ -188,17 +188,16 @@ extension AppStore {
         // Accepted once: Generate does not ask again until the transcript has new text.
         if let path = database?.path {
             let lines = review.languages.flatMap(\.lines)
-            let overlay = review.overlay
+            // Made now, when accepted: a word typed in Nano later is newer
+            // and wins, whenever this write runs.
+            let entries = (review.overlay?.byLanguage ?? [:]).sorted { $0.key < $1.key }.flatMap { code, texts in
+                DubOverlayTranslation.entries(originals: review.overlay?.originals ?? [], translations: texts, language: code)
+            }
             Task.detached {
                 do {
                     try DubAcceptance.remember(lines, file: DubAcceptance.file(database: path))
                     // Edited overlay words are what the next Generate uses.
-                    if let overlay {
-                        for (code, texts) in overlay.byLanguage {
-                            try DubOverlayTranslation.remember(originals: overlay.originals, translations: texts,
-                                                               language: code, file: DubOverlayTranslation.file(database: path))
-                        }
-                    }
+                    try DubOverlayTranslation.rememberAll(entries, file: DubOverlayTranslation.file(database: path))
                 }
                 catch { await ErrorLog.record("Dub review", "Could not remember the accepted dub: \(error.localizedDescription)") }
             }

@@ -113,6 +113,13 @@ struct WizardView: View {
     @AppStorage(WizardExpressExtras.framingKey) var framing = ""
     @AppStorage(WizardExpressExtras.overlayEditsKey) var fixedOverlayEdits = ""
     @AppStorage(WizardExpressExtras.overlayAvoidOverlapKey) var fixedOverlayAvoidOverlap = false
+    // Avoid text and faces (docs/Text-Avoidance-Plan.md); unset reads as on and 1 s.
+    @AppStorage("wizard.avoidCaptions") var avoidCaptions = true
+    @AppStorage("wizard.avoidNameTags") var avoidNameTags = true
+    @AppStorage("wizard.avoidOverlays") var avoidOverlays = true
+    @AppStorage("wizard.avoidTitle") var avoidTitle = true
+    @AppStorage("wizard.avoidStats") var avoidStats = true
+    @AppStorage("wizard.avoidToleranceSeconds") var avoidToleranceSeconds = TextAvoidanceOptions.defaultTolerance
     @AppStorage(WizardExpressExtras.watermarkOverlayKey) var watermarkOverlay = ""
     @AppStorage(WizardExpressExtras.watermarkOpacityKey) var watermarkOpacity = 0.0
     @AppStorage(WizardExpressExtras.introBumperKey) var introBumperLibraryPath = ""

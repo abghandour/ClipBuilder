@@ -15,11 +15,14 @@ nonisolated enum WizardBatchMode: Equatable, Sendable {
     /// A recipe's double-click: a rough cut of the opening seconds, rendered
     /// straight away and opened in the rough cut sheet.
     case quickPreview(seconds: Double)
+    /// Nano's Play: the whole rough cut rendered straight away and played
+    /// on the page; no sheet opens.
+    case inlineRoughCut
 
     /// Both rough cut modes: small, plain, with Express's Overlays tab.
     var isRoughCut: Bool {
         switch self {
-        case .roughCut, .quickPreview: true
+        case .roughCut, .quickPreview, .inlineRoughCut: true
         default: false
         }
     }
@@ -96,6 +99,28 @@ extension AppStore {
                              nano: NanoBatch? = nil,
                              languages: [LanguageTarget]? = nil,
                              onResults: @escaping @MainActor () -> Void = {}) {
+        // A recipe's own AI models ride with every task the batch starts
+        // (`AITaskRouting`): the jobs' tasks inherit the task-local.
+        AITaskRouting.$overrides.withValue(AITaskRouting.cleaned(options.aiModels) ?? [:]) {
+            routedWizardBatch(projectID: projectID, options: options, oneReel: oneReel, cameraFocus: cameraFocus,
+                              formatName: formatName, stopMessage: stopMessage, failureTitle: failureTitle,
+                              gatherTakes: gatherTakes, combine: combine, source: source, highlight: highlight,
+                              mode: mode, roughCutOverlays: roughCutOverlays, nano: nano, languages: languages,
+                              onResults: onResults)
+        }
+    }
+
+    private func routedWizardBatch(projectID: Int64, options: WizardOptions, oneReel: Bool, cameraFocus: Bool,
+                                   formatName: String, stopMessage: String, failureTitle: String,
+                             gatherTakes: @escaping @Sendable (Database) async throws -> [WizardSelectionTake],
+                             combine: @escaping @Sendable (Database, [WizardSelectionTake]) async throws -> WizardSelectionTake,
+                             source: WizardRunResults.Source = .wizard,
+                             highlight: WizardHighlightCapture? = nil,
+                             mode: WizardBatchMode = .render,
+                             roughCutOverlays: RoughCutOverlays? = nil,
+                             nano: NanoBatch? = nil,
+                             languages: [LanguageTarget]? = nil,
+                             onResults: @escaping @MainActor () -> Void = {}) {
         guard let database else { return }
         if let refusal = wizardGenerateRefusal() {
             presentNotice(mode == .render ? "Generate" : "Wait a moment", refusal)
@@ -122,6 +147,12 @@ extension AppStore {
                                       cameraFocus: cameraFocus, gatherTakes: gatherTakes, combine: combine,
                                       namespace: namespace,
                                       extras: RoughCutExtras(overlays: roughCutOverlays), renderCuts: false)
+            return
+        case .inlineRoughCut:
+            renderWizardBatchRoughCut(database: database, projectID: projectID, options: options, oneReel: oneReel,
+                                      cameraFocus: cameraFocus, gatherTakes: gatherTakes, combine: combine,
+                                      namespace: namespace, extras: RoughCutExtras(overlays: roughCutOverlays),
+                                      renderCuts: true, inline: true)
             return
         case .quickPreview(let seconds):
             renderWizardBatchRoughCut(database: database, projectID: projectID, options: options, oneReel: oneReel,
@@ -368,7 +399,8 @@ extension AppStore {
                                            gatherTakes: @escaping @Sendable (Database) async throws -> [WizardSelectionTake],
                                            combine: @escaping @Sendable (Database, [WizardSelectionTake]) async throws -> WizardSelectionTake,
                                            namespace: String, requestID: UUID = UUID(),
-                                           extras: RoughCutExtras = RoughCutExtras(), renderCuts: Bool = true) -> UUID? {
+                                           extras: RoughCutExtras = RoughCutExtras(), renderCuts: Bool = true,
+                                           inline: Bool = false) -> UUID? {
         guard !isWizardBatchJobRunning(projectID: projectID) else { return nil }
         let profile = activeProfile
         let generation = profileGeneration
@@ -554,7 +586,7 @@ extension AppStore {
             return .roughCut(RoughCutReview(projectID: projectID, cuts: cuts, namespace: namespace, requestID: requestID,
                 framing: framing, sourceType: sourceType, videoIDs: videoIDs, canvasAspect: canvasAspect,
                 extras: extras, previewClips: previewClips,
-                strikeRevision: strikeRevision, drawingRevision: drawingRevision))
+                strikeRevision: strikeRevision, drawingRevision: drawingRevision, inline: inline ? true : nil))
         }
     }
 
@@ -585,10 +617,13 @@ extension AppStore {
         var options = request.options
         options.framing = framing
         roughCutRequests[requestID]?.options = options
-        return renderWizardBatchRoughCut(database: database, projectID: request.projectID, options: options,
-                                         oneReel: request.oneReel, cameraFocus: request.cameraFocus,
-                                         gatherTakes: request.gatherTakes, combine: request.combine,
-                                         namespace: request.namespace, requestID: requestID, extras: extras)
+        // The recipe's own AI models, as when the rough cut was first made.
+        return AITaskRouting.$overrides.withValue(AITaskRouting.cleaned(options.aiModels) ?? [:]) {
+            renderWizardBatchRoughCut(database: database, projectID: request.projectID, options: options,
+                                      oneReel: request.oneReel, cameraFocus: request.cameraFocus,
+                                      gatherTakes: request.gatherTakes, combine: request.combine,
+                                      namespace: request.namespace, requestID: requestID, extras: extras)
+        }
     }
 
     /// True while a review-only dub is being prepared for this project.

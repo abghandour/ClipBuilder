@@ -67,7 +67,7 @@ struct MiniSettingsCard: View {
         FramingRows(framing: $settings.framing, type: run.video.type ?? .other, videoIDs: [run.video.id],
                     canvasAspect: Double(settings.preset.width ?? 1080) / Double(settings.preset.height ?? 1920))
         if settings.framing.subject == .auto, run.footageKind != .highlights {
-            MiniModelButton(tasks: ["framing"])
+            MiniModelButton(tasks: ["framing"], models: $settings.aiModels)
         }
         MiniRow("Effect") {
             lookPicker

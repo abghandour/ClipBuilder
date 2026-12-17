@@ -306,6 +306,8 @@ struct MiniWizardView: View {
         let preview = min(previewLimit, max(300, CGFloat(previewWidth)))
         HStack(spacing: 0) {
             settingsColumn.frame(maxWidth: .infinity)
+                // The Voice Over preferences and these settings kept equal (recipes carry them).
+                .background { VoiceOverSettingsSync(settings: $miniSettings, profile: profileName).id(profileName) }
             if let video = selectedVideo {
                 TranscriptQAColumnDivider(column: .transcript, width: preview,
                                           onResize: { previewWidth = Double(min(previewLimit, max(300, $0))) },
@@ -515,7 +517,7 @@ struct MiniWizardView: View {
     private var hasChangesToReset: Bool {
         selectedVideo != nil || currentRun != nil || loadedPreset != nil
             || footageKind != .highlights || length != .automatic
-            || miniSettings != MiniWizardSettings.defaults(profile: store.activeProfile)
+            || miniSettings != Self.resetSettings(profile: store.activeProfile)
     }
 
     /// Forget the source, the footage runs and every answer, and reopen
@@ -524,7 +526,7 @@ struct MiniWizardView: View {
         instructionsFocused = false
         saveInstructions()
         store.resetMiniFootage()
-        miniSettings = MiniWizardSettings.defaults(profile: store.activeProfile)
+        miniSettings = Self.resetSettings(profile: store.activeProfile)
         MiniWizardPresetStore.rememberLoaded(nil, profileName: profileName)
         loadedPreset = nil
         store.setActiveRecipe(nil, express: true)
@@ -704,7 +706,7 @@ struct MiniWizardView: View {
                     projected: projectedRecipeFields,
                     defaults: recipeDefaultFields,
                     reset: {
-                        miniSettings = MiniWizardSettings.defaults(profile: store.activeProfile)
+                        miniSettings = Self.resetSettings(profile: store.activeProfile)
                         MiniWizardPresetStore.rememberLoaded(nil, profileName: profileName)
                         loadedPreset = nil
                     },
@@ -1058,11 +1060,24 @@ struct MiniWizardView: View {
     /// The Full-wizard keys Express has controls for: a recipe's other
     /// settings are listed on its card as "Full wizard only".
     /// Every key Express writes, the ones it adds only once set included.
+    /// Every setting back to the profile's defaults, the Voice Over pair
+    /// included: stated, so `VoiceOverSettingsSync` writes them back too
+    /// (left unset, it would read the old preferences again).
+    static func resetSettings(profile: BrandProfile) -> MiniWizardSettings {
+        var settings = MiniWizardSettings.defaults(profile: profile)
+        settings.voiceOverLevel = VoiceOverMixer.defaultBedLevel
+        settings.voiceOverInclude = true
+        return settings
+    }
+
     static let recipeKeys: Set<String> = {
         var settings = MiniWizardSettings()
         settings.slowIntoContact = true
         settings.slowIntoContactStrength = "medium"
         settings.flashOnContact = true
+        // Filled in from the profile's Voice Over preferences while the page is open.
+        settings.voiceOverLevel = 0.5
+        settings.voiceOverInclude = false
         return Set(WizardPresetBridge.wizardFields(from: settings).keys)
     }()
 

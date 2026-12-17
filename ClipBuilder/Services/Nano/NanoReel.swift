@@ -7,6 +7,9 @@ nonisolated struct NanoClip: Codable, Identifiable, Hashable, Sendable {
     var end: Double
     /// A fight moment's name; transcript clips are named by their words.
     var title: String?
+    /// B-roll placed over this passage's words (`NanoBRollRules`), on the
+    /// source clock. Optional: older saved reels have none.
+    var brollCuts: [BRollCut]? = nil
 
     var range: ClosedRange<Double> { start...max(start, end) }
     var duration: Double { max(0, end - start) }
@@ -32,7 +35,7 @@ nonisolated struct NanoDraft: Equatable, Sendable {
     /// True when the change did anything; an unchanged list adds no Undo step.
     @discardableResult
     private mutating func set(_ next: [NanoClip]) -> Bool {
-        let next = next.filter(\.isPlayable)
+        let next = NanoBRollRules.reconciled(next.filter(\.isPlayable))
         guard next != clips else { return false }
         undoStack.append(clips)
         if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
@@ -119,7 +122,11 @@ nonisolated enum NanoPlan {
     /// The reel's plan: its clips in order, joined by hard cuts.
     /// `sceneIDs` runs alongside `clips`.
     static func plan(clips: [NanoClip], sceneIDs: [Int64], name: String, headline: String?) -> WizardPlan {
-        let pieces = zip(clips, sceneIDs).map { WizardPlanClip(sceneID: $1, start: $0.start, end: $0.end) }
+        let pieces = zip(clips, sceneIDs).map { clip, sceneID in
+            var piece = WizardPlanClip(sceneID: sceneID, start: clip.start, end: clip.end)
+            piece.brollCuts = clip.brollCuts
+            return piece
+        }
         return WizardPlan(targetDuration: clips.reduce(0) { $0 + $1.duration }, rationale: name,
                           musicName: nil, musicVolume: 0, clips: pieces,
                           transitions: Array(repeating: "cut", count: max(0, pieces.count - 1)), headline: headline)

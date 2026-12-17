@@ -15,6 +15,7 @@ nonisolated enum MiniWizardMemory {
         case introBumper, outroBumper, watermarkOverlay, watermarkOpacity, transition, look
         case removeFillerWords, muteSourceAudio, music, musicTrack, settingsTab, dub, dubLanguage, dubLanguages, dubLanguagesFrom, lipSync
         case overlayTextLanguage
+        case speakerCaptionStyles, aiModels, textAvoidance
     }
 
     static func key(for field: Field, profileName: String) -> String {

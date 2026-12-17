@@ -412,6 +412,17 @@ actor Database {
         UNIQUE(project_id, video_id)
     );
 
+    -- Faces seen in a source video over time, for text to keep clear of
+    -- (docs/Text-Avoidance-Plan.md). A cache of this Mac's own measurement,
+    -- keyed to the file's fingerprint; never synced.
+    CREATE TABLE IF NOT EXISTS source_faces (
+        video_id INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+        fingerprint TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        track_json TEXT NOT NULL,
+        updated_at TEXT DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS timelines (
         id INTEGER PRIMARY KEY,
         project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -1017,6 +1028,11 @@ actor Database {
         // Before `migrate`, so the sync triggers it builds name the column.
         if try !connection.columnNames(of: "voice_takes").contains("drive_file_id") {
             try connection.execute("ALTER TABLE voice_takes ADD COLUMN drive_file_id TEXT")
+        }
+        // Nano step 4: the languages the user left out of this reel (JSON
+        // list of NanoLanguagePick keys); NULL is every language. Never synced.
+        if try !connection.columnNames(of: "neo_reels").contains("skipped_languages") {
+            try connection.execute("ALTER TABLE neo_reels ADD COLUMN skipped_languages TEXT")
         }
         if try !connection.columnNames(of: "fight_correction_originals").contains("siblings_json") {
             try connection.execute("ALTER TABLE fight_correction_originals ADD COLUMN siblings_json TEXT")

@@ -366,7 +366,7 @@ extension AppStore {
 
     /// Mine a video's transcript for its most quotable self-contained
     /// moments. Throws a friendly error when the video has no transcript.
-    func findSoundbites(in video: VideoRecord, provider: String?, model: String?,
+    func findSoundbites(in video: VideoRecord, provider: String?, model: String?, direction: String? = nil,
                         log: @escaping @Sendable (String) -> Void) async throws
         -> AIOutcome<[SoundbiteFinder.Soundbite]> {
         guard let database else { throw AIError.notConfigured("No profile is open.") }
@@ -375,7 +375,7 @@ extension AppStore {
         guard !transcript.isEmpty else {
             throw AIError.notConfigured("\(video.filename) has no transcript yet — run Transcribe on it first.")
         }
-        let prompt = SoundbiteFinder.prompt(video: video, transcript: transcript)
+        let prompt = SoundbiteFinder.prompt(video: video, transcript: transcript, direction: direction)
         let response = try await ai.call(prompt: prompt, task: .soundbites,
                                          model: model, provider: provider,
                                          timeout: 180, log: log)

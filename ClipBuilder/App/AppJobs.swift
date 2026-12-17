@@ -180,6 +180,7 @@ nonisolated enum AppJobResult: Equatable, Sendable {
     var needsReview: Bool {
         switch self {
         case .sceneSearch, .imageSearch, .trim, .generateRequest, .generatedImage: false
+        case .roughCut(let review): review.inline != true
         default: true
         }
     }

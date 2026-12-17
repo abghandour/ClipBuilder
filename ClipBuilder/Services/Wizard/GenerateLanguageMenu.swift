@@ -29,8 +29,8 @@ nonisolated enum GenerateLanguageMenu {
     }
 
     /// The targets a dub-on Generate makes: the original, then each dub.
-    static func targets(dubLanguages: [String]) -> [LanguageTarget] {
-        LanguageTarget.ordered([.native] + LanguageTarget.cleaned(dubLanguages).map { .dub($0) })
+    static func targets(dubLanguages: [String], includesOriginal: Bool = true) -> [LanguageTarget] {
+        LanguageTarget.ordered((includesOriginal ? [.native] : []) + LanguageTarget.cleaned(dubLanguages).map { .dub($0) })
     }
 
     /// One video's state of `target`: the spoken language for the original
@@ -83,9 +83,9 @@ nonisolated enum GenerateLanguageMenu {
     /// reviewed; "Spanish — not reviewed"; "Arabic — not translated yet";
     /// with several videos, "Spanish — not reviewed in 2 of 5 videos".
     /// `states` nil (not read yet) shows the names alone.
-    static func items(dubLanguages: [String], videoIDs: [Int64], states: States?) -> [Item] {
+    static func items(dubLanguages: [String], includesOriginal: Bool = true, videoIDs: [Int64], states: States?) -> [Item] {
         let spoken = states.flatMap { spokenName(videoIDs: videoIDs, states: $0) }
-        return targets(dubLanguages: dubLanguages).map { target in
+        return targets(dubLanguages: dubLanguages, includesOriginal: includesOriginal).map { target in
             let original = !target.isDub
             let name = original ? (spoken.map { "\($0) (original)" } ?? "Original") : target.label
             guard let states, !videoIDs.isEmpty else {

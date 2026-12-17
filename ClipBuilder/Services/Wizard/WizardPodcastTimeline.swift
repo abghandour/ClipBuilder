@@ -45,8 +45,19 @@ nonisolated enum WizardPodcastTimeline {
         let tagText = options.usesNameTags
             ? try await database.tagText(field: profile.tagStyle(id: options.nameTagStyleID).description.field) : [:]
         let imageAspects = await TextOverlayRenderer.tagImageAspects(profile.tagStyle(id: options.nameTagStyleID))
-        let layoutScenes = options.requestedFraming.subject == .layout && options.useBRoll
-            ? try await database.fetchScenes(projectID: options.projectID, scope: .active, includeExcluded: false) : []
+        var layoutScenes: [SceneRecord] = []
+        if options.requestedFraming.subject == .layout, options.useBRoll || options.placedBRoll == true {
+            // Placed B-roll may be any scene the B-roll sheet offers (excluded
+            // ones too), or a whole video, read through its stand-in scene.
+            layoutScenes = try await database.fetchScenes(projectID: options.projectID, scope: .active,
+                                                          includeExcluded: options.placedBRoll == true)
+            let wholeVideos = Set(plan.clips.flatMap { ($0.brollCuts ?? []).filter { $0.sceneID == 0 }.compactMap(\.videoID) })
+            for id in wholeVideos.sorted() {
+                if let video = try await database.video(id: id), let standIn = RecipeSnapshotScenes.standIn(for: video) {
+                    layoutScenes.append(standIn)
+                }
+            }
+        }
         return await cutDocuments(plan: plan, sceneMap: sceneMap, options: options,
             videos: videos, turns: turns, rosters: rosters, sentenceEnds: sentenceEnds, layouts: ScreenCropStore.all(), brollScenes: layoutScenes, people: people, tagText: tagText,
             captionStyle: captionStyle, profile: profile, imageAspects: imageAspects, log: log)
@@ -79,16 +90,20 @@ nonisolated enum WizardPodcastTimeline {
                   subject == .layout || (recipe.capabilities.podcastFraming && scene.tags.contains("podcast")) else { continue }
             let allScenes = brollScenes + Array(sceneMap.values)
             var cuts: [PodcastHighlightBRollPlanner.Cut] = []
-            if subject == .layout, options.useBRoll {
+            // B-roll placed by hand (Nano) is kept under a layout too; only
+            // the app's own picks need B-roll switched on.
+            if subject == .layout, options.useBRoll || options.placedBRoll == true {
                 if let stored = clip.brollCuts {
                     cuts = stored.compactMap { cut in
-                        guard let scene = allScenes.first(where: { $0.id == cut.sceneID }) else { return nil }
+                        // A whole video's stand-in scene has the video's id, negated.
+                        let sceneID = cut.sceneID == 0 ? cut.videoID.map { -$0 } ?? 0 : cut.sceneID
+                        guard let scene = allScenes.first(where: { $0.id == sceneID }) else { return nil }
                         let lower = max(clip.start, cut.start), upper = min(clip.end, cut.end)
                         guard upper > lower else { return nil }
                         return .init(source: .scene(scene.id), sourceStart: scene.startTime + cut.sceneOffset + lower - cut.start,
                             start: lower - clip.start, duration: upper - lower, reason: cut.reason)
                     }
-                } else {
+                } else if options.useBRoll {
                     let candidate = HighlightCandidate(sourceStart: clip.start, sourceEnd: clip.end,
                         title: "Layout", reason: "", score: 0, kind: .whole, speakerKeys: [])
                     let sources = PodcastHighlightBRollPlanner.sources(videoID: video.id, range: clip.start...clip.end,
