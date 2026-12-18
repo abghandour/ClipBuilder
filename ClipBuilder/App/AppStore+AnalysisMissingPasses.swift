@@ -101,7 +101,16 @@ extension AppStore {
                         let chapters = PodcastAnalysisService.chapters(
                             topics: (try? await database.fetchTopicRanges(videoID: video.id)) ?? [], exchanges: outcome.exchanges)
                         for (tag, spans) in PodcastAnalysisService.chapterTagRanges(chapters) { ranges[tag, default: []].append(contentsOf: spans) }
-                        try await database.addAnalysisExchanges(run: run, ranges: ranges)
+                        try Task.checkCancellation()
+                        guard generation == profileGeneration else { throw CancellationError() }
+                        analysisStage = "finding inserted footage"
+                        let inserts = try await PodcastInserts.find(url: video.url, duration: video.duration,
+                                                                    log: logSink(\.analysisLog))
+                        try Task.checkCancellation()
+                        guard generation == profileGeneration else { throw CancellationError() }
+                        // The batch may already hold scenes (an earlier exchanges
+                        // attempt): inserts are matched against them in the write.
+                        try await database.addAnalysisExchanges(run: run, ranges: ranges, inserts: inserts)
                         try await PodcastAnalysisService.saveExchangeScenes(
                             runID: run.id, video: current, database: database,
                             exchanges: outcome.exchanges, chapters: chapters, turns: turns,

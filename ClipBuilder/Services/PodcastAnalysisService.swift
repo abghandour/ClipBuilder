@@ -36,6 +36,9 @@ actor PodcastAnalysisService {
         // exchange grouping are the model calls worth not repeating (the
         // transcript is cached on disk and the rest is local).
         var state = checkpointing?.resume ?? AnalysisCheckpoint.PodcastState()
+        // Footage edited into the recording needs only the picture: it is
+        // read alongside everything below and becomes its own B-roll scenes.
+        async let insertPass = PodcastInserts.find(url: video.url, duration: video.duration, log: log)
         progress(0.03, "transcribing podcast")
         let transcript = try await transcription.transcribePodcast(
             video: video, database: database, languageCode: languageCode, log: log)
@@ -176,6 +179,12 @@ actor PodcastAnalysisService {
         if !chapters.isEmpty {
             log("Chapters: \(chapters.count) from the topic analysis, each holding two or more exchanges")
         }
+        progress(0.95, "finding inserted footage")
+        let inserts = try await insertPass
+        // A finished search hands back its result even after a stop.
+        try Task.checkCancellation()
+        tagRanges["b-roll", default: []] += PodcastInserts.distinct(inserts, from: tagRanges.values.flatMap { $0 })
+            .map { ($0.lowerBound, $0.upperBound) }
         let runID = try await database.saveAnalysis(
             videoID: video.id, runName: runName,
             instructions: "Transcript-first podcast analysis; whole question-and-answer exchanges",
@@ -1228,16 +1237,23 @@ actor PodcastVisualAnalyzer {
     /// of the app uses.
     @concurrent
     static func faceSamples(_ jpeg: Data) async -> [FaceSample] {
-        guard let permit = try? await MediaWorkScheduler.current.acquire(.vision) else { return [] }
+        await faceSamplesIfRead(jpeg) ?? []
+    }
+
+    /// The faces, or nil when the frame could not be read (no decode, a
+    /// Vision error, a stop): "no face" and "not looked at" differ for a
+    /// caller that reads a missing face as a sign.
+    @concurrent
+    static func faceSamplesIfRead(_ jpeg: Data) async -> [FaceSample]? {
+        guard let permit = try? await MediaWorkScheduler.current.acquire(.vision) else { return nil }
         defer { withExtendedLifetime(permit) {} }
-        guard !Task.isCancelled else { return [] }
+        guard !Task.isCancelled else { return nil }
         guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return [] }
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         let request = DetectFaceLandmarksRequest(.revision3)
         let timing = PerfSignpost.begin("Vision", metadata: "podcast face landmarks")
         defer { PerfSignpost.end(timing) }
-        let observations = (try? await request.perform(on: image)) ?? []
-        guard !Task.isCancelled else { return [] }
+        guard let observations = try? await request.perform(on: image), !Task.isCancelled else { return nil }
         return observations.map { face in
             let rect = face.boundingBox.cgRect
             let box = CGRect(x: rect.minX, y: 1 - rect.maxY, width: rect.width, height: rect.height)

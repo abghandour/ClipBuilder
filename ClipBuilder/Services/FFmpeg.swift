@@ -310,20 +310,24 @@ nonisolated enum FFmpeg {
 
     /// Timestamps (seconds) where the scene-change detector fires — objective
     /// cut positions used as ground truth for reel template analysis. A
-    /// hardware-decode failure retries in software.
+    /// hardware-decode failure retries in software. `width` scales frames
+    /// down before the detector compares them: a long 4K source is decoded
+    /// either way, but the comparison then costs a fraction.
     static func sceneChangeTimestamps(of url: URL, threshold: Double = sceneChangeThreshold,
-                                      timeout: TimeInterval = 300, hardware: Bool = true) async throws -> [Double] {
+                                      timeout: TimeInterval = 300, hardware: Bool = true,
+                                      width: Int? = nil) async throws -> [Double] {
         let hardware = hardware && !hardwareDecodeArguments.isEmpty
+        let scale = width.map { "scale=\($0):-2," } ?? ""
         let result = try await ProcessRunner.run(
             executable: ffmpegURL(),
             arguments: decodeArguments(hardware: hardware) + ["-hide_banner", "-i", url.path,
-                        "-vf", "select='gt(scene,\(threshold))',showinfo",
+                        "-vf", "\(scale)select='gt(scene,\(threshold))',showinfo",
                         "-an", "-f", "null", "-"],
             timeout: timeout, mediaResource: .decoding)
         guard result.exitCode == 0 else {
             if hardware {
                 try Task.checkCancellation()
-                return try await sceneChangeTimestamps(of: url, threshold: threshold, timeout: timeout, hardware: false)
+                return try await sceneChangeTimestamps(of: url, threshold: threshold, timeout: timeout, hardware: false, width: width)
             }
             throw FFmpegError.commandFailed(tool: "ffmpeg scene detection",
                                             exitCode: result.exitCode, stderr: result.stderrText)
