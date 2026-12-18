@@ -21,6 +21,8 @@ struct InstagramRecipeImportTests {
         /// Seconds into the reel for hook, words, signature and end.
         var frames: [(String, Double)]
         var settings: [String: JSONSetting]
+        /// Further kinds it is offered for (a podcast recording cut as an interview reel).
+        var alsoKinds: [String] = []
     }
 
     static let pgCapsID = UUID(uuidString: "6C1B0E52-8E3A-4F1B-9C2D-7A55C0D1E901")!
@@ -173,6 +175,8 @@ struct InstagramRecipeImportTests {
             "PG Logo Fade": ##"{"texts":[],"images":[\##(image(fade, x: 0.5, y: 0.85, w: 1.0)),\##(image(logo, x: 0.5, y: 0.855, w: 0.49))]}"##,
             "PG Logo Small Top": ##"{"texts":[],"images":[\##(image(logo, x: 0.5, y: 0.089, w: 0.2))]}"##,
             "Hook Headline": ##"{"images":[],"texts":[{"text":"PRATES SAYS ROUND\nHE WILL KO MAKHACHEV","dynamic":true,"fontfamily":"Bebas Neue","fontsize":104,"fontcolor":"#ffffff","alignment":"center","position":"top","x_frac":0.5,"y_frac":0.145,"w_frac":0.74,"h_frac":0.13,"start_time":0,"end_time":3,"unbounded":true,"trans_in":"cut","trans_out":"cut","box_opacity":0,\##(shadow)}]}"##,
+            // The Chris Taco reel: two lines just under the seam of a guest-over-host split.
+            "Seam Headline": ##"{"images":[],"texts":[{"text":"UFC CHRIS TACO HAS SOMETHING\nTO SAY ABOUT CHARLES OLIVEIRA","dynamic":true,"fontfamily":"Bebas Neue","fontsize":78,"fontcolor":"#ffffff","alignment":"center","position":"middle","x_frac":0.5,"y_frac":0.648,"w_frac":0.8,"h_frac":0.1,"start_time":0,"end_time":4.2,"unbounded":true,"trans_in":"cut","trans_out":"cut","box_opacity":0,\##(shadow)}]}"##,
             "Lesson Title": ##"{"images":[],"texts":[{"text":"ANDRÉ DIDA ENSINA\nFINTA DE QUEDA\nCOM OVERHAND","dynamic":true,"fontfamily":"Montserrat","bold":true,"fontsize":80,"fontcolor":"#ffffff","alignment":"center","position":"bottom","x_frac":0.5,"y_frac":0.73,"w_frac":0.8,"h_frac":0.15,"start_time":0,"end_time":3.5,"unbounded":false,"trans_in":"cut","trans_out":"fade","box_opacity":0,\##(shadow)}]}"##,
             "Quote Headline": ##"{"images":[],"texts":[{"text":"BOXING\nPAYS\nBETTER","dynamic":true,"fontfamily":"Next Sphere","bold":true,"fontsize":150,"fontcolor":"#ffffff","alignment":"left","position":"middle","x_frac":0.49,"y_frac":0.58,"w_frac":0.8,"h_frac":0.3,"start_time":0,"end_time":3,"unbounded":false,"trans_in":"fade","trans_out":"fade","box_opacity":0,\##(shadow)},{"text":"\u201C","fontfamily":"Next Sphere","bold":true,"fontsize":150,"fontcolor":"#E0201B","position":"middle","x_frac":0.055,"y_frac":0.47,"start_time":0,"end_time":3,"unbounded":false,"trans_in":"fade","trans_out":"fade","box_opacity":0},{"text":"\u201D","fontfamily":"Next Sphere","bold":true,"fontsize":150,"fontcolor":"#E0201B","position":"middle","x_frac":0.93,"y_frac":0.7,"start_time":0,"end_time":3,"unbounded":false,"trans_in":"fade","trans_out":"fade","box_opacity":0}]}"##,
         ]
@@ -239,15 +243,32 @@ struct InstagramRecipeImportTests {
                        "targetDurationSeconds": .number(12), "useMusic": .bool(true),
                    ])),
             Source(name: "Hook Title · Kinetic Captions", kind: "Interview", shortcode: "DgOf-5iBrKs",
-                   description: "Opens on Marcello's question under a two-line headline, then the guest's answer full screen with PG Preferred captions: words build in one at a time, the key word large and glowing, red highlights. Like @peacegrappler_podcast's Prates reel.",
+                   description: "Opens on Marcello's question under a two-line Bebas headline at the top for its first 3 s, then the guest's answer full screen with PG Preferred captions: words build in one at a time, the key word large and glowing, red highlights. Like @peacegrappler_podcast's Prates reel.",
                    frames: [("hook", 0.8), ("words", 3), ("signature", 5.5), ("end", 11.5)],
                    settings: common([
-                       "formatPreset": .string("interview"),
-                       "framing": RecipeStarters.framing(Framing(subject: .speakerFocus, speakerShot: .talker)),
+                       // Prates holds the picture through his whole answer: no cut to the listener.
+                       "framing": RecipeStarters.framing(Framing(subject: .speakerFocus, speakerShot: .talker,
+                                                                  talkerMaxShot: TalkerShotPlanning.maxRange.upperBound)),
                        "captionStyleID": .string(pgPreferredID), "includeWatermark": .bool(false), "nameTags": .bool(false), "useBRoll": .bool(false),
-                       "includeHeadline": .bool(true),
+                       // The question first (podcast preset), under the top headline for its 2.9 s.
+                       "formatPreset": .string("podcast"),
+                       "fixedOverlayEnabled": .bool(true), "fixedOverlayTemplate": .string("Hook Headline"),
+                       "fixedOverlayStart": .number(0), "fixedOverlayDuration": .number(2.9),
                        "targetDurationSeconds": .number(13),
-                   ])),
+                   ]), alsoKinds: ["Podcast"]),
+            Source(name: "Remote Interview · Hook Split", kind: "Interview", shortcode: "DgvqgQFBbZ7",
+                   description: "Guest on top, Marcello below, cutting to whoever talks full screen every second or so; a two-line white headline just under the seam for the first 4 s, over the split and the B-roll alike; PG Preferred captions building word by word with red highlights just above the seam; fight and walkout B-roll full frame. Opens on Marcello's question. No name tags, logo or end card. Like @peacegrappler_podcast's Chris Taco reel.",
+                   frames: [("hook", 0.6), ("words", 4.5), ("signature", 5.6), ("end", 15.5)],
+                   settings: common([
+                       "formatPreset": .string("podcast"),
+                       "framing": RecipeStarters.framing(Framing(subject: .layout, layout: "Split", layoutBreaks: true,
+                                                                 layoutBreakSplit: 1.2, layoutBreakFull: 1.2)),
+                       "captionStyleID": .string(pgPreferredID), "captionPosition": .string("custom:0.5,0.47"),
+                       "includeWatermark": .bool(false), "nameTags": .bool(false),
+                       "fixedOverlayEnabled": .bool(true), "fixedOverlayTemplate": .string("Seam Headline"),
+                       "fixedOverlayStart": .number(0), "fixedOverlayDuration": .number(4.2),
+                       "targetDurationSeconds": .number(16),
+                   ]), alsoKinds: ["Podcast"]),
             Source(name: "Technique Lesson", kind: "Training", shortcode: "DeAWLoLyAdx",
                    description: "A coach teaching one move in the gym: a three-line title over the first shot naming the coach and the technique, then the demonstration from several angles with its own sound, no captions, the logo at the bottom. Like @peacegrappler_podcast's André Dida reel.",
                    frames: [("hook", 0.5), ("words", 8), ("signature", 13), ("end", 20)],
@@ -368,9 +389,11 @@ struct InstagramRecipeImportTests {
                                         account: "peacegrappler_podcast",
                                         postedAt: postedAt[source.shortcode].map(Date.init(timeIntervalSince1970:)),
                                         roles: source.frames.map(\.0))
-            recipes.append(VideoRecipe(id: id, name: source.name, kind: source.kind, description: source.description,
-                                       settings: VideoRecipes.recipeFields(source.settings),
-                                       asks: ["targetDurationSeconds"], sourceReel: reel, createdAt: now))
+            var recipe = VideoRecipe(id: id, name: source.name, kind: source.kind, description: source.description,
+                                     settings: VideoRecipes.recipeFields(source.settings),
+                                     asks: ["targetDurationSeconds"], sourceReel: reel, createdAt: now)
+            if !source.alsoKinds.isEmpty { recipe.setKinds([source.kind] + source.alsoKinds) }
+            recipes.append(recipe)
         }
 
         // Replace every recipe; the starter set stays marked as seeded so

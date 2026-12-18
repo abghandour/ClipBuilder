@@ -15,33 +15,117 @@ nonisolated enum SoundbiteFinder {
         var id: Double { start }
     }
 
-    /// Transcript budget per call; interviews fit whole, marathons get the
-    /// opening hours' worth with a log note.
-    static let maxTranscriptChars = 16000
+    /// Transcript budget per call (about 10k tokens): most interviews fit
+    /// whole; a longer one is sampled across its whole length.
+    static let maxTranscriptChars = 40000
+    /// A long transcript is read as this many stretches spread over the video.
+    static let sampleWindows = 12
+
+    /// The transcript lines the model reads. All of them when they fit the
+    /// budget; otherwise the timeline is cut into `windows` equal parts and
+    /// each part gives a run of consecutive lines from its start (a part that
+    /// needs less leaves its share to the later ones), with a marker where
+    /// lines are left out. `sampled` says whether anything was left out.
+    static func transcriptLines(_ rows: [TranscriptRow], budget: Int = maxTranscriptChars,
+                                windows: Int = sampleWindows) -> (lines: [String], sampled: Bool) {
+        let rows = rows.sorted { $0.startTime < $1.startTime }
+        var all = rows.map { String(format: "[%.1f–%.1f] %@", $0.startTime, $0.endTime, $0.text) }
+        guard all.reduce(0, { $0 + $1.count + 1 }) > budget, let first = rows.first else { return (all, false) }
+        let lastEnd = rows.map(\.endTime).max() ?? first.endTime
+        let windows = max(1, windows)
+        let span = max(lastEnd - first.startTime, 0.001)
+        let part = span / Double(windows)
+        // Row indices per part, by start time.
+        var parts = Array(repeating: [Int](), count: windows)
+        for (index, row) in rows.enumerated() {
+            let slot = min(windows - 1, Int((row.startTime - first.startTime) / part))
+            parts[slot].append(index)
+        }
+        var kept: [Int] = []
+        var left = budget
+        for (slot, indices) in parts.enumerated() {
+            let share = left / (windows - slot)
+            var used = 0
+            for index in indices {
+                let cost = all[index].count + 1
+                if used + cost > share {
+                    // A part never comes back empty for one long line: its
+                    // start is cut to the share.
+                    if used == 0, share > 1 {
+                        all[index] = String(all[index].prefix(share - 1))
+                        kept.append(index)
+                        used = share
+                    }
+                    break
+                }
+                kept.append(index)
+                used += cost
+            }
+            left -= used
+        }
+        var lines: [String] = []
+        var previous: Int?
+        for index in kept {
+            if let previous, index > previous + 1 {
+                lines.append(String(format: "[… %.0f–%.0f s left out to fit; the talk goes on …]",
+                                    rows[previous].endTime, rows[index].startTime))
+            }
+            lines.append(all[index])
+            previous = index
+        }
+        if let previous, previous < rows.count - 1 {
+            lines.append(String(format: "[… %.0f–%.0f s left out to fit …]", rows[previous].endTime, lastEnd))
+        }
+        return (lines, true)
+    }
 
     /// `direction`: what the user asked for (a mood or their own words), or nil.
-    static func prompt(video: VideoRecord, transcript: [TranscriptRow], direction: String? = nil) -> String {
-        var lines: [String] = []
-        var used = 0
-        for row in transcript {
-            let line = String(format: "[%.1f–%.1f] %@", row.startTime, row.endTime, row.text)
-            guard used + line.count <= maxTranscriptChars else { break }
-            lines.append(line)
-            used += line.count
-        }
+    /// `target`: the reel's length in seconds, when there is one. `avoiding`:
+    /// stretches already in the reel (Suggest Again), to be replaced by others.
+    static func prompt(video: VideoRecord, transcript: [TranscriptRow], direction: String? = nil,
+                       target: Double? = nil, avoiding: [ClosedRange<Double>] = []) -> String {
+        prompt(video: video, lines: transcriptLines(transcript), direction: direction, target: target, avoiding: avoiding)
+    }
+
+    /// The prompt and whether the transcript was sampled, built off the main actor.
+    @concurrent
+    static func preparedPrompt(video: VideoRecord, transcript: [TranscriptRow], direction: String?,
+                               target: Double?, avoiding: [ClosedRange<Double>]) async -> (prompt: String, sampled: Bool) {
+        let lines = transcriptLines(transcript)
+        return (prompt(video: video, lines: lines, direction: direction, target: target, avoiding: avoiding), lines.sampled)
+    }
+
+    static func prompt(video: VideoRecord, lines transcript: (lines: [String], sampled: Bool), direction: String?,
+                       target: Double?, avoiding: [ClosedRange<Double>]) -> String {
+        let (lines, sampled) = transcript
         return """
         You are mining a \(Int(video.duration))s video's transcript for SOUNDBITES — the short, self-contained spoken moments a short-form reel could be built around: a bold claim, a raw emotion, a sharp insight, a funny line, a quotable answer.
 
-        ## TRANSCRIPT of "\(video.filename)" (each line is [start–end] in seconds)
+        ## TRANSCRIPT of "\(video.filename)" (each line is [start–end] in seconds\(sampled ? "; the video is long, so stretches from across all of it are shown" : ""))
         \(lines.joined(separator: "\n"))
 
-        \(direction.map { "## WHAT THIS REEL IS AFTER\n\($0)\nAmong the moments that fit, still pick the strongest. Never pick a weak moment only because it fits.\n\n" } ?? "")## OUTPUT
-        Pick the 3–5 strongest soundbites. Each must stand on its own without setup, start and end at natural sentence boundaries, and run roughly 5–25 seconds. Return ONLY a JSON object:
+        \(direction.map { "## WHAT THIS REEL IS AFTER\n\($0)\nThis decides the pick: a moment that fits it beats a stronger moment that does not. Among the moments that fit, prefer the strongest.\n\n" } ?? "")\(avoidSection(avoiding))## OUTPUT
+        Pick 5–8 soundbites, RANKED BEST FIRST: the first one is the one you would open the reel with. \(lengthLine(target)) Each must stand on its own without setup and start and end at natural sentence boundaries. Return ONLY a JSON object:
         {"soundbites": [{"start": <seconds>, "end": <seconds>, "quote": "<the words, verbatim from the transcript>", "overlay_line": "<a punchy on-screen caption for it, at most 8 words>", "why": "<at most 12 words on why it lands>"}]}
         Fewer is fine when the material is thin; never invent words the transcript doesn't contain.
         """
     }
 
+    /// The reel's length decides how long each soundbite should be.
+    static func lengthLine(_ target: Double?) -> String {
+        guard let target, target > 0 else { return "Each runs roughly 5–25 seconds." }
+        let seconds = Int(target.rounded())
+        return "The reel runs about \(seconds) seconds, so the best one alone should fill most of it: aim for \(max(4, seconds / 2))–\(max(8, Int(Double(seconds) * 1.2))) seconds each."
+    }
+
+    /// Suggest Again: what the reel holds now, so the model offers something else.
+    static func avoidSection(_ avoiding: [ClosedRange<Double>]) -> String {
+        guard !avoiding.isEmpty else { return "" }
+        let spans = avoiding.map { String(format: "[%.1f–%.1f]", $0.lowerBound, $0.upperBound) }.joined(separator: ", ")
+        return "## ALREADY USED\nThe reel already has \(spans). The user asked for different moments: pick from elsewhere in the transcript, and do not overlap these.\n\n"
+    }
+
+    /// The soundbites in the model's order (best first); sort by `start` to show them in video order.
     static func parse(_ response: String, duration: Double) -> [Soundbite] {
         guard let object = AIResponseParser.jsonObject(from: response),
               let raw = object["soundbites"] as? [[String: Any]] else { return [] }
@@ -59,6 +143,5 @@ nonisolated enum SoundbiteFinder {
                              reason: (entry["why"] as? String)?
                                  .trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
         }
-        .sorted { $0.start < $1.start }
     }
 }

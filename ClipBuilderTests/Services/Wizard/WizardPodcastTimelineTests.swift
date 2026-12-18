@@ -23,6 +23,42 @@ struct WizardPodcastTimelineTests {
         return (video, scene, turns)
     }
 
+    @Test func aFullScreenBreakLateInALongAnswerStillShowsTheTalker() throws {
+        // Bob answers for 18 s: past the talker shot's 8 s limit, a break must
+        // still show Bob, never Ann listening.
+        var (video, _, _) = try source()
+        video.duration = 30
+        var scene = Fixtures.scene(start: 0, end: 20)
+        scene.tags = ["podcast", "podcast-exchange"]
+        let turns = [SpeakerTurn(videoID: 1, start: 0, end: 2, cluster: 0, confidence: 1, personKey: "ann", tile: 0),
+                     SpeakerTurn(videoID: 1, start: 2, end: 20, cluster: 1, confidence: 1, personKey: "bob", tile: 1)]
+        var plan = Fixtures.plan(clips: [Fixtures.planClip(start: 0, end: 20)])
+        plan.framing = .layout
+        var options = WizardOptions()
+        options.formatPreset = "podcast"
+        options.framing = Framing(subject: .layout, layout: "Split", layoutBreaks: true,
+                                  layoutBreakSplit: 1.2, layoutBreakFull: 1.2)
+        let document = try #require(WizardPodcastTimeline.cutDocuments(plan: plan, sceneMap: [1: scene], options: options,
+            videos: [video], turns: [1: turns], layouts: ScreenCropStore.builtIn)[0])
+        let breaks = document.videoTrack.filter { !$0.isCutaway && $0.framingPlan?.area(forTrack: $0.track) == nil }
+        #expect(breaks.contains { $0.startTime > 10 })
+        for piece in breaks where piece.startTime > 2.5 {
+            let path = try #require(piece.cameraPath)
+            #expect(path.allSatisfy { $0.x >= 0.5 }, "break at \(piece.startTime) frames Ann's feed")
+        }
+    }
+
+    @Test func cutawaysInsideCutDocumentsAreBakedIntoTheCut() {
+        var cutaway = TimelineClip()
+        cutaway.role = .cutaway
+        var main = TimelineClip()
+        main.track = 0
+        var cut = TimelineDocument()
+        cut.videoTrack = [main, cutaway]
+        let baked = WizardEngine.bakedCutaways(in: [0: cut, 1: TimelineDocument()])
+        #expect(baked == [cutaway.originKey])
+    }
+
     @Test func cutsHaveOneTrackPerAreaAndKeepExactTiming() throws {
         let (video, scene, turns) = try source()
         let ranges = [0.13...2.87, 3.12...6.34, 7.21...9.98]

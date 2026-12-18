@@ -14,7 +14,7 @@ nonisolated enum PodcastRecipeTimeline {
         let builder = BuilderTimelineModel(mode: .transient)
         builder.document.renderSettings = settings
         let duration = range.upperBound - range.lowerBound
-        let tiles = CropRecipePlanner.tiles(video: video, roster: roster)
+        let tiles = CropRecipePlanner.tiles(video: video, roster: roster, range: range)
         var context = FramingContext(video: video, range: range, canvasAspect: settings.aspectRatio,
             roster: roster, turns: turns, storedPath: sourceScene?.centerStagePath,
             layouts: layouts, hasBRoll: hasBRoll, chosenSubject: subject)

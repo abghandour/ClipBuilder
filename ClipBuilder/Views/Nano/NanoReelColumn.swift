@@ -93,6 +93,7 @@ private struct NanoPassagePanel: View {
                                 help: "Let the AI pick passages that fit the recipe's length. The menu sets the mood, or Prompt… says what to look for. Undo brings the previous ones back.",
                                 run: { store.nanoSuggestPassages(direction: $0) })
                             .disabled(nano.draftKey == nil || nano.content.rows.isEmpty)
+                            MiniModelButton(tasks: [AITask.soundbites.rawValue])
                         }
                     }
                 }

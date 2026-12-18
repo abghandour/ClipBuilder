@@ -50,7 +50,7 @@ struct CropRecipePlannerTests {
         let plan = try CropRecipePlanner.plan(CropRecipe(kind: .vip), video: video, range: 0...10,
             turns: turns, roster: roster(["guest"]), layouts: [], canvasAspect: 9.0 / 16)
         #expect(plan.layout.isFullScreen)
-        #expect(plan.slots.first?.region?.xFrac == 0.5)
+        #expect(plan.slots.first?.region?.xFrac == 0.5 + FeedSeams.inset)
         #expect(plan.slots.first?.talking == [4...10])
         #expect(plan.notes.isEmpty)
         #expect(CropRecipeSubject(token: "vip") == .vip)

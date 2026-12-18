@@ -12,7 +12,7 @@ enum PodcastHighlightTimeline {
         let builder = BuilderTimelineModel(mode: .transient)
         let sourceScene = scenes.filter { $0.videoID == video.id && $0.startTime <= candidate.sourceStart && $0.endTime >= candidate.sourceEnd }
             .min { $0.duration < $1.duration }
-        let tiles = CropRecipePlanner.tiles(video: video, roster: roster)
+        let tiles = CropRecipePlanner.tiles(video: video, roster: roster, range: candidate.sourceRange)
         let sources = PodcastHighlightBRollPlanner.sources(videoID: video.id, range: candidate.sourceRange,
             speakerKeys: candidate.speakerKeys, turns: turns, roster: roster, scenes: scenes, segments: segments, people: people)
         // VIP focus without B-roll really set keeps the VIP on screen: no
@@ -36,7 +36,7 @@ enum PodcastHighlightTimeline {
         return builder.document
     }
 
-    static func add(cuts: [PodcastHighlightBRollPlanner.Cut], to builder: BuilderTimelineModel,
+    nonisolated static func add(cuts: [PodcastHighlightBRollPlanner.Cut], to builder: BuilderTimelineModel,
                     video: VideoRecord, tiles: [PodcastTile], scenes: [SceneRecord], offset: Double = 0,
                     roster: [VideoPersonRecord] = [], log: @Sendable (String) -> Void) {
         for cut in cuts {

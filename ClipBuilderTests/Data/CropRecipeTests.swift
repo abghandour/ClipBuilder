@@ -100,7 +100,8 @@ struct CropRecipeTests {
         // Still cells track inside their feed; without tracking they are fixed crops.
         #expect(plan.slots.allSatisfy { $0.region != nil && $0.window == nil && $0.path == nil })
         #expect(plan.slots[0].talking == [0...3, 8...10] && plan.slots[3].talking.isEmpty)
-        #expect(plan.slots[1].region == FreeCropRect(xFrac: 0.5, yFrac: 0, wFrac: 0.5, hFrac: 0.5))
+        // The cell, kept clear of its neighbours by the seam margin (FeedSeams.inset).
+        #expect(plan.slots[1].region == FreeCropRect(xFrac: 0.51, yFrac: 0, wFrac: 0.49, hFrac: 0.49))
         var fixed = CropRecipe(kind: .grid); fixed.tracking = false
         let still = try CropRecipePlanner.plan(fixed, video: Self.video(), turns: Self.turns, roster: [],
                                                layouts: ScreenCropStore.builtIn, canvasAspect: 9.0 / 16.0)
@@ -138,7 +139,8 @@ struct CropRecipeTests {
         let face = try #require(tiles[3].faceCenter)
         let focus = try #require(slot.focus)
         #expect(focus.x == face.x && focus.y == face.y)
-        #expect(slot.region == FreeCropRect(xFrac: 0.5, yFrac: 0.55, wFrac: 0.5, hFrac: 0.4))
+        // The picture box, its left edge clear of the neighbouring feed.
+        #expect(slot.region == FreeCropRect(xFrac: 0.51, yFrac: 0.55, wFrac: 0.49, hFrac: 0.4))
         #expect(slot.window == nil && slot.path == nil)
         #expect(plan.slots[0].focus == nil)
         var changed = slot
@@ -165,7 +167,7 @@ struct CropRecipeTests {
         #expect(rest.layout.name == "Talker + 3" && rest.slots.map(\.subject) == [.talker, .others(1), .others(2), .others(3)])
         let talker = try #require(rest.slots[0].path)
         #expect(talker.map(\.t) == [0, 2.99, 3, 5.99, 6, 7.99, 8, 10])
-        #expect(talker[0].x == talker[6].x && talker[2].x > 0.5 && talker[4].y == 0.5)
+        #expect(talker[0].x == talker[6].x && talker[2].x > 0.5 && talker[4].y == 0.51)
         #expect(rest.slots[0].talking == [0...10], "the talker's cell always shows the talker")
         // "Other 1" shows feed 1 while feed 0 talks and feed 0 otherwise: two cuts, not three.
         let other = try #require(rest.slots[1].path)
@@ -183,7 +185,7 @@ struct CropRecipeTests {
                                               roster: [], layouts: ScreenCropStore.builtIn, canvasAspect: 9.0 / 16.0)
         #expect(full.layout.isFullScreen && full.slots.count == 1 && full.slots[0].window == nil)
         let path = try #require(full.slots[0].path)
-        #expect(abs(path[0].w - 0.5 * 0.5625 / (16.0 / 9.0)) < 1e-3 && path[0].h == 0.5)
+        #expect(abs(path[0].w - 0.49 * 0.5625 / (16.0 / 9.0)) < 1e-3 && path[0].h == 0.49)
         #expect(full.notes.contains { $0.contains("not outlined") })
 
         // A scene of the file: keyframes count from the scene's start, spans stay in source seconds.
@@ -197,7 +199,7 @@ struct CropRecipeTests {
         custom.slots = [.person("bob"), .recent(1)]
         let picked = try CropRecipePlanner.plan(custom, video: Self.video(), turns: Self.turns, roster: [],
                                                 layouts: ScreenCropStore.builtIn, canvasAspect: 9.0 / 16.0)
-        #expect(picked.slots[0].region?.xFrac == 0.5 && picked.slots[0].talking == [3...6])
+        #expect(picked.slots[0].region?.xFrac == 0.51 && picked.slots[0].talking == [3...6])
         #expect(picked.slots[1].path != nil)
     }
 

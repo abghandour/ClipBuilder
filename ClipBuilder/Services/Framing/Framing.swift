@@ -33,6 +33,12 @@ nonisolated struct Framing: Codable, Hashable, Sendable {
     /// (nil: 8 s) and the shortest any shot lasts (nil: 2 s).
     var talkerMaxShot: Double?
     var talkerMinShot: Double?
+    /// Layout with full-screen breaks (`LayoutBreaks`): the layout holds
+    /// `layoutBreakSplit` seconds (nil: 2 s), then the talker fills the frame
+    /// for up to `layoutBreakFull` seconds (nil: 1.2 s). Nil is off.
+    var layoutBreaks: Bool?
+    var layoutBreakSplit: Double?
+    var layoutBreakFull: Double?
 
     /// The shots Speaker focus can be told to use, in menu order. VIP focus
     /// (`.interview`) left the menu on November 6, 2026; a stored choice of
@@ -99,6 +105,9 @@ nonisolated struct Framing: Codable, Hashable, Sendable {
         case speakerShot = "speaker_shot"
         case talkerMaxShot = "talker_max_shot"
         case talkerMinShot = "talker_min_shot"
+        case layoutBreaks = "layout_breaks"
+        case layoutBreakSplit = "layout_break_split"
+        case layoutBreakFull = "layout_break_full"
     }
 
     init(subject: Subject = .auto, pullBack: Double = 0, moves: Moves = .smooth,
@@ -106,7 +115,8 @@ nonisolated struct Framing: Codable, Hashable, Sendable {
          focusFrame: FreeCropRect? = nil, lockAspect: Bool? = nil, people: People? = nil, vips: [String]? = nil,
          layout: String? = nil, sourceRoles: [String: String]? = nil, speakerShot: CropRecipe.Kind? = nil,
          steady: Bool? = nil, vipShow: Double? = nil, vipStretch: Double? = nil, vipSentences: Bool? = nil,
-         talkerMaxShot: Double? = nil, talkerMinShot: Double? = nil) {
+         talkerMaxShot: Double? = nil, talkerMinShot: Double? = nil,
+         layoutBreaks: Bool? = nil, layoutBreakSplit: Double? = nil, layoutBreakFull: Double? = nil) {
         self.subject = subject
         self.pullBack = pullBack
         self.moves = moves
@@ -126,6 +136,9 @@ nonisolated struct Framing: Codable, Hashable, Sendable {
         self.vipSentences = vipSentences
         self.talkerMaxShot = talkerMaxShot
         self.talkerMinShot = talkerMinShot
+        self.layoutBreaks = layoutBreaks
+        self.layoutBreakSplit = layoutBreakSplit
+        self.layoutBreakFull = layoutBreakFull
     }
 
     init(from decoder: Decoder) throws {
@@ -149,6 +162,9 @@ nonisolated struct Framing: Codable, Hashable, Sendable {
         vipSentences = try c.decodeIfPresent(Bool.self, forKey: .vipSentences)
         talkerMaxShot = try c.decodeIfPresent(Double.self, forKey: .talkerMaxShot)
         talkerMinShot = try c.decodeIfPresent(Double.self, forKey: .talkerMinShot)
+        layoutBreaks = try c.decodeIfPresent(Bool.self, forKey: .layoutBreaks)
+        layoutBreakSplit = try c.decodeIfPresent(Double.self, forKey: .layoutBreakSplit)
+        layoutBreakFull = try c.decodeIfPresent(Double.self, forKey: .layoutBreakFull)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -173,6 +189,9 @@ nonisolated struct Framing: Codable, Hashable, Sendable {
         try c.encodeIfPresent(vipSentences, forKey: .vipSentences)
         try c.encodeIfPresent(talkerMaxShot, forKey: .talkerMaxShot)
         try c.encodeIfPresent(talkerMinShot, forKey: .talkerMinShot)
+        try c.encodeIfPresent(layoutBreaks, forKey: .layoutBreaks)
+        try c.encodeIfPresent(layoutBreakSplit, forKey: .layoutBreakSplit)
+        try c.encodeIfPresent(layoutBreakFull, forKey: .layoutBreakFull)
     }
 
     /// One scalar for AppStorage, Express memory and the shared preset catalog.

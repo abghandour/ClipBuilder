@@ -451,6 +451,7 @@ actor AIService {
                                                   prompt: prompt, frames: candidateFrames, video: candidateVideo,
                                                   timeout: candidateTimeout,
                                                   webAccess: webAccess,
+                                                  thinkingBudget: AITask(rawValue: task)?.claudeThinkingBudget,
                                                   maximumRetries: maximumAttempts.map { max(0, $0 - 1) } ?? 2, emit: emit)
                 // The candidate that answered is the provenance — a
                 // prediction made before the call would misattribute
@@ -493,7 +494,7 @@ actor AIService {
 
     private func callProvider(key: String, model: String?, prompt: String,
                               frames: [AIFrame]?, video: URL? = nil, timeout: TimeInterval,
-                              webAccess: Bool = false, maximumRetries: Int = 2,
+                              webAccess: Bool = false, thinkingBudget: Int? = nil, maximumRetries: Int = 2,
                               emit: @escaping @Sendable (String) -> Void) async throws -> String {
         guard let provider = AICatalog.provider(key) else {
             throw AIError.notConfigured("Unknown AI provider: \(key)")
@@ -516,7 +517,8 @@ actor AIService {
         switch key {
         case "claude":
             return try await callClaude(binary: binary, prompt: prompt, frames: effectiveFrames,
-                                        model: model, timeout: timeout, webAccess: webAccess, maxRetries: maximumRetries, log: emit)
+                                        model: model, timeout: timeout, webAccess: webAccess,
+                                        thinkingBudget: thinkingBudget, maxRetries: maximumRetries, log: emit)
         case "gemini":
             // Gemini is video-native: hand it the actual file (motion,
             // impact, audio) instead of sampled stills when one is offered.
@@ -553,7 +555,8 @@ actor AIService {
     // MARK: - Claude (stream-json protocol)
 
     private func callClaude(binary: URL, prompt: String, frames: [AIFrame]?,
-                            model: String?, timeout: TimeInterval, webAccess: Bool = false, maxRetries: Int = 2,
+                            model: String?, timeout: TimeInterval, webAccess: Bool = false,
+                            thinkingBudget: Int? = nil, maxRetries: Int = 2,
                             log: @Sendable (String) -> Void) async throws -> String {
         var preparation = PerfSignpost.begin("AIInput", metadata: "claude")
         defer { PerfSignpost.end(preparation) }
@@ -588,6 +591,8 @@ actor AIService {
         // the reel plan is the run's brain, and thinking depth shows there.
         var environment = ClaudeCLIIsolation.environment
         if model?.contains("fable") == true { environment["MAX_THINKING_TOKENS"] = "31999" }
+        // A task that caps thinking (AITask.claudeThinkingBudget) wins: there the wait matters more.
+        if let thinkingBudget { environment["MAX_THINKING_TOKENS"] = String(thinkingBudget) }
 
         PerfSignpost.end(preparation)
         preparation = nil

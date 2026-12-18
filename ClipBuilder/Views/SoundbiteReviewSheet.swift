@@ -11,7 +11,7 @@ struct SoundbiteReviewSheet: View {
     @State private var isSaving = false
 
     var body: some View {
-        results(soundbites)
+        results(soundbites.sorted { $0.start < $1.start })
             .frame(minWidth: 520, idealWidth: 580, minHeight: 300, idealHeight: 440)
             .modalCloseButton { dismiss() }
     }

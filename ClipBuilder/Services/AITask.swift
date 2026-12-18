@@ -171,4 +171,16 @@ nonisolated enum AITask: String, CaseIterable, Sendable, Codable {
 
     /// Human label from the catalog, falling back to the key.
     var label: String { AICatalog.taskLabels[rawValue] ?? rawValue }
+
+    /// A cap on Claude's extended thinking for a task where waiting matters
+    /// more than depth; nil keeps the CLI's default (or Fable's maximum).
+    /// Soundbites: by default Haiku 4.5 thought 8–10k tokens on a 22-minute
+    /// interview (75 s); 2,000 answers in about 16 s and still ranks and sizes
+    /// its picks, which thinking off did not (measured 2026-12-17).
+    var claudeThinkingBudget: Int? {
+        switch self {
+        case .soundbites: 2000
+        default: nil
+        }
+    }
 }

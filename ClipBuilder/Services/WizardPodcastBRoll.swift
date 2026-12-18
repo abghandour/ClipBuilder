@@ -68,7 +68,11 @@ nonisolated enum WizardPodcastBRoll {
         guard options.requestsBRollBreaks else { return document }
         // Generated brand cards have new paths in every version and cannot
         // supply B-roll sentences; they must not invalidate the source cache.
-        let main = document.videoTrack.filter { $0.track == 0 && !$0.isCutaway && !$0.bumper && $0.sceneID != nil && $0.framingPlan?.isComposed != true }
+        // A layout cut's full-screen breaks are slices of that cut (same
+        // origin): its B-roll was settled with the layout, not here.
+        let layoutCuts = Set(document.videoTrack.filter { $0.framingPlan?.isComposed == true }.map(\.originKey))
+        let main = document.videoTrack.filter { $0.track == 0 && !$0.isCutaway && !$0.bumper && $0.sceneID != nil
+            && $0.framingPlan?.isComposed != true && !layoutCuts.contains($0.originKey) }
             .sorted { $0.startTime < $1.startTime }
         let key = Key(spans: main.map {
             Key.SourceSpan(sceneID: $0.sceneID, file: $0.videoFile, start: $0.sourceStart, end: $0.sourceEnd,

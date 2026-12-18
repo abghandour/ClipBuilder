@@ -181,7 +181,8 @@ struct InterviewFocusRecipeTests {
         // 2 s into the question, cutaways to the host at 18 and 28: the camera
         // tracks the person inside each feed, so the recording camera's moves are absorbed.
         #expect(spans.map(\.start) == [0, 3, 5, 18, 20, 28, 30] && spans.last?.end == 40)
-        #expect(spans.map { $0.region.xFrac } == [0, 0.5, 0, 0.5, 0, 0.5, 0] && spans.allSatisfy { $0.region.wFrac == 0.5 })
+        // Each feed up to the seam margin (FeedSeams.inset) on its inner edge.
+        #expect(spans.map { $0.region.xFrac } == [0, 0.51, 0, 0.51, 0, 0.51, 0] && spans.allSatisfy { $0.region.wFrac == 0.49 })
         #expect(spans.allSatisfy { $0.focus != nil }, "each span seeds the camera on the person's face")
         // Off: the same recording keeps its fixed crops.
         recipe.steady = nil

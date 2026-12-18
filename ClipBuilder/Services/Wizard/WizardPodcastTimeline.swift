@@ -41,6 +41,20 @@ nonisolated enum WizardPodcastTimeline {
                     cuts: options.requestedFraming.moves == .cuts, log: log)
             }
         }
+        // Where the feeds really meet in each cut: a split is rarely exactly
+        // even and can move during the video, and a crop up to the even
+        // division shows a strip of the neighbouring feed.
+        for id in ids.sorted() {
+            guard let video = videos.first(where: { $0.id == id }),
+                  let tiles = CropRecipePlanner.recordedFeeds(video: video) else { continue }
+            let ranges = plan.clips.filter { sceneMap[$0.sceneID]?.videoID == id && $0.end > $0.start }.map { $0.start...$0.end }
+            let measured = await FeedSeamStore.shared.measure(path: video.url.path, tiles: tiles, ranges: ranges)
+            if measured > 0 {
+                let seams = ranges.flatMap { FeedSeamStore.shared.samples(path: video.url.path, range: $0) }.compactMap(\.found)
+                let shown = Set(seams.map { String(format: "%.1f%%", $0 * 100) }).sorted().joined(separator: ", ")
+                log("Feed seams in \(video.filename): \(shown.isEmpty ? "none found, even division" : shown)")
+            }
+        }
         let people = options.usesNameTags ? try await database.fetchPeople() : []
         let tagText = options.usesNameTags
             ? try await database.tagText(field: profile.tagStyle(id: options.nameTagStyleID).description.field) : [:]
@@ -99,18 +113,25 @@ nonisolated enum WizardPodcastTimeline {
                         let sceneID = cut.sceneID == 0 ? cut.videoID.map { -$0 } ?? 0 : cut.sceneID
                         guard let scene = allScenes.first(where: { $0.id == sceneID }) else { return nil }
                         let lower = max(clip.start, cut.start), upper = min(clip.end, cut.end)
-                        guard upper > lower else { return nil }
+                        // A sliver of overlap would be padded past the cut's end.
+                        guard upper - lower >= 0.1 else { return nil }
                         return .init(source: .scene(scene.id), sourceStart: scene.startTime + cut.sceneOffset + lower - cut.start,
                             start: lower - clip.start, duration: upper - lower, reason: cut.reason)
                     }
                 } else if options.useBRoll {
+                    // A layout with no B-roll cell (Split) already shows every
+                    // feed: a reaction would be dropped, so none is planned
+                    // and the budget goes to footage.
+                    let noBRollCell = !LayoutBreaks.hasBRollArea(name: options.requestedFraming.layout,
+                                                                  type: video.type, layouts: layouts)
+                    let instructions = noBRollCell ? options.brollInstructions + "\nno reaction" : options.brollInstructions
                     let candidate = HighlightCandidate(sourceStart: clip.start, sourceEnd: clip.end,
                         title: "Layout", reason: "", score: 0, kind: .whole, speakerKeys: [])
                     let sources = PodcastHighlightBRollPlanner.sources(videoID: video.id, range: clip.start...clip.end,
                         turns: turns[video.id] ?? [], roster: rosters[video.id] ?? [], scenes: allScenes, segments: [], people: people)
                     cuts = PodcastHighlightBRollPlanner.plan(candidate: candidate, sources: sources,
-                        turns: turns[video.id] ?? [], segments: [], tiles: CropRecipePlanner.tiles(video: video, roster: rosters[video.id] ?? []),
-                        scenes: allScenes, threshold: 7, instructions: options.brollInstructions)
+                        turns: turns[video.id] ?? [], segments: [], tiles: CropRecipePlanner.tiles(video: video, roster: rosters[video.id] ?? [], range: clip.start...clip.end),
+                        scenes: allScenes, threshold: 7, instructions: instructions)
                 }
             }
             var document = PodcastRecipeTimeline.build(subject: subject, video: video, range: clip.start...clip.end,
@@ -137,8 +158,61 @@ nonisolated enum WizardPodcastTimeline {
                 block.duration = clip.end - clip.start
                 return block
             }
+            // A layout with no B-roll cell (Split): the B-roll covers the
+            // whole frame, as cutaways over the layout.
+            let shownLayout = subject == .layout ? LayoutBreaks.layout(of: document) : nil
+            var coveredSpans: [Range<Double>] = []
+            // Footage only: a reaction shot is a feed the layout already shows.
+            let footage = cuts.filter { if case .scene = $0.source { true } else { false } }
+            if let shownLayout, !footage.isEmpty, !LayoutBreaks.hasBRollArea(shownLayout) {
+                // A transient model owned by this call, as PodcastRecipeTimeline uses.
+                let builder = BuilderTimelineModel(mode: .transient)
+                builder.document = document
+                let before = Set(document.videoTrack.map(\.uid))
+                let cropBlocks = document.cropBlocks, trackCount = document.trackCount
+                PodcastHighlightTimeline.add(cuts: footage, to: builder, video: video,
+                    tiles: CropRecipePlanner.tiles(video: video, roster: rosters[video.id] ?? [], range: clip.start...clip.end), scenes: allScenes,
+                    roster: rosters[video.id] ?? [], log: { _ in })
+                document = builder.document
+                // Adding re-normalizes the cropping row (a Full Screen tail on
+                // a short cut, or no layout under half a second); a
+                // full-frame cutaway never changes it.
+                document.cropBlocks = cropBlocks
+                document.trackCount = max(trackCount, document.trackCount)
+                // What was really added, where it really sits.
+                let added = document.videoTrack.filter { $0.isCutaway && !before.contains($0.uid) }
+                coveredSpans = added.map { $0.startTime..<($0.startTime + $0.duration) }
+                if !added.isEmpty {
+                    log("B-roll over the \(shownLayout.name) layout: \(added.count) full-frame cutaway\(added.count == 1 ? "" : "s") in cut \(index + 1)")
+                }
+            }
+            // Full-screen breaks: the talker fills the frame now and then.
+            if shownLayout != nil, options.requestedFraming.layoutBreaks == true {
+                // Breaks only where the talker cut shows the person talking.
+                let clipRange = clip.start...clip.end
+                let stretches = LayoutBreaks.talkerStretches(turns: turns[video.id] ?? [],
+                    tiles: CropRecipePlanner.tiles(video: video, roster: rosters[video.id] ?? [], range: clipRange),
+                    range: clipRange)
+                let windows = LayoutBreaks.windows(turns: stretches, range: clipRange,
+                    avoiding: coveredSpans, split: options.requestedFraming.layoutBreakSplit,
+                    full: options.requestedFraming.layoutBreakFull)
+                if !windows.isEmpty {
+                    var talkerOptions = options
+                    talkerOptions.framing = Framing(subject: .speakerFocus, moves: .cuts, speakerShot: .talker,
+                                                    talkerMaxShot: LayoutBreaks.talkerTimings.max,
+                                                    talkerMinShot: LayoutBreaks.talkerTimings.min)
+                    talkerOptions.nameTags = false
+                    let talker = PodcastRecipeTimeline.build(subject: .speakerFocus, video: video, range: clipRange,
+                        sourceScene: scene, turns: turns[video.id] ?? [], roster: rosters[video.id] ?? [],
+                        layouts: layouts, settings: options.renderSettings, options: talkerOptions,
+                        sources: videos, scenes: allScenes, tagText: [:], log: log)
+                    document = LayoutBreaks.splice(layout: document, talker: talker, windows: windows)
+                    log("Full-screen breaks: \(windows.count) in cut \(index + 1)")
+                }
+            }
             for track in document.videoTrack.indices {
                 document.videoTrack[track].captions = options.addCaptions && document.videoTrack[track].track == 0
+                    && !document.videoTrack[track].isCutaway
                     ? (options.captionPositionOverride ?? captionStyle.position) : "none"
             }
             WizardStrikeHighlights.apply(to: &document, enabled: options.strikeHighlights, style: options.strikeHighlightStyle, sourceTypes: highlightSourceTypes)
@@ -149,6 +223,14 @@ nonisolated enum WizardPodcastTimeline {
 }
 
 extension WizardEngine {
+    /// Cutaways the cut documents carry themselves: they are rendered inside
+    /// each cut's extraction, under its captions, not in the final pass.
+    /// By origin: a bumper that splits a cutaway gives the tail a new uid
+    /// but keeps its origin, which no main clip or other cutaway shares.
+    nonisolated static func bakedCutaways(in cuts: [Int: TimelineDocument]) -> Set<String> {
+        Set(cuts.values.flatMap { $0.videoTrack.filter(\.isCutaway).map(\.originKey) })
+    }
+
     /// Review, Builder pre-fill and proxy scoring use the same cut documents as assembly.
     nonisolated static func timelineDocument(from plan: WizardPlan, sceneMap: [Int64: SceneRecord],
                                              options: WizardOptions, database: Database,
@@ -222,6 +304,7 @@ extension WizardEngine {
         }
         for index in document.videoTrack.indices {
             document.videoTrack[index].captions = options.addCaptions && document.videoTrack[index].track == 0
+                && !document.videoTrack[index].isCutaway
                 ? (options.captionPositionOverride ?? profile.renderCaptionStyle(id: options.captionStyleID).position) : "none"
         }
         let highlightSourceTypes = Dictionary(videos.compactMap { video in

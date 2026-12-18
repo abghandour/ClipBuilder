@@ -4857,7 +4857,7 @@ actor WizardEngine {
                     framingRosters[scene.videoID] = try await database.fetchVideoPeople(videoID: scene.videoID)
                 }
                 context.roster = framingRosters[scene.videoID] ?? []
-                context.feeds = CropRecipePlanner.tiles(video: context.video, roster: context.roster)
+                context.feeds = CropRecipePlanner.tiles(video: context.video, roster: context.roster, range: context.range)
             }
             if let warning = FramingPlanner.warning(framing: options.requestedFraming, context: context) { emit(warning) }
             return FramingPlanner.resolve(framing: options.requestedFraming, context: context)
@@ -5099,7 +5099,11 @@ actor WizardEngine {
             emit("B-roll off")
         }
         WizardStrikeHighlights.apply(to: &document, enabled: options.strikeHighlights, style: options.strikeHighlightStyle, sourceTypes: highlightSourceTypes)
-        let cutaways = document.videoTrack.filter(\.isCutaway)
+        // Cutaways already inside a cut's extraction (B-roll over a layout with
+        // no B-roll area) sit under its captions there; the final pass must
+        // not draw them again on top.
+        let baked = Self.bakedCutaways(in: cutDocuments)
+        let cutaways = document.videoTrack.filter { $0.isCutaway && !baked.contains($0.originKey) }
         // The Express "Overlay": one template block over the whole cut, placed
         // after bumpers so its start counts from the finished video's start.
         // Planned per-clip overlays are already burned into the clips; only
@@ -5193,8 +5197,10 @@ actor WizardEngine {
 
         // What the extraction burns in outside the document, recorded on it
         // so the Builder re-renders the same reel (nil = Builder defaults).
+        // Every cutaway baked into its cut sits under the brand there.
         Self.recordWizardRenderChoices(options: options, plan: plan, captionOrdinals: captionOrdinals,
-                                       brandLayers: brandLayers, to: &document)
+                                       brandLayers: brandLayers,
+                                       cutawaysUnderBrand: !baked.isEmpty && cutaways.isEmpty, to: &document)
 
         handedOff = true
         return PreparedAssembly(plan: plan, recordedPlanJSON: recordedPlanJSON, profile: profile,
@@ -5269,6 +5275,7 @@ actor WizardEngine {
     /// the music mix, written onto the editable document.
     nonisolated static func recordWizardRenderChoices(options: WizardOptions, plan: WizardPlan,
                                                       captionOrdinals: [String: Int], brandLayers: [BrandLayerItem],
+                                                      cutawaysUnderBrand: Bool = false,
                                                       to document: inout TimelineDocument) {
         document.captionStyleID = options.captionStyleID
         document.captionLanguage = options.effectiveCaptionLanguage ?? ""
@@ -5288,8 +5295,9 @@ actor WizardEngine {
             ? CaptionSpeakerOrder.styles(slots: options.speakerCaptionStyles, ordinals: captionOrdinals) : nil
         document.brandLayers = brandLayers.isEmpty ? nil : brandLayers
         // Express burns brand over its extraction, which holds the manual
-        // cutaways; the full Wizard's cutaways cover the branded cut later.
-        document.brandLayerStage = brandLayers.isEmpty || options.manualBRoll == true
+        // cutaways; the full Wizard's cutaways cover the branded cut later,
+        // unless they were all baked into the cuts (B-roll over Split).
+        document.brandLayerStage = brandLayers.isEmpty || options.manualBRoll == true || cutawaysUnderBrand
             ? nil : TimelineDocument.brandUnderCutaways
         // Each cut's extraction falls back to "balanced" (its first clip's
         // framing camera when that names one; clips that name one use it).
@@ -5527,7 +5535,8 @@ actor WizardEngine {
             var compositorDocument = Self.preparedDocument(from: document, clipURLs: clipURLs, transitions: clipTransitions)
             // Speech Polish runs once on the final file, after music.
             compositorDocument.renderSettings.speechPolish = nil
-            if options.manualBRoll == true { compositorDocument.videoTrack.removeAll(where: \.isCutaway) }
+            let baked = Self.bakedCutaways(in: prepared.cutDocuments)
+            compositorDocument.videoTrack.removeAll { $0.isCutaway && (options.manualBRoll == true || baked.contains($0.originKey)) }
             // These blocks carry exactPlacement, so the compositor keeps them
             // where the Overlays editor shows them, in this pass and in Builder.
             if !finalOverlayBlocks.isEmpty { compositorDocument.overlayBlocks = finalOverlayBlocks }
@@ -5784,7 +5793,8 @@ actor WizardEngine {
         if prepared.introCard != nil { joins.insert(prepared.pauseJoins.incoming, at: 0) }
         if prepared.outroCard != nil { joins.append(prepared.pauseJoins.outgoing) }
         var joinedDocument = Self.preparedDocument(from: prepared.document, clipURLs: placeholders, transitions: joins)
-        if options.manualBRoll == true { joinedDocument.videoTrack.removeAll(where: \.isCutaway) }
+        let baked = Self.bakedCutaways(in: prepared.cutDocuments)
+        joinedDocument.videoTrack.removeAll { $0.isCutaway && (options.manualBRoll == true || baked.contains($0.originKey)) }
         // Captions are burned into each cut before the join, so the clock the
         // join will produce is worked out here, from the renderer's own
         // segments and joins. B-roll resolves through its scenes, as it does there.

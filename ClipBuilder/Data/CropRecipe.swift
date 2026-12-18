@@ -272,12 +272,20 @@ nonisolated enum CropRecipePlanner {
 
     /// Feeds to lay out: the analyzed tiles, or halves for a side-by-side
     /// recording, or a column per roster portrait for a single camera.
-    static func tiles(video: VideoRecord, roster: [VideoPersonRecord]) -> [PodcastTile] {
+    ///
+    /// Recorded feeds (stored tiles, side-by-side halves) keep their picture
+    /// clear of the neighbouring feed: inner edges follow the seams measured
+    /// inside `range` (`FeedSeamStore`), else the even division, and move in
+    /// by a small margin. A single camera's portrait columns share one picture.
+    static func tiles(video: VideoRecord, roster: [VideoPersonRecord],
+                      range: ClosedRange<Double>? = nil) -> [PodcastTile] {
         let stored = video.podcastTiles
-        if stored.count >= 2 { return stored.sorted { $0.index < $1.index } }
-        if video.podcastLayout == PodcastLayout.splitHorizontal.rawValue {
-            return [PodcastTile(index: 0, x: 0, y: 0, w: 0.5, h: 1), PodcastTile(index: 1, x: 0.5, y: 0, w: 0.5, h: 1)]
+        if let feeds = recordedFeeds(video: video) {
+            let samples = range.map { FeedSeamStore.shared.samples(path: video.url.path, range: $0) } ?? []
+            return FeedSeams.adjusted(feeds, samples: samples)
         }
+        // One camera with two people found in it: their columns, as stored.
+        if stored.count >= 2 { return stored.sorted { $0.index < $1.index } }
         struct Portrait { var key: String; var center: Double }
         let portraits: [Portrait] = roster.compactMap { person in
             guard let box = person.portraitBox else { return nil }
@@ -292,6 +300,19 @@ nonisolated enum CropRecipePlanner {
             result.append(PodcastTile(index: index, x: left, y: 0, w: max(0.05, right - left), h: 1, personKey: entry.key))
         }
         return result
+    }
+
+    /// The feeds the recording itself shows, as the layout pass stored them
+    /// (cells, no seam adjustment); nil for a single camera, even one whose
+    /// analysis stored a tile per person.
+    static func recordedFeeds(video: VideoRecord) -> [PodcastTile]? {
+        guard video.podcastLayout != PodcastLayout.singleCamera.rawValue else { return nil }
+        let stored = video.podcastTiles
+        if stored.count >= 2 { return stored.sorted { $0.index < $1.index } }
+        if video.podcastLayout == PodcastLayout.splitHorizontal.rawValue {
+            return [PodcastTile(index: 0, x: 0, y: 0, w: 0.5, h: 1), PodcastTile(index: 1, x: 0.5, y: 0, w: 0.5, h: 1)]
+        }
+        return nil
     }
 
     /// The tile a turn belongs to: the named person's tile first, since the
@@ -444,7 +465,7 @@ nonisolated enum CropRecipePlanner {
             throw Failure(description: "The file's frame size is unknown; analyze it first.")
         }
         let sourceAspect = Double(video.width) / Double(video.height)
-        var tiles = availableTiles ?? tiles(video: video, roster: roster)
+        var tiles = availableTiles ?? tiles(video: video, roster: roster, range: range)
         if recipe.kind == .vip || recipe.kind == .interview, tiles.isEmpty {
             tiles = [PodcastTile(index: 0, x: 0, y: 0, w: 1, h: 1)]
         }

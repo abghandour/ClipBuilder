@@ -130,6 +130,11 @@ nonisolated enum RecipeFields {
             rows.append(("People", framing.people == .vips ? "VIPs only" : "Everyone"))
         case .layout:
             rows.append(("Layout", framing.layout ?? "Automatic"))
+            rows.append(("Full-screen breaks", framing.layoutBreaks == true ? "On" : "Off"))
+            if framing.layoutBreaks == true {
+                rows.append(("Layout between breaks", seconds(framing.layoutBreakSplit ?? LayoutBreaks.defaultSplit)))
+                rows.append(("Full-screen break", seconds(framing.layoutBreakFull ?? LayoutBreaks.defaultFull)))
+            }
         case .auto, .original:
             break
         }

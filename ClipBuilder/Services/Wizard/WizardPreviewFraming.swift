@@ -50,7 +50,7 @@ nonisolated enum WizardPreviewFraming {
                         roster: [VideoPersonRecord], people: [PersonRecord],
                         time moment: Double? = nil) -> (person: PersonRecord?, face: CGRect?)? {
         let time = moment ?? (record.startTime + record.endTime) / 2
-        let tiles = CropRecipePlanner.tiles(video: video, roster: roster)
+        let tiles = CropRecipePlanner.tiles(video: video, roster: roster, range: record.startTime...record.endTime)
         let spans = CropRecipePlanner.segments(turns: turns, tiles: tiles,
             range: record.startTime...record.endTime, hold: 1.5)
         guard let talker = spans.first(where: { $0.start <= time && time < $0.end }),
@@ -125,7 +125,7 @@ nonisolated enum WizardPreviewFraming {
             }
             guard let plan = try FramingPlanner.composition(plan: resolved, context: context) else { return (fallback, warning) }
             return (.cells(cells(plan: plan, layouts: layouts, video: context.video, time: time,
-                rangeStart: record.startTime, roster: roster, people: people,
+                rangeStart: record.startTime, rangeEnd: record.endTime, roster: roster, people: people,
                 canvasAspect: options.renderSettings.aspectRatio, focusFrame: resolved.sourceWindow)), warning)
         } catch let failure as CropRecipePlanner.Failure {
             return (fallback, failure.description)
@@ -182,6 +182,12 @@ nonisolated enum WizardPreviewFraming {
         if usesRefinedRoster(options: options), let video {
             roster = await refine(video, roster, record.startTime...record.endTime, turns,
                 .talker, options.requestedFraming.moves == .cuts)
+            if Task.isCancelled { return (.cover(face: face), nil) }
+        }
+        // Where the feeds really meet in this scene, as the render measures
+        // it, so the preview shows no strip of the neighbouring feed either.
+        if let video, record.endTime > record.startTime, let feeds = CropRecipePlanner.recordedFeeds(video: video) {
+            _ = await FeedSeamStore.shared.measure(path: video.url.path, tiles: feeds, ranges: [record.startTime...record.endTime])
             if Task.isCancelled { return (.cover(face: face), nil) }
         }
         let fallback = resolve(options: options, record: record, video: video, face: face,
@@ -321,7 +327,7 @@ nonisolated enum WizardPreviewFraming {
     }
 
     static func cells(plan: CropRecipePlanner.Plan, layouts: [ScreenCropLayout], video: VideoRecord,
-                      time: Double, rangeStart: Double, roster: [VideoPersonRecord],
+                      time: Double, rangeStart: Double, rangeEnd: Double? = nil, roster: [VideoPersonRecord],
                       people: [PersonRecord], canvasAspect: Double, focusFrame: FreeCropRect? = nil) -> [WizardPreviewComposite.Cell] {
         if let snapshot = plan.snapshot, let segments = plan.areas {
             let offset = time - rangeStart
@@ -345,7 +351,7 @@ nonisolated enum WizardPreviewFraming {
             }
         }
         let areas = layouts.first { $0.name.caseInsensitiveCompare(plan.layout.name) == .orderedSame }?.areasInTrackOrder ?? []
-        let tiles = CropRecipePlanner.tiles(video: video, roster: roster)
+        let tiles = CropRecipePlanner.tiles(video: video, roster: roster, range: rangeStart...max(rangeStart, rangeEnd ?? time))
         return plan.slots.enumerated().compactMap { index, slot in
             let area: CGRect
             if plan.layout.isFullScreen {

@@ -68,8 +68,8 @@ struct PodcastHighlightTimelineTests {
         let window = try #require(document.videoTrack.first(where: \.isCutaway)?.cutawaySourceWindow)
         #expect(window.xFrac >= 0.5 && window.xFrac + window.wFrac <= 1)
         #expect(window.xFrac <= 0.56 && window.xFrac + window.wFrac >= 0.56)
-        // The window hugs the tile's left edge so the face stays whole.
-        #expect(abs(window.xFrac - 0.5) < 1e-6)
+        // The window hugs the feed's left edge (clear of the seam) so the face stays whole.
+        #expect(abs(window.xFrac - (0.5 + FeedSeams.inset)) < 1e-6)
 
         // A portrait source makes the reaction crop shorter than the tile.
         // Keep the layout centre low to prove the roster box supplies headroom.

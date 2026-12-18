@@ -1230,12 +1230,15 @@ extension AppStore {
         }
         let generation = profileGeneration
         let target = nano.settings.targetSeconds
+        // Suggest Again asks for something other than what the reel holds.
+        let avoiding = avoiding.isEmpty ? nano.draft.clips.map(\.range) : avoiding
         jobs.start(.soundbites, title: "Pick passages — \(video.filename)", project: activeProject,
                    profileGeneration: generation, subjectID: nanoSuggestJobID(video.id)) { [weak self] log in
             guard let self else { return nil }
             do {
                 if let asked { log("Looking for: \(self.nano.passageDirection.label)") }
-                let outcome = try await self.findSoundbites(in: video, provider: nil, model: nil, direction: asked, log: log)
+                let outcome = try await self.findSoundbites(in: video, provider: nil, model: nil, direction: asked,
+                                                                  target: target, avoiding: avoiding, log: log)
                 guard generation == self.profileGeneration, self.nano.draftKey == key else { return nil }
                 let ranges = NanoPassagePick.fit(outcome.value.map { $0.start...$0.end }, target: target, avoiding: avoiding)
                 let clips = ranges.map { range in

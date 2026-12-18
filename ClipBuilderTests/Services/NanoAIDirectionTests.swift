@@ -43,6 +43,39 @@ struct NanoAIDirectionTests {
         #expect(title.contains(NanoMood.controversial.title!))
     }
 
+    @Test func suggestAgainAsksForOtherMomentsRankedBestFirst() {
+        let row = TranscriptRow(id: 1, videoID: 1, language: "pt", isTranslation: false, startTime: 0, endTime: 4,
+                                text: "Eu treinava todo dia.", originalText: nil, wordsJSON: nil, provider: nil, model: nil)
+        let first = SoundbiteFinder.prompt(video: Fixtures.video(), transcript: [row], target: 12)
+        #expect(!first.contains("ALREADY USED") && first.contains("RANKED BEST FIRST") && first.contains("about 12 seconds"))
+        let again = SoundbiteFinder.prompt(video: Fixtures.video(), transcript: [row], target: 12, avoiding: [89.5...101.0])
+        #expect(again.contains("ALREADY USED") && again.contains("[89.5–101.0]"))
+        // The model's order is kept: the fit takes the best first, not the earliest.
+        let reply = #"{"soundbites": [{"start": 50, "end": 60, "quote": "b"}, {"start": 10, "end": 20, "quote": "a"}]}"#
+        #expect(SoundbiteFinder.parse(reply, duration: 100).map(\.start) == [50, 10])
+    }
+
+    @Test func aLongTranscriptIsSampledAcrossTheWholeVideo() {
+        // 600 ten-second rows (100 minutes), far over a 6,000-character budget.
+        let rows = (0..<600).map { index in
+            TranscriptRow(id: Int64(index), videoID: 1, language: "pt", isTranslation: false,
+                          startTime: Double(index) * 10, endTime: Double(index) * 10 + 9,
+                          text: "Linha \(index) com algumas palavras para ocupar espaço.", originalText: nil,
+                          wordsJSON: nil, provider: nil, model: nil)
+        }
+        let (lines, sampled) = SoundbiteFinder.transcriptLines(rows, budget: 6000, windows: 6)
+        #expect(sampled)
+        #expect(lines.reduce(0) { $0 + $1.count + 1 } <= 6000 + 6 * 80)
+        // Lines from the opening, the middle and the last part are all there.
+        #expect(lines.contains { $0.hasPrefix("[0.0–") })
+        #expect(lines.contains { $0.hasPrefix("[3000.0–") })
+        #expect(lines.contains { $0.hasPrefix("[5000.0–") })
+        #expect(lines.contains { $0.contains("left out to fit") })
+        // A short transcript is sent whole.
+        let short = SoundbiteFinder.transcriptLines(Array(rows.prefix(5)), budget: 6000, windows: 6)
+        #expect(!short.sampled && short.lines.count == 5)
+    }
+
     @Test func theTitlePromptAsksForTheSpokenLanguageAndJSON() {
         var footage = OverlayTextFill.Footage(title: "interview")
         footage.transcript = "Eu treinava todo dia."

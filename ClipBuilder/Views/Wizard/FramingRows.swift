@@ -48,6 +48,40 @@ struct FramingRows: View {
         }
     }
 
+    /// Layout with full-screen breaks (`LayoutBreaks`): now and then the
+    /// talker fills the frame, then the layout comes back.
+    @ViewBuilder private var layoutBreakRows: some View {
+        let on = framing.layoutBreaks == true
+        SettingsRow("Full-screen breaks", detail: on
+            ? "The layout holds for a moment, then whoever is talking fills the frame, then the layout comes back. B-roll is never interrupted."
+            : "The layout stays on screen for the whole cut.") {
+            Toggle(isOn: Binding(get: { on }, set: { framing.layoutBreaks = $0 ? true : nil })) {
+                Text("Cut to the talker full screen").lineLimit(1).fixedSize()
+            }
+            .toggleStyle(.switch)
+            .accessibilityLabel("Full-screen breaks")
+            .help("Alternate the layout with the person talking, full screen, like a remote interview reel")
+        }
+        if on {
+            let split = Binding(get: { framing.layoutBreakSplit ?? LayoutBreaks.defaultSplit },
+                                set: { framing.layoutBreakSplit = $0 == LayoutBreaks.defaultSplit ? nil : $0 })
+            let full = Binding(get: { framing.layoutBreakFull ?? LayoutBreaks.defaultFull },
+                               set: { framing.layoutBreakFull = $0 == LayoutBreaks.defaultFull ? nil : $0 })
+            SettingsRow("Layout between breaks", detail: "How long the layout stays before the next break.") {
+                Slider(value: split, in: 0.5...8, step: 0.1).accessibilityLabel("Layout between breaks")
+                    .frame(maxWidth: SettingsRowMetrics.controlWidth)
+                Text("\(split.wrappedValue, format: .number.precision(.fractionLength(1))) s")
+                    .monospacedDigit().lineLimit(1).fixedSize()
+            }
+            SettingsRow("Full-screen break", detail: "The longest a break lasts; it ends sooner when the person stops talking.") {
+                Slider(value: full, in: LayoutBreaks.minimumFull...4, step: 0.1).accessibilityLabel("Full-screen break")
+                    .frame(maxWidth: SettingsRowMetrics.controlWidth)
+                Text("\(full.wrappedValue, format: .number.precision(.fractionLength(1))) s")
+                    .monospacedDigit().lineLimit(1).fixedSize()
+            }
+        }
+    }
+
     /// The run's VIPs: the request's own choice, else the People tags.
     private var vipKeys: Set<String> {
         framing.vips.map(Set.init) ?? Set(roster.filter(\.record.isVIP).map(\.record.key))
@@ -178,6 +212,7 @@ struct FramingRows: View {
                 sourceRow(.screen)
                 sourceRow(.presenter)
             }
+            layoutBreakRows
         }
         if showsPullBack {
             SettingsRow("Pull back") {

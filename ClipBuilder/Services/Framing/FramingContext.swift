@@ -39,7 +39,7 @@ nonisolated struct FramingContext: Sendable {
         self.canvasAspect = canvasAspect
         self.roster = roster
         self.turns = turns
-        self.feeds = CropRecipePlanner.tiles(video: video, roster: roster)
+        self.feeds = CropRecipePlanner.tiles(video: video, roster: roster, range: range)
         self.storedPath = storedPath
         self.layouts = layouts
         self.hasBRoll = hasBRoll
