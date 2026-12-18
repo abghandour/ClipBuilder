@@ -155,17 +155,24 @@ final class TeamSyncState {
 
     func sendCode() async {
         await action {
-            try await self.session().sendCode(email: self.email.trimmingCharacters(in: .whitespacesAndNewlines))
-            self.message = "Code sent. Check your email."
+            let email = TeamSignIn.email(self.email)
+            try await self.session().sendCode(email: email)
+            self.email = email
+            self.message = "Code sent to \(email). Only the newest code works."
         }
     }
 
     func verify(code: String) async {
         await action {
-            try await self.session().verify(email: self.email.trimmingCharacters(in: .whitespacesAndNewlines), code: code)
+            let email = TeamSignIn.email(self.email)
+            try await self.session().verify(email: email, code: code)
+            self.email = email
             self.signedIn = true
             self.message = "Signed in."
             try await self.loadTeams()
+            if self.teams.isEmpty {
+                self.message = "Signed in as \(email), which is not on a team yet. Create a team, join with an invite code from your team's owner, or sign out and use the email your team already uses."
+            }
         }
     }
 

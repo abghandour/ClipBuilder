@@ -235,6 +235,16 @@ struct SyncEngineTests {
         let verify = try JSONDecoder().decode(SyncMapping.WireRow.self, from: requests[1].httpBody!)
         #expect(verify == ["email": .string("member@example.com"), "token": .string("123456"), "type": .string("email")])
     }
+
+    @Test("A pasted code and email are trimmed to what Supabase compares")
+    func signInNormalization() {
+        #expect(TeamSignIn.code(" 1234 5678\n") == "12345678")
+        #expect(TeamSignIn.code("12-34-56-78") == "12345678")
+        #expect(TeamSignIn.email("  Member@Example.COM \n") == "member@example.com")
+        #expect(TeamSignIn.canVerify("1234 5678"))
+        #expect(!TeamSignIn.canVerify("12345"))
+        #expect(!TeamSignIn.canVerify("code"))
+    }
 }
 
 extension SyncEngineTests {

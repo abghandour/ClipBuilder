@@ -59,7 +59,7 @@ actor TeamSyncSession {
 
     func verify(email: String, code: String) async throws {
         var value = try await base.verifyEmailCode(email: email, code: code)
-        value.email = email
+        value.email = TeamSignIn.email(email)
         value.expires_at = Date().timeIntervalSince1970 + Double(value.expires_in ?? 3600)
         generation += 1
         try save(value)

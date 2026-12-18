@@ -36,14 +36,22 @@ nonisolated struct SupabaseClient: Sendable {
     /// https://supabase.com/docs/guides/auth/auth-email-passwordless
     func sendEmailCode(to email: String) async throws {
         _ = try await request(path: "auth/v1/otp", method: "POST", body: [
-            "email": .string(email), "create_user": .bool(true)
+            "email": .string(TeamSignIn.email(email)), "create_user": .bool(true)
         ])
     }
 
+    /// Supabase answers 403 `otp_expired` both for an expired code and for
+    /// one that does not match; either way the user needs the newest code.
     func verifyEmailCode(email: String, code: String) async throws -> Session {
-        let data = try await request(path: "auth/v1/verify", method: "POST", body: [
-            "email": .string(email), "token": .string(code), "type": .string("email")
-        ])
+        let data: Data
+        do {
+            data = try await request(path: "auth/v1/verify", method: "POST", body: [
+                "email": .string(TeamSignIn.email(email)), "token": .string(TeamSignIn.code(code)),
+                "type": .string("email")
+            ])
+        } catch SyncError.http(403) {
+            throw SyncError.codeRejected
+        }
         let session = try JSONDecoder().decode(Session.self, from: data)
         guard let token = session.access_token, !token.isEmpty else { throw SyncError.invalidRow("access_token") }
         return session
@@ -190,5 +198,26 @@ nonisolated struct SupabaseClient: Sendable {
             throw SyncError.http(response.statusCode)
         }
         return data
+    }
+}
+
+/// What the Team sign-in fields send. A pasted code can carry spaces or a
+/// newline, and Supabase compares the code exactly, so only its digits go out.
+nonisolated enum TeamSignIn {
+    /// The code length the Clip Builder Supabase project sends (auth config
+    /// `mailer_otp_length`). Supabase allows 6 to 10.
+    static let codeLength = 8
+    static let codeLengths = 6...10
+
+    static func email(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    static func code(_ raw: String) -> String {
+        String(raw.unicodeScalars.filter { ("0"..."9").contains($0) }.map(Character.init))
+    }
+
+    static func canVerify(_ raw: String) -> Bool {
+        codeLengths.contains(code(raw).count)
     }
 }

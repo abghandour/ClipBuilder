@@ -22,10 +22,10 @@ struct TeamSettingsTab: View {
                         .textContentType(.emailAddress)
                     Button("Send Code") { Task { await team.sendCode() } }
                         .disabled(team.busy || team.email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    TextField("Email code", text: $code)
+                    TextField("Email code", text: $code, prompt: Text("\(TeamSignIn.codeLength)-digit code"))
                         .textContentType(.oneTimeCode)
                     Button("Verify Code") { Task { await team.verify(code: code) } }
-                        .disabled(team.busy || code.isEmpty)
+                        .disabled(team.busy || !TeamSignIn.canVerify(code))
                 }
                 if team.busy { ProgressView().controlSize(.small).accessibilityLabel("Updating team account") }
                 if let message = team.message {

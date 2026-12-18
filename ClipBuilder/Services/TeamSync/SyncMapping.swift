@@ -66,6 +66,8 @@ nonisolated enum SyncError: Error, LocalizedError, Equatable {
     case http(Int)
     /// No stored Team session, or one that can no longer be renewed.
     case signedOut
+    /// The sign-in code did not match or has expired.
+    case codeRejected
 
     var errorDescription: String? {
         switch self {
@@ -76,6 +78,7 @@ nonisolated enum SyncError: Error, LocalizedError, Equatable {
         case .alreadySyncing: return "Team sync is already running."
         case .http(let code): return "Team sync request failed (HTTP \(code))."
         case .signedOut: return "Sign in to Team sync (Settings, Team) to keep syncing. Local work is still available."
+        case .codeRejected: return "That code didn't match or has expired. Use the newest \(TeamSignIn.codeLength)-digit code from your email, or Send Code again."
         }
     }
 }
