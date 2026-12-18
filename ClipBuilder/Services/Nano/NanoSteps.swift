@@ -178,6 +178,26 @@ nonisolated enum NanoRecipeFilter {
         sections(recipes, type: type).flatMap(\.recipes)
     }
 
+    /// The recipes step 2 leaves out because they are made for another
+    /// video type, so a missing recipe is explained instead of hidden.
+    static func hidden(_ recipes: [VideoRecipe], type: VideoType?) -> [VideoRecipe] {
+        let shown = Set(offered(recipes, type: type).map(\.id))
+        return VideoRecipes.sorted(recipes.filter { !shown.contains($0.id) })
+    }
+
+    /// "1 more recipe is for other video types: Fight Promo (Fight)." Names
+    /// up to three, then a count. Nil when nothing is left out.
+    static func hiddenLine(_ hidden: [VideoRecipe]) -> String? {
+        guard !hidden.isEmpty else { return nil }
+        let subject = hidden.count == 1 ? "1 more recipe is" : "\(hidden.count) more recipes are"
+        let named = hidden.prefix(3).map { recipe in
+            let kinds = recipe.kindList.joined(separator: ", ")
+            return kinds.isEmpty ? recipe.name : "\(recipe.name) (\(kinds))"
+        }
+        let rest = hidden.count > 3 ? " and \(hidden.count - 3) more" : ""
+        return "\(subject) for other video types: \(named.joined(separator: ", "))\(rest)."
+    }
+
     /// The recipe step 2 starts on: the one in use when Nano offers it,
     /// else the first for the video's type.
     static func initial(_ recipes: [VideoRecipe], type: VideoType?, inUse: String?) -> VideoRecipe? {

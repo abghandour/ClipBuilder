@@ -104,6 +104,18 @@ struct NanoStepsTests {
         #expect(NanoRecipeFilter.offered([both], type: .podcast).isEmpty)
     }
 
+    @Test func recipesForOtherTypesAreNamedNotHidden() {
+        let podcast = VideoRecipe(name: "YT Videos", kind: "Podcast", settings: [:])
+        let fight = VideoRecipe(name: "Fight Promo", kind: "Fight", settings: [:])
+        let loose = VideoRecipe(name: "Loose", settings: [:])
+        let hidden = NanoRecipeFilter.hidden([podcast, fight, loose], type: .podcast)
+        #expect(hidden.map(\.id) == [fight.id, loose.id])
+        #expect(NanoRecipeFilter.hiddenLine(hidden) == "2 more recipes are for other video types: Fight Promo (Fight), Loose.")
+        #expect(NanoRecipeFilter.hiddenLine(NanoRecipeFilter.hidden([podcast, fight], type: nil)) == nil)
+        let many = (1...5).map { VideoRecipe(name: "R\($0)", kind: "Fight", settings: [:]) }
+        #expect(NanoRecipeFilter.hiddenLine(many)?.hasSuffix("R3 (Fight) and 2 more.") == true)
+    }
+
     @Test func summaryListsWhatTheRecipeSets() {
         let settings: [String: JSONSetting] = [
             "addCaptions": .bool(true), "captionStyleID": .string("abc"), "nameTags": .bool(true),

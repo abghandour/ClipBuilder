@@ -37,6 +37,7 @@ struct NanoRecipeStep: View {
                             posterRows(section.recipes)
                         }
                     }
+                    if store.videoRecipesReady { hiddenLine }
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .padding(Theme.spaceL)
@@ -69,6 +70,28 @@ struct NanoRecipeStep: View {
                 }
             }
             .frame(width: 340)
+        }
+    }
+
+    /// Recipes made for other video types are not offered here; say so,
+    /// with a way to open one in Recipes (to add this video's type to it).
+    @ViewBuilder
+    private var hiddenLine: some View {
+        let hidden = NanoRecipeFilter.hidden(store.videoRecipes, type: video.type)
+        if let line = NanoRecipeFilter.hiddenLine(hidden) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(line).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Menu {
+                    ForEach(hidden) { recipe in
+                        Button(recipe.name) { store.nanoEditRecipe(recipe) }
+                    }
+                } label: {
+                    Label("Open in Recipes", systemImage: "pencil").lineLimit(1)
+                }
+                .menuStyle(.button).fixedSize()
+                .help("Open a recipe in Resources › Recipes and add \(video.type?.label ?? "this video's type") to its kinds to use it here")
+            }
+            .font(.callout)
         }
     }
 
