@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex" />
+    <title>Join a team in Clip Builder</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --canvas: #1c1c1e;
+        --raised: #232325;
+        --border: #3a3a3d;
+        --text: #e6e6e6;
+        --secondary: #b0b0b5;
+        --tertiary: #8d8d92;
+        --action: #2f6fe0;
+        --action-hover: #3d7ce8;
+        --warn: #ff9f0a;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        background: var(--canvas);
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 32px 20px;
+        font:
+          15px/1.5 -apple-system,
+          BlinkMacSystemFont,
+          "SF Pro Text",
+          "Helvetica Neue",
+          sans-serif;
+        color: var(--text);
+        -webkit-font-smoothing: antialiased;
+      }
+      ::selection {
+        background: var(--action);
+        color: #fff;
+      }
+      main {
+        width: min(460px, 100%);
+      }
+      .app {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        color: var(--secondary);
+        font-size: 13px;
+        font-weight: 600;
+        margin-bottom: 28px;
+      }
+      .app svg {
+        width: 22px;
+        height: 22px;
+      }
+      h1 {
+        font-size: 28px;
+        line-height: 1.2;
+        letter-spacing: -0.02em;
+        margin: 0 0 10px;
+        text-wrap: balance;
+      }
+      .lede {
+        color: var(--secondary);
+        margin: 0 0 28px;
+      }
+      .lede strong {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .problem {
+        color: var(--warn);
+      }
+      .actions {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        margin-bottom: 28px;
+      }
+      a.button,
+      button {
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        font: inherit;
+        font-weight: 600;
+        text-decoration: none;
+        cursor: pointer;
+        border-radius: 10px;
+        padding: 11px 18px;
+        border: 1px solid transparent;
+        transition: background-color 0.15s ease-out;
+      }
+      a.primary {
+        background: var(--action);
+        color: #fff;
+      }
+      a.primary:hover {
+        background: var(--action-hover);
+      }
+      a.secondary,
+      button {
+        background: var(--raised);
+        color: var(--text);
+        border-color: var(--border);
+      }
+      a.secondary:hover,
+      button:hover {
+        background: #2c2c2f;
+      }
+      a:focus-visible,
+      button:focus-visible {
+        outline: 2px solid var(--action);
+        outline-offset: 2px;
+      }
+      ol {
+        margin: 0 0 28px;
+        padding-left: 20px;
+        color: var(--secondary);
+      }
+      ol li {
+        margin-bottom: 6px;
+      }
+      ol strong {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .code {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 12px 14px;
+        background: var(--raised);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+      }
+      .code code {
+        flex: 1;
+        font:
+          13px/1.4 ui-monospace,
+          "SF Mono",
+          Menlo,
+          monospace;
+        color: var(--secondary);
+        overflow-wrap: anywhere;
+      }
+      .code button {
+        padding: 6px 12px;
+        font-size: 13px;
+      }
+      .fine {
+        margin-top: 24px;
+        color: var(--tertiary);
+        font-size: 13px;
+      }
+      .fine a {
+        color: var(--secondary);
+        text-underline-offset: 3px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="app">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.6"
+          aria-hidden="true"
+        >
+          <rect x="6" y="2.5" width="12" height="19" rx="2.5" />
+          <path
+            d="M10 9.5l4.5 2.5-4.5 2.5z"
+            fill="currentColor"
+            stroke="none"
+          />
+        </svg>
+        Clip Builder
+      </div>
+      <h1 id="title">Join your team in Clip Builder</h1>
+      <p class="lede" id="lede">Opening your invite…</p>
+      <div id="ready" hidden>
+        <div class="actions">
+          <a class="button primary" id="open">Open in Clip Builder</a>
+          <a class="button secondary" id="open-beta"
+            >Open in Clip Builder Beta</a
+          >
+        </div>
+        <ol>
+          <li>Clip Builder opens on <strong>Join a Team</strong>.</li>
+          <li>
+            Send yourself a code and enter the
+            <strong>8-digit code</strong> from your email.
+          </li>
+          <li>
+            Choose where the team's profile goes on your Mac, then
+            <strong>Join and Sync</strong>.
+          </li>
+        </ol>
+        <div class="code">
+          <code id="code"></code>
+          <button type="button" id="copy">Copy Code</button>
+        </div>
+        <p class="fine">
+          Nothing happens? Open Clip Builder, choose
+          <strong>Join Team</strong> in the title bar, and paste the code. Don't
+          have the app?
+          <a href="https://github.com/abghandour/ClipBuilder/releases/latest"
+            >Download Clip Builder</a
+          >.
+        </p>
+      </div>
+    </main>
+    <script>
+      (() => {
+        const params = new URLSearchParams(
+          location.hash.slice(1) || location.search.slice(1),
+        );
+        const code = (params.get("code") || "").trim().toLowerCase();
+        const email = (params.get("email") || "").trim().toLowerCase();
+        const title = document.getElementById("title"),
+          lede = document.getElementById("lede");
+        const uuid =
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+        if (!uuid.test(code)) {
+          lede.textContent =
+            "This link is missing its invite code. Open the link from the invite email again, or ask a teammate to send a new invite.";
+          lede.className = "lede problem";
+          return;
+        }
+        const query =
+          "code=" +
+          code +
+          (email
+            ? "&email=" + encodeURIComponent(email).replace(/%40/g, "@")
+            : "");
+        document.getElementById("open").href = "clipbuilder://join?" + query;
+        document.getElementById("open-beta").href =
+          "clipbuilder-beta://join?" + query;
+        document.getElementById("code").textContent = code;
+        document
+          .getElementById("copy")
+          .addEventListener("click", async (event) => {
+            try {
+              await navigator.clipboard.writeText(code);
+              event.target.textContent = "Copied";
+            } catch {}
+          });
+        const forAddress = (who) => {
+          const strong = document.createElement("strong");
+          strong.textContent = who;
+          return strong;
+        };
+        lede.textContent = "";
+        lede.append(
+          "Sign in with ",
+          forAddress(email || "the address this invite was sent to"),
+          ". The invite works only for that address.",
+        );
+        document.getElementById("ready").hidden = false;
+        // Team name and state, from the code alone (no sign-in): the same call the app makes.
+        fetch(
+          "https://nekytkrbudqttttazhgo.supabase.co/rest/v1/rpc/preview_invite",
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              apikey: "sb_publishable_b4Q9R20qEWUCIiX1oxDtyg_Bk8QWIvE",
+            },
+            body: JSON.stringify({ code }),
+          },
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .then((preview) => {
+            if (!preview) return;
+            if (preview.team_name)
+              title.textContent =
+                "Join " + preview.team_name + " in Clip Builder";
+            const problems = {
+              expired:
+                "This invite has expired. Ask a teammate to send a new one.",
+              used: "This invite was already used. If that was you on another Mac, open Clip Builder and sign in with the same email.",
+              revoked:
+                "This invite was cancelled. Ask a teammate to send a new one.",
+              invalid:
+                "This invite isn't recognised. Check that you opened the whole link.",
+            };
+            if (problems[preview.status]) {
+              lede.textContent = problems[preview.status];
+              lede.className = "lede problem";
+              document.getElementById("ready").hidden = true;
+            }
+          })
+          .catch(() => {});
+      })();
+    </script>
+  </body>
+</html>
