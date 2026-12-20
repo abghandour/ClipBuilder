@@ -82,7 +82,7 @@ credentials requires signing in again; it does not change stored Drive ids.
 Run the repository’s normal test suite:
 
 ```sh
-DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 xcodebuild -quiet -project "Clip Builder.xcodeproj" -scheme MyApp \
   -configuration Debug -destination 'platform=macOS' \
   -derivedDataPath /private/tmp/clipbuilder-tests CODE_SIGN_IDENTITY=- \

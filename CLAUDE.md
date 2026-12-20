@@ -9,7 +9,7 @@ slices, verify with the compiler.
 ## Build, test, run
 
 - Build and launch: follow `.claude/skills/run-app`. Scheme is `MyApp`, not
-  "Clip Builder". `DEVELOPER_DIR` must point at Xcode-beta. Ad-hoc signing only.
+  "Clip Builder". `DEVELOPER_DIR` must point at `/Applications/Xcode.app` (27.3; Xcode-beta was removed 2026-12-20). Ad-hoc signing only.
 - Compile check after a change: `build-for-testing` in Debug into `build-debug`.
   That is enough. Do not run a Release build or the test suite per change.
 - Tests run in exactly one place: `scripts/release.sh` calls `scripts/test.sh`

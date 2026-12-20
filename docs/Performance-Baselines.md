@@ -4,7 +4,7 @@ The opt-in baseline build exercises production services in a fresh scratch datab
 
 ## Build and record
 
-Requires Xcode with Instruments, an unlocked graphical macOS session, and the app's FFmpeg tools. The build defaults to `/Applications/Xcode-beta.app`; override `DEVELOPER_DIR` when needed. The dedicated Release build disables code coverage with `ENABLE_CODE_COVERAGE=NO` and `CLANG_ENABLE_CODE_COVERAGE=NO`.
+Requires Xcode with Instruments, an unlocked graphical macOS session, and the app's FFmpeg tools. The build defaults to `/Applications/Xcode.app`; override `DEVELOPER_DIR` when needed. The dedicated Release build disables code coverage with `ENABLE_CODE_COVERAGE=NO` and `CLANG_ENABLE_CODE_COVERAGE=NO`.
 
 ```sh
 python3 scripts/performance_baseline.py build

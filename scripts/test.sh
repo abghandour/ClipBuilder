@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode-beta.app/Contents/Developer}"
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 DERIVED_DATA="${CLIPBUILDER_TEST_DERIVED_DATA:-/private/tmp/clipbuilder-tests}"
 
 # Unit and integration tests. The integration suites disable themselves

@@ -16,7 +16,7 @@ import time
 import xml.etree.ElementTree as ET
 
 REPO = Path(__file__).resolve().parents[1]
-DEVELOPER = "/Applications/Xcode-beta.app/Contents/Developer"
+DEVELOPER = "/Applications/Xcode.app/Contents/Developer"
 DERIVED = REPO / "build/performance-baseline"
 APP = DERIVED / "Build/Products/Release/Clip Builder.app/Contents/MacOS/Clip Builder"
 

@@ -48,7 +48,7 @@ DIST_DIR="$REPO_ROOT/dist"
 TAG="v$VERSION"
 PKG_NAME="ClipBuilder-$VERSION.pkg"
 
-export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode-beta.app/Contents/Developer}"
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export NOTARY_PROFILE="${NOTARY_PROFILE:-ClipBuilderNotary}"
 
 step() { echo; echo "==> $1"; }

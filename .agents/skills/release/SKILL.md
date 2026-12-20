@@ -32,7 +32,9 @@ wait routinely takes 5–10 minutes.
    then run the script. `CURRENT_PROJECT_VERSION` (build number) always +1s on
    its own — leave it alone.
 3. Environment defaults are already correct for this machine (override only if
-   they've changed): `DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer`,
+   they've changed), except Xcode: `scripts/release.sh` (do not edit it) still
+   defaults to the removed Xcode-beta, so run it with
+   `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` exported,
    `NOTARY_PROFILE=ClipBuilderNotary`, Developer ID Application/Installer
    certificates in the keychain (team D7JTNCH58D), `gh` authenticated.
 4. Headless Chrome regenerates `docs/ClipBuilder-Getting-Started.pdf`; if

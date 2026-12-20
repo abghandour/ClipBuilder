@@ -13,22 +13,22 @@ test. A `build-for-testing` compile check is enough to know a change compiles.
 ## The one command that builds
 
 ```bash
-DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 xcodebuild -project "Clip Builder.xcodeproj" \
     -scheme MyApp \
     -configuration Release \
     -derivedDataPath build \
     -destination 'generic/platform=macOS' \
     CODE_SIGN_IDENTITY=- \
-    build 2>&1 | xcbeautify
+    build > build/xcodebuild.log 2>&1; grep -E "error:|BUILD (SUCCEEDED|FAILED)" build/xcodebuild.log | sort -u
 ```
 
 Non-obvious parts, all required:
 
-- **`DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer`** — `xcode-select` on this Mac points at the Command Line Tools; without the override, xcodebuild fails. (SwiftLint needs the same override for SourceKit.)
+- **`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`** — `xcode-select` on this Mac points at the Command Line Tools; without the override, xcodebuild fails. (SwiftLint needs the same override for SourceKit.)
 - **`-scheme MyApp`** — the scheme is `MyApp`, not "Clip Builder", despite the project/app name.
 - **`CODE_SIGN_IDENTITY=-`** — ad-hoc signing for local runs. Never distribute these products; releases go through `scripts/release.sh`.
-- **`xcbeautify`** is installed (`/opt/homebrew/bin/xcbeautify`) — always pipe through it; raw xcodebuild output is enormous. Drop the pipe only when debugging the build system itself.
+- **Log to a file, grep the result** — raw xcodebuild output is enormous and `xcbeautify` is not installed (checked 2026-12-20). Read the log only when the grep shows an error.
 - Run from the repo root. The project path contains a space — keep the quotes.
 
 Built app: `build/Build/Products/Release/Clip Builder.app`

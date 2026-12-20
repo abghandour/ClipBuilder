@@ -19,7 +19,7 @@ re-check line numbers, they drift.
 - Build command (from `.claude/skills/run-app/SKILL.md`):
 
   ```bash
-  DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
+  DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
   xcodebuild -project "Clip Builder.xcodeproj" -scheme MyApp -configuration Debug \
       -derivedDataPath build -destination 'platform=macOS' \
       CODE_SIGN_IDENTITY=- build 2>&1 | xcbeautify
@@ -96,7 +96,7 @@ these must get a regression test in the phase noted.
 5. Verify with an empty `@Test` that:
 
    ```bash
-   DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
+   DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
    xcodebuild -project "Clip Builder.xcodeproj" -scheme MyApp \
        -destination 'platform=macOS' -derivedDataPath build \
        CODE_SIGN_IDENTITY=- test

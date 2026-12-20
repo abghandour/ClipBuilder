@@ -14,7 +14,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RES_DIR="$REPO_ROOT/ClipBuilder/Resources"
 APP="$REPO_ROOT/build/Build/Products/Release/Clip Builder.app"
-export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode-beta.app/Contents/Developer}"
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 
 # A locked or asleep screen makes System Events and screencapture block
 # forever; bail out so release.sh ships the existing screenshots instead.
