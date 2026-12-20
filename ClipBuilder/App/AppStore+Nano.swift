@@ -76,8 +76,9 @@ extension AppStore {
         nano.passageChange = nil
         nano.titleProblem = nil
         nano.loadedVideoPath = nil
-        nano.playingClip = nil
         nano.videoID = video?.id
+        // Another video: the steps after this one are opened again by Continue.
+        nano.reached = nano.step
         nano.content = .init()
         nano.contentVideoID = nil
         nano.contentError = nil
@@ -205,7 +206,6 @@ extension AppStore {
         // The passages still to play were the old reel's.
         nano.reelPlayTask?.cancel()
         nano.reelPlayTask = nil
-        nano.playingClip = nil
         if let id = nano.selectedClipID, nano.draft.number(of: id) == nil { nano.clearSelection() }
         nanoSaveDraft()
     }
@@ -295,6 +295,13 @@ extension AppStore {
 
     /// Remove a passage, or move it `.move(step)` places. With B-roll on
     /// it the user is asked first (`nano.passageChange`); `confirmed` skips that.
+    /// Clear in "Your reel": takes every passage out at once (Undo brings them back).
+    func nanoClearReel() {
+        nano.passageChange = nil
+        nano.clearSelection()
+        nanoEdit { $0.removeAllPassages() }
+    }
+
     func nanoChangePassage(_ clipID: UUID, _ kind: NanoPassageChange.Kind, confirmed: Bool = false) {
         let touching = NanoBRollRules.touching(clipID, in: nano.draft.clips)
         if !confirmed, !touching.isEmpty, let number = nano.draft.number(of: clipID) {
@@ -395,64 +402,6 @@ extension AppStore {
         }
     }
 
-    // MARK: Fixing words and speakers
-
-    /// Replace a word with what was said; nil keeps it as heard.
-    func nanoFixWord(_ id: TranscriptWordRules.WordID, to text: String?) {
-        guard let database, let video = nano.video, let row = nano.content.rows.first(where: { $0.id == id.rowID }) else { return }
-        let tokens = TranscriptWordRules.tokens(row.text)
-        guard tokens.indices.contains(id.index) else { return }
-        let token = tokens[id.index]
-        nano.wordRange = nil
-        let generation = profileGeneration
-        Task {
-            defer { if generation == profileGeneration { nano.contentRevision += 1 } }
-            do {
-                if let text {
-                    let fixes = [id.index: TranscriptWordRules.replacement(for: token, with: text)]
-                    // A reviewed language stays reviewed after the user's own fix.
-                    let language = TranscriptReview.language(of: row, in: nano.content.rows)
-                    try await restampingTranscriptReviews(videoID: video.id, transcriptionKey: row.transcriptionKey,
-                                                          languages: [language]) {
-                        try await database.updateTranscriptTexts([(row.id, TranscriptWordRules.replacing(text: row.text, fixes: fixes))],
-                                                                 fixes: [row.id: fixes])
-                    }
-                    // A profile switch meanwhile: the video id is another profile's now.
-                    guard generation == profileGeneration else { return }
-                    await transcriptTextsChanged(videoID: video.id, transcriptionKey: row.transcriptionKey, rowIDs: [row.id])
-                } else {
-                    try await database.updateTranscriptTexts([], confirming: [row.id: [id.index: token]])
-                    guard generation == profileGeneration else { return }
-                    transcriptEdited(videoID: video.id)
-                }
-            } catch {
-                guard generation == profileGeneration else { return }
-                presentError("Could not fix the word", error)
-            }
-        }
-    }
-
-    /// The rows said without a break by whoever says this one.
-    func nanoTurn(around row: TranscriptRow) -> [TranscriptRow] {
-        let rows = nano.content.rows.filter { !$0.isTranslation }
-        guard let index = rows.firstIndex(where: { $0.id == row.id }) else { return [row] }
-        let label = nano.content.labels[row.id]
-        var first = index, last = index
-        while first > 0, nano.content.labels[rows[first - 1].id] == label { first -= 1 }
-        while last + 1 < rows.count, nano.content.labels[rows[last + 1].id] == label { last += 1 }
-        return Array(rows[first...last])
-    }
-
-    func nanoSetSpeaker(_ speaker: TranscriptRow.SpeakerAttribution, rows: [TranscriptRow]) {
-        guard let video = nano.video, !rows.isEmpty else { return }
-        let generation = profileGeneration
-        Task {
-            await setTranscriptSpeaker(rowIDs: rows.map(\.id), videoID: video.id, speaker: speaker)
-            guard generation == profileGeneration else { return }
-            nano.contentRevision += 1
-        }
-    }
-
     // MARK: The look
 
     func nanoSettingsChanged() {
@@ -469,6 +418,8 @@ extension AppStore {
 
     func nanoApply(_ recipe: VideoRecipe) {
         cancelGenerateCheck(panels: [.nano])
+        // Another recipe: Continue checks its voices before step 3 opens again.
+        if recipe.id != nano.settings.recipeID { nano.reached = nano.step }
         nano.settingsBefore = nano.settings
         nano.settings = nano.settings.applying(recipe, profile: activeProfile)
         nanoSettingsChanged()
@@ -1034,7 +985,6 @@ extension AppStore {
     /// Show a finished reel in step 4, in place of the preview.
     func nanoWatch(_ id: Int64) {
         cancelGenerateCheck(panels: [.nano])
-        nano.playingClip = nil
         nano.playback.pause()
         nano.step = .preview
         nano.watchingID = id
@@ -1153,7 +1103,6 @@ extension AppStore {
         // A voice or review check for the step left behind ends with it.
         cancelGenerateCheck(panels: [.nano])
         nano.playback.pause()
-        nano.playingClip = nil
         // Going on to step 4 shows this reel's preview, not a reel watched before.
         if step != .preview || nano.step != .preview { nano.watchingID = nil }
         nano.step = step

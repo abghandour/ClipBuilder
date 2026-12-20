@@ -285,6 +285,9 @@ extension NanoBRollRules {
 }
 
 extension NanoDraft {
+    /// Empty the reel: every passage and the B-rolls on them. One Undo step.
+    @discardableResult mutating func removeAllPassages() -> Bool { replace(with: []) }
+
     /// Take a passage out; the B-rolls on it go too. One Undo step.
     @discardableResult mutating func removePassage(_ id: UUID) -> Bool {
         replace(with: NanoBRollRules.clearing(id, in: clips).filter { $0.id != id })
@@ -429,5 +432,32 @@ nonisolated struct NanoBRollLibrary: Sendable {
     static func search(_ items: [Item], query: String) async -> [Item] {
         let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
         return items.filter { item in terms.allSatisfy { item.searchText.localizedStandardContains($0) } }
+    }
+}
+
+/// How long each person speaks in the reel, for the Passages tab: per
+/// passage, each speaker turn's kept words from the first word's start to
+/// the last word's end, cut to the passage. Pauses between turns count for
+/// nobody. Most first; ties by name.
+nonisolated enum NanoSpeakerTime {
+    struct Entry: Equatable, Sendable {
+        var name: String
+        var seconds: Double
+    }
+
+    static func entries(_ clips: [NanoClip], source: TranscriptQATrim.Transcript) -> [Entry] {
+        var seconds: [String: Double] = [:]
+        for clip in clips {
+            for line in source.lines {
+                let kept = line.words.filter { TranscriptQATrim.contains($0, in: clip.range) }
+                guard let first = kept.first, let last = kept.last else { continue }
+                let span = min(clip.end, last.end) - max(clip.start, first.start)
+                guard span > 0 else { continue }
+                let name = line.speaker.flatMap { $0.isEmpty ? nil : $0 } ?? TranscriptSpeakers.unknownLabel
+                seconds[name, default: 0] += span
+            }
+        }
+        return seconds.map { Entry(name: $0.key, seconds: $0.value) }
+            .sorted { $0.seconds != $1.seconds ? $0.seconds > $1.seconds : $0.name < $1.name }
     }
 }

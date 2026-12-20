@@ -47,17 +47,24 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
     /// A click on another passage makes it the one being edited.
     var onSelectSpan: ((Int) -> Void)? = nil
     var onDeleteSpan: ((Int) -> Void)? = nil
-    /// Shown after the Follow / Translation controls (Express puts its Add button here).
+    /// Shown after the Translation controls (Express puts its Add button here).
     var accessory: AnyView? = nil
     /// Words carrying something placed over them (Nano's B-roll): a coloured
     /// underline, and a badge on the first word.
     var underlines: [TranscriptUnderline] = []
     /// A row pinned under the words (the range review puts Add / Clear / Reset here).
     var footer: AnyView? = nil
-    /// False: no Transcript title, Follow toggle or Find row (Nano's reel
+    /// False: no Transcript title, Translation toggle or Find row (Nano's reel
     /// column, a short transcript in a narrow pane).
     var showsChrome = true
+    /// False: no "Transcript" title row, for a host that titles the panel
+    /// itself (Nano step 3). The Translation controls still show when there are any.
+    var showsTitle = true
+    /// The length of each speaker turn beside its name ("Carlos Prates · 10 s").
+    var showsTurnLengths = false
 
+    /// Playback keeps the line being spoken in view until the user scrolls
+    /// the transcript; the next Play follows again. No control: it is automatic.
     @State private var followsPlayback = true
     @AppStorage("transcriptQA.showTranslation") private var showTranslation = false
     @State private var selectedTranslationLanguages: [Int64: String] = [:]
@@ -94,6 +101,10 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
     }
 
     /// The lines on show: everyone's, or one speaker's.
+    private var turnLengths: [Int: Double] {
+        showsTurnLengths ? TranscriptQATrim.turnLengths(transcript.lines) : [:]
+    }
+
     private var shownLines: [TranscriptQATrim.Line] {
         guard let speakerFilter else { return transcript.lines }
         return transcript.lines.filter { ($0.speaker ?? TranscriptLineFilter.unknown) == speakerFilter }
@@ -173,9 +184,10 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
         let actions = lineActions.update(onSelect: onSelect, onSeek: { [playback] in playback.seek(to: $0) })
         VStack(alignment: .leading, spacing: 0) {
             if showsChrome {
+            if showsTitle || translationLanguage != nil || accessory != nil {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Theme.spaceS) {
-                    SectionLabel("Transcript")
+                    if showsTitle { SectionLabel("Transcript") }
                     Spacer(minLength: 0)
                     transcriptControls
                     if let accessory { accessory }
@@ -183,7 +195,7 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
                 // Narrow column: the accessory keeps the title row, the toggles get their own.
                 VStack(alignment: .leading, spacing: Theme.spaceS) {
                     HStack(spacing: Theme.spaceS) {
-                        SectionLabel("Transcript")
+                        if showsTitle { SectionLabel("Transcript") }
                         Spacer(minLength: 0)
                         if let accessory { accessory }
                     }
@@ -194,6 +206,7 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
             }
             .lineLimit(1).fixedSize(horizontal: false, vertical: true)
             .padding(Theme.spaceS)
+            }
             if !transcript.lines.isEmpty {
                 TranscriptFindRow(searchText: $searchText, matchCount: searchMatches.count, currentMatch: currentMatch,
                                   focused: $searchFocused, showsReplace: .constant(false), canReplace: false,
@@ -234,10 +247,6 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
 
     private var transcriptControls: some View {
         HStack(spacing: Theme.spaceS) {
-            Toggle("Follow", isOn: $followsPlayback)
-                .toggleStyle(.checkbox).controlSize(.small)
-                .lineLimit(1).fixedSize()
-                .help("Keep the line being spoken in view")
             if let language = translationLanguage {
                 Toggle("Translation", isOn: $showTranslation)
                     .toggleStyle(.checkbox).controlSize(.small)
@@ -300,6 +309,7 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
                                     translation: translationLanguage.flatMap { translationsByLanguage[$0]?[line.id] },
                                     canTrim: canTrim,
                                     spanSelection: spanSelection, addsSpans: onBeginSpan != nil,
+                                    turnSeconds: turnLengths[line.id],
                                     store: store,
                                     onSelect: { actions.onSelect($0) },
                                     onSeek: { actions.onSeek($0) })
@@ -322,6 +332,11 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
                     }
                     // Scrolling changes the word under a stationary pointer.
                     .onChange(of: store.frames) { _, _ in previewAtPointer() }
+                    // The user scrolled to read elsewhere: playback stops pulling
+                    // the view back until the next Play.
+                    .onScrollPhaseChange { _, phase in
+                        if phase == .interacting || phase == .tracking { followsPlayback = false }
+                    }
                     anchor(.start, word: firstWord, viewportHeight: geometry.size.height)
                     anchor(.end, word: lastWord, viewportHeight: geometry.size.height)
                     // Keyed by text, never the bare number: a line's ID is
@@ -382,8 +397,10 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
                     guard followsPlayback, playback.isPlaying, dragging == nil, let id else { return }
                     proxy.scrollTo(TranscriptLineScrollID(line: id), anchor: .center)
                 }
-                .onChange(of: followsPlayback) { _, follows in
-                    if follows, dragging == nil, let currentLine { proxy.scrollTo(TranscriptLineScrollID(line: currentLine), anchor: .center) }
+                .onChange(of: playback.isPlaying) { _, playing in
+                    guard playing else { return }
+                    followsPlayback = true
+                    if dragging == nil, let currentLine { proxy.scrollTo(TranscriptLineScrollID(line: currentLine), anchor: .center) }
                 }
                 .task(id: scrollDirection) {
                     guard scrollDirection != 0 else { return }
@@ -687,6 +704,8 @@ private struct TranscriptQALineView: View, Equatable {
     let canTrim: Bool
     let spanSelection: Bool
     let addsSpans: Bool
+    /// The turn this line opens, in seconds, shown beside the speaker.
+    var turnSeconds: Double? = nil
     /// Where the words' frames go; a reference, so not part of `==`.
     let store: TranscriptQAWordFrames
     let onSelect: (TranscriptQATrim.Word) -> Void
@@ -699,6 +718,7 @@ private struct TranscriptQALineView: View, Equatable {
             && lhs.otherRanges == rhs.otherRanges && lhs.underlines == rhs.underlines && lhs.spokenWordID == rhs.spokenWordID
             && lhs.showsTranslation == rhs.showsTranslation && lhs.translation == rhs.translation
             && lhs.canTrim == rhs.canTrim && lhs.spanSelection == rhs.spanSelection && lhs.addsSpans == rhs.addsSpans
+            && lhs.turnSeconds == rhs.turnSeconds
     }
 
     private func isSelected(_ word: TranscriptQATrim.Word) -> Bool {
@@ -749,6 +769,12 @@ private struct TranscriptQALineView: View, Equatable {
                 if let speaker = line.speaker, !line.continuesSpeaker {
                     SpeakerPill(speaker: speaker, font: .caption.weight(.semibold))
                         .help(speaker)
+                    if let turnSeconds {
+                        Text(TranscriptQATrim.turnLabel(turnSeconds))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            .lineLimit(1).fixedSize()
+                            .help("How long this turn runs")
+                    }
                 }
                 Spacer(minLength: 0)
                 Button(line.start.timecode) { onSeek(line.start) }

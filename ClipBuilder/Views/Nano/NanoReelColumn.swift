@@ -11,19 +11,14 @@ struct NanoTranscriptStep: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: Theme.spaceS) {
-                HStack(spacing: Theme.spaceS) {
-                    Text("Transcript").font(.headline).lineLimit(1).fixedSize()
-                    Spacer(minLength: Theme.spaceS)
-                    undoRedo
-                }
-                NanoTranscriptColumn(video: video)
-            }
-            .padding(Theme.spaceM)
+            NanoTranscriptColumn(video: video)
+                .padding(Theme.spaceM)
             .frame(maxWidth: .infinity)
             Divider()
+            // Wide enough for its header (Play, Clear, Suggest Again, model)
+            // inside the padding.
             NanoPassagePanel(video: video)
-                .frame(width: 380)
+                .frame(width: 460)
         }
         .task(id: store.activeProjectID) { await store.nanoLoadBRollLibrary() }
         .sheet(item: Binding(get: { store.nano.brollSheet }, set: { store.nano.brollSheet = $0 })) { request in
@@ -46,32 +41,26 @@ struct NanoTranscriptStep: View {
         guard let change = store.nano.passageChange else { return "" }
         return change.kind == .remove ? "Remove passage \(change.number)?" : "Move passage \(change.number)?"
     }
-
-    private var undoRedo: some View {
-        let nano = store.nano
-        return ControlGroup {
-            Button("Undo", systemImage: "arrow.uturn.backward") { store.nanoEdit { $0.undo() } }
-                .keyboardShortcut("z", modifiers: .command)
-                .disabled(!nano.draft.canUndo).help("Undo the last change to the passages (⌘Z)")
-            Button("Redo", systemImage: "arrow.uturn.forward") { store.nanoEdit { $0.redo() } }
-                .keyboardShortcut("z", modifiers: [.command, .shift])
-                .disabled(!nano.draft.canRedo).help("Redo (⇧⌘Z)")
-        }
-        .labelStyle(.iconOnly).fixedSize()
-    }
 }
 
-/// "Your reel": the passages, the meter against the recipe's length,
-/// Suggest Again and the review state of each language the reel uses.
+/// "Your reel": the meter against the recipe's length, Suggest Again, and
+/// one card switched between the passages (order, remove) and the reel's
+/// own words (B-roll). No dividers: spacing separates the parts.
 private struct NanoPassagePanel: View {
     @Environment(AppStore.self) private var store
     let video: VideoRecord
 
+    enum Tab: Hashable { case passages, words }
+    /// Whole-clip reels have one passage, so they open on the words.
+    @State private var tab: Tab?
+
     var body: some View {
         let nano = store.nano
         let whole = store.nanoUsesWholeClip
+        let clips = nano.draft.clips
+        let shown = tab ?? (whole ? .words : .passages)
         VStack(alignment: .leading, spacing: Theme.spaceM) {
-            VStack(alignment: .leading, spacing: Theme.spaceM) {
+            VStack(alignment: .leading, spacing: Theme.spaceS) {
                 HStack(spacing: Theme.spaceS) {
                     Text("Your reel").font(.headline).lineLimit(1).fixedSize()
                     Spacer(minLength: Theme.spaceS)
@@ -80,6 +69,25 @@ private struct NanoPassagePanel: View {
                         Text("Picking…").font(.callout).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                     } else {
                         let empty = nano.draft.clips.isEmpty
+                        if !empty {
+                            let playing = nano.playback.isPlaying
+                            Button {
+                                if playing { store.nanoStopReelPlay() }
+                                else { store.nanoPlayReel(0...NanoReelClock.length(nano.draft.clips)) }
+                            } label: {
+                                Label(playing ? "Stop" : "Play", systemImage: playing ? "stop.fill" : "play.fill")
+                                    .lineLimit(1).fixedSize()
+                            }
+                            .fixedSize()
+                            .help(playing ? "Stop playing" : "Play the passages one after another, as the reel will run")
+                            .accessibilityLabel(playing ? "Stop" : "Play Reel")
+                            Button { store.nanoClearReel() } label: {
+                                Label("Clear", systemImage: "xmark.circle").lineLimit(1).fixedSize()
+                            }
+                            .buttonStyle(.borderlessHover)
+                            .disabled(nano.draftKey == nil)
+                            .help("Take every passage out of the reel, with their B-roll. Undo brings them back.")
+                        }
                         if whole {
                             Button { store.nanoSuggestPassages() } label: {
                                 Label("Whole Clip Again", systemImage: "sparkles").lineLimit(1).fixedSize()
@@ -103,48 +111,53 @@ private struct NanoPassagePanel: View {
                     FormCaption("Could not pick passages: \(error)", tone: .warning)
                 }
             }
-            .padding([.horizontal, .top], Theme.spaceL)
-            Divider()
-            if nano.draft.clips.isEmpty {
+            if clips.isEmpty {
                 Text(store.nanoIsSuggesting ? "The AI is reading the transcript…"
                      : "No passages yet. Drag across words in the transcript, or press Suggest Passages.")
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, Theme.spaceL)
                     .frame(maxHeight: .infinity, alignment: .top)
             } else {
-                // Its own height up to a cap, then it scrolls: many passages
-                // never push the reel's words out of the column.
-                ScrollView {
-                    NanoPassageList()
-                        .padding(.horizontal, Theme.spaceL)
+                let brolls = NanoBRollRules.numbered(clips).count
+                Picker("Show", selection: Binding(get: { shown }, set: { tab = $0 })) {
+                    Text("Passages (\(clips.count))").tag(Tab.passages)
+                    Text(brolls == 0 ? "Words & B-roll" : "Words & B-roll (\(brolls))").tag(Tab.words)
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(height: min(NanoPassageList.height(count: nano.draft.clips.count), 240))
-                Divider()
-                NanoReelWords(video: video).frame(maxHeight: .infinity)
+                .pickerStyle(.segmented).labelsHidden()
+                .help("Passages: their order and length. Words & B-roll: the reel's words, to put B-roll on them.")
+                Group {
+                    switch shown {
+                    case .passages:
+                        VStack(alignment: .leading, spacing: 0) {
+                            ScrollView {
+                                NanoPassageList().padding(.horizontal, Theme.spaceS)
+                            }
+                            .scrollBounceBehavior(.basedOnSize)
+                            NanoSpeakerTimeRow(entries: NanoSpeakerTime.entries(clips, source: nano.content.transcript))
+                                .padding(.horizontal, Theme.spaceS)
+                            Text("Drag a row to reorder. Click one to adjust its start and end in the transcript.")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                                .padding(Theme.spaceS)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    case .words:
+                        NanoReelWords(video: video)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: Theme.cardRadius))
             }
-            Divider()
-            NanoReviewChips(video: video)
-                .padding([.horizontal, .bottom], Theme.spaceL)
         }
+        .padding(Theme.spaceM)
     }
 
     @ViewBuilder
     private func explanation(whole: Bool) -> some View {
         if whole {
-            Label("The \(store.nanoRecipe?.name ?? "Talking Head") recipe uses the whole clip. Small talk at the start and end is left out.",
-                  systemImage: "sparkles")
-                .font(.callout).fixedSize(horizontal: false, vertical: true)
-                .padding(Theme.spaceS)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.cardRadius))
-        } else if let target = store.nano.settings.targetSeconds {
-            Text("The recipe is about \(Int(target.rounded())) s. Make the reel any length; the bar shows how it compares.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        } else {
-            Text("The recipe sets no length.")
-                .font(.callout).foregroundStyle(.secondary)
+            Label("Uses the whole clip, small talk at the start and end left out.", systemImage: "sparkles")
+                .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                .help("The \(store.nanoRecipe?.name ?? "Talking Head") recipe uses the whole clip. Small talk at the start and end is left out.")
         }
     }
 
@@ -163,6 +176,8 @@ private struct NanoPassagePanel: View {
                 .progressViewStyle(.linear)
                 .tint(tint)
                 .accessibilityLabel("Reel length")
+                .help(nano.settings.targetSeconds.map { "Any length is fine; the bar compares the reel with the recipe's \(Int($0.rounded())) s." }
+                      ?? "The recipe sets no length.")
                 .accessibilityValue("\(nano.draft.duration.timecode), \(reading.caption)")
             HStack {
                 Text(nano.draft.duration.timecode).font(.callout.monospacedDigit().weight(.semibold))
@@ -219,7 +234,7 @@ private struct NanoReelWords: View {
                                     color: NanoBRollPalette.color(item.number), label: "B\(item.number)")
             },
             footer: AnyView(strip(transcript)),
-            showsChrome: false)
+            showsChrome: false, showsTurnLengths: true)
     }
 
     /// What can be done with the reel's selection or the selected B-roll.
@@ -268,10 +283,11 @@ private struct NanoReelWords: View {
             }
             .controlSize(.small)
         } else {
-            Label("Drag across the reel’s words to put B-roll on them. Click coloured words to edit a B-roll.",
+            Label(NanoBRollRules.numbered(clips).isEmpty ? "Drag across words to add B-roll."
+                  : "Drag across words to add B-roll. Click coloured words to edit one.",
                   systemImage: "film")
                 .font(.caption).foregroundStyle(.secondary)
-                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1).truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -293,6 +309,33 @@ private struct NanoReelWords: View {
     }
 }
 
+/// How long each person speaks in the reel: "● Marcello Spinelli 0:38".
+private struct NanoSpeakerTimeRow: View {
+    let entries: [NanoSpeakerTime.Entry]
+
+    var body: some View {
+        if !entries.isEmpty {
+            VStack(alignment: .leading, spacing: Theme.spaceXS) {
+                Text("Speaking time").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                FlowLayout(spacing: Theme.spaceM) {
+                    ForEach(entries, id: \.name) { entry in
+                        HStack(spacing: 5) {
+                            Circle().fill(SpeakerColors.color(for: entry.name)).frame(width: 7, height: 7)
+                            Text(entry.name).lineLimit(1)
+                            Text(NanoPassagePick.clock(entry.seconds)).monospacedDigit().foregroundStyle(.secondary)
+                        }
+                        .font(.callout).fixedSize()
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help("How long each person speaks in the reel, pauses between them left out")
+        }
+    }
+}
+
 /// The reel's passages, one line each: number, words, B-roll badges,
 /// length and Remove. Drag a line to reorder; a line marks where it lands.
 /// Moving or removing a passage carrying B-roll asks first, since its
@@ -305,11 +348,6 @@ private struct NanoPassageList: View {
     private let spacing: CGFloat = 2
     private var pitch: CGFloat { rowHeight + spacing }
     private static let space = "nanoPassages"
-
-    /// The list's height with `count` lines, its padding included.
-    static func height(count: Int) -> CGFloat {
-        CGFloat(count) * 28 - 2 + Theme.spaceS * 2
-    }
 
     static func names(_ numbers: [Int]) -> String {
         let names = numbers.map { "B\($0)" }
@@ -417,26 +455,16 @@ struct NanoReviewChips: View {
         let options = store.nanoOptions(store.nano.settings, video: video)
         let dubs = options.effectiveDubLanguages
         let open = lines.filter { $0.state != .reviewed }
-        VStack(alignment: .leading, spacing: Theme.spaceS) {
-            SectionLabel("Transcript")
-            if lines.isEmpty {
-                Text("Nothing in this reel uses the transcript's words.").font(.caption).foregroundStyle(.secondary)
-            } else {
-                FlowLayout(spacing: Theme.spaceXS) {
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in chip(line) }
-                }
-            }
+        // One row under the transcript's title: a chip per language the
+        // reel uses, then what an unreviewed one means and Review….
+        FlowLayout(spacing: Theme.spaceXS) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in chip(line) }
             if let first = open.first {
-                Label(warning(first), systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout).symbolRenderingMode(.multicolor)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(Theme.spaceS)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: Theme.cardRadius))
-            }
-            if !open.isEmpty {
-                Button("Review Transcript…") { focus = nil; reviewing = true }
-                    .lineLimit(1).fixedSize()
+                Text(warning(first))
+                    .font(.caption).foregroundStyle(.orange).lineLimit(1).fixedSize()
+                    .padding(.horizontal, Theme.spaceXS)
+                Button("Review…") { focus = nil; reviewing = true }
+                    .controlSize(.small).lineLimit(1).fixedSize()
                     .help("Open the transcript sheet on the languages not reviewed. Reviews are made there, per language.")
             }
         }
@@ -477,14 +505,15 @@ struct NanoReviewChips: View {
         return Label("\(name(line)) \(UnreviewedTranscriptNotice.stateText(line))",
                      systemImage: reviewed ? "checkmark" : "exclamationmark.triangle")
             .font(.caption).lineLimit(1).fixedSize()
-            .foregroundStyle(reviewed ? Color.accentColor : Color.orange)
+            .foregroundStyle(reviewed ? Color.secondary : Color.orange)
             .padding(.horizontal, 8).padding(.vertical, 3)
-            .overlay { Capsule().strokeBorder(reviewed ? Color.accentColor.opacity(0.5) : Color.orange.opacity(0.4)) }
+            .background(reviewed ? Color.primary.opacity(0.06) : Color.clear, in: Capsule())
+            .overlay { if !reviewed { Capsule().strokeBorder(Color.orange.opacity(0.4)) } }
     }
 
     private func warning(_ line: UnreviewedTranscriptNotice.Line) -> String {
         let name = line.code.isEmpty ? "The transcript" : DubLanguageChoices.languageName(line.code)
-        return line.isOriginal ? "\(name) is \(UnreviewedTranscriptNotice.stateText(line)). Captions show these words as they are."
-            : "The \(name) dub is \(UnreviewedTranscriptNotice.stateText(line)). It speaks the AI's translation as it is."
+        return line.isOriginal ? "Captions show \(name) words as they are."
+            : "The \(name) dub speaks the AI's translation as it is."
     }
 }

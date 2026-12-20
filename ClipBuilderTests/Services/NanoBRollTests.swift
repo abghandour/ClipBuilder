@@ -179,6 +179,31 @@ struct NanoBRollTests {
         #expect(NanoBRollRules.coveredRange(12...14.4, words: words) == 12...14.8)
     }
 
+    @Test func speakerTimeAddsEachTurnCutToItsPassage() {
+        let words = (0..<30).map { TranscriptQATrim.Word(id: $0, text: "w\($0)", start: Double($0) * 2, end: Double($0) * 2 + 1) }
+        var source = TranscriptQATrim.Transcript()
+        source.words = words
+        source.lines = [TranscriptQATrim.Line(id: 0, start: 0, end: 30, speaker: "Ana", words: Array(words[0..<15])),
+                        TranscriptQATrim.Line(id: 1, start: 30, end: 60, speaker: "Raoni", words: Array(words[15...]))]
+        // Passage 1: 40–46 (Raoni's w20–w22: 40 to 45), passage 2: 26–33
+        // (Ana's w13–w14: 26 to 29, then Raoni's w15–w16: 30 to 33).
+        let entries = NanoSpeakerTime.entries([NanoClip(start: 40, end: 46), NanoClip(start: 26, end: 33)], source: source)
+        #expect(entries == [.init(name: "Raoni", seconds: 8), .init(name: "Ana", seconds: 3)])
+        #expect(NanoSpeakerTime.entries([], source: source).isEmpty)
+    }
+
+    @Test func aTurnRunsFromItsNameToItsLastContinuingLine() {
+        let lines = [
+            TranscriptQATrim.Line(id: 0, start: 0, end: 4, speaker: "Ana", words: []),
+            TranscriptQATrim.Line(id: 1, start: 4.5, end: 14, speaker: "Raoni", words: []),
+            TranscriptQATrim.Line(id: 2, start: 15, end: 30, speaker: "Raoni", words: [], continuesSpeaker: true),
+            TranscriptQATrim.Line(id: 3, start: 31, end: 33.25, speaker: "Ana", words: []),
+        ]
+        #expect(TranscriptQATrim.turnLengths(lines) == [0: 4, 1: 25.5, 3: 2.25])
+        #expect(TranscriptQATrim.turnLabel(4.04) == "4.0 s")
+        #expect(TranscriptQATrim.turnLabel(25.5) == "26 s")
+    }
+
     @Test func theReelTranscriptIsTheKeptWordsOnTheReelClock() {
         let words = (0..<30).map { TranscriptQATrim.Word(id: $0, text: "w\($0)", start: Double($0) * 2, end: Double($0) * 2 + 1) }
         var source = TranscriptQATrim.Transcript()

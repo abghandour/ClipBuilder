@@ -2,24 +2,39 @@ import SwiftUI
 
 /// Nano's step 3 transcript. Drag across words to add a passage; click one
 /// word to select exactly that word. Passages show in the colour and number
-/// they have in the reel.
+/// they have in the reel. Read-only for the words and speakers (user rule,
+/// December 20, 2026): Edit Transcript… opens the transcript sheet, where
+/// every correction is made.
 struct NanoTranscriptColumn: View {
     @Environment(AppStore.self) private var store
     let video: VideoRecord
-    @State private var fixing: FixTarget?
-    @State private var doubtIndex = 0
-
-    private struct FixTarget: Identifiable, Equatable {
-        var id: TranscriptWordRules.WordID
-        var heard: String
-        var suggestion: String?
-        var start: Double
-        var end: Double
-    }
+    @State private var editingTranscript = false
 
     var body: some View {
+        VStack(alignment: .leading, spacing: Theme.spaceS) {
+            // One row for the column: its title, the reel's Undo / Redo, Play
+            // and the transcript sheet. The panel draws no title of its own.
+            HStack(spacing: Theme.spaceS) {
+                Text("Transcript").font(.headline).lineLimit(1).fixedSize()
+                Spacer(minLength: Theme.spaceS)
+                undoRedo
+                playButton
+                editButton
+            }
+            NanoReviewChips(video: video)
+            content
+        }
+        .sheet(isPresented: $editingTranscript, onDismiss: {
+            // Words or speakers fixed in the sheet: read the transcript again.
+            store.nano.contentRevision += 1
+        }) {
+            TranscriptSheet(video: video).environment(store)
+        }
+    }
+
+    private var content: some View {
         let nano = store.nano
-        Group {
+        return Group {
             if nano.contentVideoID != video.id, let error = nano.contentError {
                 ContentUnavailableView {
                     Label("Could not read this video", systemImage: "exclamationmark.triangle")
@@ -45,13 +60,21 @@ struct NanoTranscriptColumn: View {
             }
         }
         .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: Theme.cardRadius))
-        .popover(item: $fixing, attachmentAnchor: .point(.bottom), arrowEdge: .bottom) { target in
-            NanoWordFix(heard: target.heard, suggestion: target.suggestion,
-                       hear: { hear(target.start, target.end) },
-                       fix: { store.nanoFixWord(target.id, to: $0); fixing = nil },
-                       keep: { store.nanoFixWord(target.id, to: nil); fixing = nil })
-        }
     }
+
+    private var undoRedo: some View {
+        let nano = store.nano
+        return ControlGroup {
+            Button("Undo", systemImage: "arrow.uturn.backward") { store.nanoEdit { $0.undo() } }
+                .keyboardShortcut("z", modifiers: .command)
+                .disabled(!nano.draft.canUndo).help("Undo the last change to the passages (⌘Z)")
+            Button("Redo", systemImage: "arrow.uturn.forward") { store.nanoEdit { $0.redo() } }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .disabled(!nano.draft.canRedo).help("Redo (⇧⌘Z)")
+        }
+        .labelStyle(.iconOnly).fixedSize()
+    }
+
 
     private var panel: some View {
         let nano = store.nano
@@ -77,44 +100,37 @@ struct NanoTranscriptColumn: View {
             onSpanPreview: { range in
                 nano.isSpanning = true
                 nano.trimRange = nil
-                nano.playingClip = nil
                 nano.wordRange = range
             },
-            draftSpans: clips.enumerated().compactMap { index, clip in
-                // The selected clip's own number is drawn from `range`.
-                clip.id == nano.selectedClipID && nano.wordRange == nil ? nil
-                    : TranscriptDraftSpan(number: index + 1, range: clip.range)
-            },
-            paintsDraftSpans: false, numbersLoneSpan: true, spanNoun: "Passage", clickSelectsSpan: false,
-            currentSpanNumber: nano.wordRange == nil ? nano.selectedClipID.flatMap { nano.draft.number(of: $0) } : nil,
-            onSelectSpan: { number in
-                guard clips.indices.contains(number - 1) else { return }
-                store.nanoSelect(clips[number - 1].id, jumps: false)
-            },
-            onDeleteSpan: { number in
-                guard clips.indices.contains(number - 1) else { return }
-                store.nanoChangePassage(clips[number - 1].id, .remove)
-            },
-            accessory: nano.content.doubts.isEmpty ? nil : AnyView(doubtButton),
-            footer: AnyView(strip))
+            // No numbers or remove buttons floating over the words: each
+            // passage's colour matches its numbered row in Your reel, which
+            // has the remove button (user, December 20, 2026).
+            spanNoun: "Passage", clickSelectsSpan: false,
+            footer: AnyView(strip), showsTitle: false, showsTurnLengths: true)
     }
 
-    private var doubtButton: some View {
-        let doubts = store.nano.content.doubts
+    /// Plays the recording from the word last clicked, as Space does.
+    private var playButton: some View {
+        let playing = store.nano.playback.isPlaying
         return Button {
-            let doubt = doubts[doubtIndex % doubts.count]
-            doubtIndex += 1
-            store.nano.selectedClipID = nil
-            store.nano.wordRange = doubt.start...max(doubt.start, doubt.end)
-            store.nano.jump += 1
-            store.nano.playback.seek(to: doubt.start)
-            fixing = FixTarget(id: doubt.id, heard: TranscriptWordRules.parts(doubt.text).core,
-                               suggestion: doubt.suggestion?.to, start: doubt.start, end: doubt.end)
+            store.nanoStopReelPlay()
+            if !playing { store.nano.playback.play() }
         } label: {
-            Label("\(doubts.count) unsure", systemImage: "questionmark.circle").lineLimit(1).fixedSize()
+            Label(playing ? "Pause" : "Play", systemImage: playing ? "pause.fill" : "play.fill")
+                .lineLimit(1).fixedSize()
         }
-        .controlSize(.small)
-        .help("Words the transcriber was not sure of: go to the next one and fix it")
+        .fixedSize()
+        .help(playing ? "Pause (Space)" : "Play from the word you clicked (Space)")
+    }
+
+    private var editButton: some View {
+        let doubts = store.nano.content.doubts.count
+        return Button { editingTranscript = true } label: {
+            Label(doubts == 0 ? "Edit Transcript…" : "Edit Transcript… · \(doubts) unsure", systemImage: "pencil")
+                .lineLimit(1).fixedSize()
+        }
+        .help(doubts == 0 ? "Fix words and speakers in the transcript sheet"
+              : "Fix words and speakers in the transcript sheet. \(doubts) words the transcriber was not sure of are marked there.")
     }
 
     /// What can be done with the selection.
@@ -178,82 +194,22 @@ struct NanoTranscriptColumn: View {
 
     private func wordMenu(range: ClosedRange<Double>, picked: [TranscriptQATrim.Word]) -> some View {
         let nano = store.nano
-        let word = picked.count == 1 ? picked.first : nil
-        let wordID = word.flatMap { NanoWords.wordID(for: $0, rows: nano.content.rows) }
-        let row = NanoWords.row(at: range.lowerBound, rows: nano.content.rows)
         let clip = nano.draft.clips.first { $0.range.contains((range.lowerBound + range.upperBound) / 2) }
         return Menu("More") {
             if let clip, let number = nano.draft.number(of: clip.id) {
                 Button("Adjust Passage \(number)") { store.nanoSelect(clip.id, jumps: false) }
             }
-            if let word {
-                Button("Fix Word…") {
-                    guard let wordID else { return }
-                    fixing = FixTarget(id: wordID, heard: TranscriptWordRules.parts(word.text).core,
-                        suggestion: nano.content.doubts.first { $0.id == wordID }?.suggestion?.to,
-                        start: word.start, end: word.end)
-                }
-                .disabled(wordID == nil)
-            }
-            if let row {
-                Menu("This Line Is Said By") { speakers { store.nanoSetSpeaker($0, rows: [row]) } }
-                Menu("This Whole Turn Is Said By") { speakers { store.nanoSetSpeaker($0, rows: store.nanoTurn(around: row)) } }
-            }
+            Button("Edit Transcript…") { editingTranscript = true }
             Divider()
             Button("Clear Selection") { nano.clearSelection() }
         }
         .fixedSize()
-        .help("Fix the word or change who says it")
-    }
-
-    @ViewBuilder
-    private func speakers(_ choose: @escaping (TranscriptRow.SpeakerAttribution) -> Void) -> some View {
-        ForEach(store.nano.content.roster) { person in
-            Button(person.displayName) { choose(.person(key: person.key)) }
-        }
-        Divider()
-        Button("Unknown") { choose(.unknown) }
-        Button("Whoever the Speaker Map Says") { choose(.automatic) }
+        .help("Adjust the passage, or open the transcript sheet to fix words and speakers")
     }
 
     private func hear(_ start: Double, _ end: Double) {
         let range = TranscriptWordRules.listenRange(start: start, end: end, duration: video.duration)
         store.nano.playback.play(from: range.lowerBound, until: range.upperBound)
-    }
-}
-
-private struct NanoWordFix: View {
-    let heard: String
-    let suggestion: String?
-    let hear: () -> Void
-    let fix: (String) -> Void
-    let keep: () -> Void
-    @State private var text = ""
-    @FocusState private var focused: Bool
-
-    private var typed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Theme.spaceS) {
-            Text("What was said?").font(.headline)
-            TextField("Word", text: $text)
-                .textFieldStyle(.roundedBorder).frame(width: 240).focused($focused)
-                .onSubmit { if !typed.isEmpty, typed != heard { fix(typed) } }
-            if let suggestion, suggestion != typed {
-                Button("Use “\(suggestion)”") { text = suggestion }.controlSize(.small)
-            }
-            HStack {
-                Button("Hear It", systemImage: "play.fill", action: hear)
-                Spacer()
-                Button("It’s Right", action: keep).help("Stop marking this word as unsure")
-                Button("Fix") { fix(typed) }
-                    .keyboardShortcut(.defaultAction).disabled(typed.isEmpty || typed == heard)
-            }
-            .lineLimit(1).fixedSize(horizontal: false, vertical: true)
-            Text("Fixed everywhere this transcript is used.").font(.caption).foregroundStyle(.secondary)
-        }
-        .padding(Theme.spaceM)
-        .onAppear { text = heard; focused = true }
     }
 }
 

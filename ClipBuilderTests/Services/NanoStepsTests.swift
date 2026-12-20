@@ -48,6 +48,17 @@ struct NanoStepsTests {
         #expect(!NanoStep.canOpen(.preview, from: .transcript, facts))
     }
 
+    @Test func theStepBarGoesForwardToAStepAlreadyReached() {
+        var facts = NanoStep.Facts(hasVideo: true, typed: true, hasTranscript: true, hasRecipe: true, hasPassages: true)
+        #expect(NanoStep.canOpen(.preview, from: .video, reached: .preview, facts))
+        #expect(NanoStep.canOpen(.transcript, from: .recipe, reached: .preview, facts))
+        #expect(!NanoStep.canOpen(.preview, from: .video, reached: .transcript, facts))
+        // Reached, but the reel lost its passages since.
+        facts.hasPassages = false
+        #expect(!NanoStep.canOpen(.preview, from: .video, reached: .preview, facts))
+        #expect(NanoStep.canOpen(.transcript, from: .video, reached: .preview, facts))
+    }
+
     @Test func aStepFallsBackWhenWhatItNeedsGoes() {
         let facts = NanoStep.Facts(hasVideo: true, typed: true, hasTranscript: false, hasRecipe: true, hasPassages: true)
         #expect(NanoStep.clamped(.preview, facts) == .recipe)

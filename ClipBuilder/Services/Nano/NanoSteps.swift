@@ -61,9 +61,10 @@ nonisolated enum NanoStep: Int, CaseIterable, Comparable, Sendable {
         return nil
     }
 
-    /// A step bar item opens only a step already reached: finished steps go back.
-    static func canOpen(_ step: NanoStep, from current: NanoStep, _ facts: Facts) -> Bool {
-        step <= current && step <= reachable(facts)
+    /// A step bar item opens a step already reached (`reached`: the furthest
+    /// opened since the video or recipe changed) that the facts still allow.
+    static func canOpen(_ step: NanoStep, from current: NanoStep, reached: NanoStep = .video, _ facts: Facts) -> Bool {
+        step <= max(current, reached) && step <= reachable(facts)
     }
 
     /// The step to show after the facts changed under it (the video lost its

@@ -568,4 +568,31 @@ nonisolated enum TranscriptQATrim {
         if endMoved && !startMoved { return setting(.end, at: end, in: original, limits: limits) }
         return clamped(start...max(start, end), limits: limits)
     }
+
+    /// Each speaker turn's length, keyed by the line that opens it (the one
+    /// showing the name): from that line's start to the end of the last line
+    /// continuing it.
+    static func turnLengths(_ lines: [Line]) -> [Int: Double] {
+        var result: [Int: Double] = [:]
+        var opener: Line?
+        var end = 0.0
+        func close() { if let opener { result[opener.id] = max(0, end - opener.start) } }
+        for line in lines {
+            if line.continuesSpeaker, opener != nil {
+                end = line.end
+            } else {
+                close()
+                opener = line
+                end = line.end
+            }
+        }
+        close()
+        return result
+    }
+
+    /// "10 s"; under ten seconds with a tenth: "4.5 s".
+    static func turnLabel(_ seconds: Double) -> String {
+        seconds < 9.95 ? String(format: "%.1f s", seconds) : "\(Int(seconds.rounded())) s"
+    }
+
 }

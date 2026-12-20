@@ -23,7 +23,10 @@ final class NanoModel {
     }
 
     // Steps (docs/Nano-Steps-Plan.md)
-    var step: NanoStep = .video
+    var step: NanoStep = .video { didSet { if step > reached { reached = step } } }
+    /// The furthest step opened since the video or the recipe last changed:
+    /// the step bar opens any step up to it, so going back to look loses nothing.
+    var reached: NanoStep = .video
     /// Step 1's search field and All / Ready switch.
     var videoSearch = ""
     var readyOnly = false
@@ -97,8 +100,6 @@ final class NanoModel {
 
     let playback = PodcastHighlightTrimPlayback()
     @ObservationIgnored var loadedVideoPath: String?
-    /// Play Clips: the place in the reel that is playing.
-    var playingClip: Int?
 
     /// Words selected in the reel's own transcript (reel clock): what
     /// Add B-roll covers. `reelSpanning` while the drag is under way.
@@ -227,8 +228,8 @@ final class NanoModel {
         finishedVideoIDs = [:]
         watchingID = nil
         readyID = nil
-        playingClip = nil
         step = .video
+        reached = .video
         videoSearch = ""
         readyOnly = false
         otherVideos = []

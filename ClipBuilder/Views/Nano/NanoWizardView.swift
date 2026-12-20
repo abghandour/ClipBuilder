@@ -77,26 +77,12 @@ struct NanoWizardView: View {
         .onChange(of: pageVisible) { _, visible in if !visible { store.nanoStopReelPlay() } }
         .unreviewedTranscriptAlert([.nano])
         .onDisappear { store.nanoStopReelPlay() }
-        .onChange(of: nano.playback.isPlaying) { _, playing in if !playing { playNextClip() } }
         // The rough cut sheet's Apply.
         .onAssistantCommand("\(NanoBatch.namespace).") { command in
             if command.actionID == WizardAssistant.applyFramingAction, let framing = command.text {
                 store.nanoSet("framing", .string(framing))
             }
         }
-    }
-
-    /// Play Passages: one passage ended by itself, so the next one starts.
-    private func playNextClip() {
-        let nano = store.nano
-        guard let index = nano.playingClip, nano.draft.clips.indices.contains(index) else { return }
-        let next = index + 1
-        guard nano.playback.time >= nano.draft.clips[index].end - 0.2, nano.draft.clips.indices.contains(next) else {
-            nano.playingClip = nil
-            return
-        }
-        nano.playingClip = next
-        nano.playback.play(from: nano.draft.clips[next].start, until: nano.draft.clips[next].end)
     }
 
     /// Space plays and Return adds the dragged words, on step 3 only.
@@ -106,7 +92,6 @@ struct NanoWizardView: View {
               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
         switch event.keyCode {
         case 49: // Space
-            nano.playingClip = nil
             nano.playback.togglePlay()
         case 36, 76: // Return
             guard let range = nano.wordRange else { return false }
@@ -190,11 +175,15 @@ private struct NanoFooter: View {
         case .recipe:
             Text("The recipe sets everything: layout, captions, title, music, logo, languages.")
         case .transcript:
-            if store.nanoUsesWholeClip {
-                Text("Whole clip, \(nano.draft.duration.timecode). Reviews are made in the transcript sheet, per language.")
+            let clips = nano.draft.clips
+            let brolls = NanoBRollRules.numbered(clips).count
+            let extra = brolls == 0 ? "" : " · \(brolls) B-roll"
+            if clips.isEmpty {
+                Text("Drag across the transcript, or press Suggest Passages.")
+            } else if store.nanoUsesWholeClip {
+                Text("Whole clip · \(nano.draft.duration.timecode)\(extra)")
             } else {
-                let count = nano.draft.clips.count
-                Text("\(count) passage\(count == 1 ? "" : "s"), \(nano.draft.duration.timecode). Captions use the transcript words as they are here.")
+                Text("\(clips.count) passage\(clips.count == 1 ? "" : "s") · \(nano.draft.duration.timecode)\(extra)")
             }
         case .preview:
             Text(nano.watchingID != nil ? "Another from This Video keeps the recipe and goes back to step 3."
@@ -233,8 +222,9 @@ struct NanoStepBar: View {
     }
 
     private func item(_ step: NanoStep, current: NanoStep, facts: NanoStep.Facts, showsChoices: Bool) -> some View {
-        let done = step < current
         let open = step == current
+        let reached = max(current, store.nano.reached)
+        let done = !open && step <= reached && step <= NanoStep.reachable(facts)
         return Button { if step != store.nano.step { store.nanoGo(step) } } label: {
             HStack(spacing: 5) {
                 Group {
@@ -257,8 +247,8 @@ struct NanoStepBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.borderlessHover)
-        .disabled(!NanoStep.canOpen(step, from: current, facts))
-        .help(done ? "Back to \(step.title)" : open ? "Step \(step.number): \(step.title)" : "Step \(step.number): \(step.title), after the steps before it")
+        .disabled(!NanoStep.canOpen(step, from: current, reached: store.nano.reached, facts))
+        .help(done ? "\(step < current ? "Back" : "Go") to \(step.title)" : open ? "Step \(step.number): \(step.title)" : "Step \(step.number): \(step.title), after the steps before it")
         .accessibilityLabel("Step \(step.number), \(step.title)\(done ? ", done" : open ? ", current" : "")")
     }
 
