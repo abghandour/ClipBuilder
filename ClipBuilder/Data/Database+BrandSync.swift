@@ -143,7 +143,7 @@ extension Database {
             try db.execute("DELETE FROM sync_binding")
             for name in ["sync_outbox", "sync_cursors", "sync_wire_rows", "sync_join_boundary",
                          "sync_profile_adoption", "sync_pending_parents", "profile_documents",
-                         "sync_profile_flags", "sync_seed_progress"] where tables.contains(name) {
+                         "sync_profile_flags", "sync_seed_progress", "sync_sent_stamps"] where tables.contains(name) {
                 try db.execute("DELETE FROM \(name)")
             }
             if tables.contains("sync_bootstrap") { try db.execute("UPDATE sync_bootstrap SET complete = 0 WHERE id = 1") }

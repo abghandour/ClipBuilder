@@ -91,8 +91,10 @@ struct NanoWizardView: View {
         guard pageVisible, store.wizardMode == .nano, nano.step == .transcript, nano.video != nil,
               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
         switch event.keyCode {
-        case 49: // Space
-            nano.playback.togglePlay()
+        case 49: // Space: as the transcript's Play button
+            let playing = nano.playback.isPlaying
+            store.nanoStopReelPlay()
+            if !playing { nano.playback.play() }
         case 36, 76: // Return
             guard let range = nano.wordRange else { return false }
             store.nanoAdd(range)

@@ -985,7 +985,7 @@ extension AppStore {
     /// Show a finished reel in step 4, in place of the preview.
     func nanoWatch(_ id: Int64) {
         cancelGenerateCheck(panels: [.nano])
-        nano.playback.pause()
+        nanoStopReelPlay()
         nano.step = .preview
         nano.watchingID = id
         if nano.readyID == id { nano.readyID = nil }
@@ -1102,7 +1102,7 @@ extension AppStore {
     func nanoGo(_ step: NanoStep) {
         // A voice or review check for the step left behind ends with it.
         cancelGenerateCheck(panels: [.nano])
-        nano.playback.pause()
+        nanoStopReelPlay()
         // Going on to step 4 shows this reel's preview, not a reel watched before.
         if step != .preview || nano.step != .preview { nano.watchingID = nil }
         nano.step = step

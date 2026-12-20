@@ -98,6 +98,9 @@ final class TeamSyncState {
     /// send) or a full cycle runs (a teammate changed those rows).
     @ObservationIgnored var cadenceSendHeldAt: Int?
     @ObservationIgnored var cadenceHeldForTeam = false
+    /// The server needs a newer app: the cadence stands down so its idle
+    /// status never covers "Sync needs update".
+    @ObservationIgnored var cadenceNeedsUpdate = false
     @ObservationIgnored var cadenceLastError: String?
     var paused = false
     var attached = false
@@ -392,13 +395,13 @@ final class TeamSyncState {
             do {
                 try await db.bindSync(to: scope)
                 try Task.checkCancellation()
+                guard store.profileGeneration == capturedGeneration else { throw CancellationError() }
             } catch {
-                // Stopped mid-bind: the library is not left bound to a join
-                // the profile never recorded.
-                if store.profileGeneration == capturedGeneration, !self.attached { try? await db.leaveSync() }
+                // Stopped mid-bind, or another profile opened meanwhile: this
+                // library is not left bound to a join its profile never recorded.
+                if store.profileGeneration != capturedGeneration || !self.attached { try? await db.leaveSync() }
                 throw error
             }
-            guard store.profileGeneration == capturedGeneration else { throw CancellationError() }
             // Merge only attachment fields into the current profile, after awaits.
             store.activeProfile.profileID = profileID
             store.activeProfile.teamID = team
@@ -621,7 +624,7 @@ final class TeamSyncState {
             if captured == generation {
                 pulledProfileID = profile; lastCycleCompleted = true
                 // Everything teammates changed is here now; sending may resume.
-                teamChangesWaiting = 0; cadenceHeldForTeam = false; cadenceSendHeldAt = nil
+                teamChangesWaiting = 0; cadenceHeldForTeam = false; cadenceSendHeldAt = nil; cadenceNeedsUpdate = false
             }
             let count = try await db.syncPendingCount()
             guard captured == generation else { throw CancellationError() }
@@ -758,6 +761,9 @@ final class TeamSyncState {
             await self.store?.jobs.cancelAndWait(kind: .teamSync)
             await self.automaticCycle?.value
             await self.coordinator.cancelAndWait()
+            // An automatic send or check finishes before the account goes.
+            self.cadenceWork?.cancel()
+            await self.cadenceWork?.value
             try await self.session().signOut()
             self.forgetAccount()
             self.codeSentTo = nil

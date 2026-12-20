@@ -15,6 +15,7 @@ extension TeamSyncState {
         cadenceWasActive = false
         cadenceSendHeldAt = nil
         cadenceHeldForTeam = false
+        cadenceNeedsUpdate = false
         cadenceLastError = nil
         teamChangesWaiting = 0
         cadenceTask = Task { [weak self] in
@@ -33,7 +34,12 @@ extension TeamSyncState {
     }
 
     private var cadenceIdle: Bool {
-        attached && signedIn && !paused && online && !leaving && !replacingProfile && !cycleInFlight && cadenceWork == nil
+        cadenceLive && online && !replacingProfile && !cycleInFlight && cadenceWork == nil && !cadenceNeedsUpdate
+    }
+
+    /// Still worth writing results for, after an await.
+    private var cadenceLive: Bool {
+        attached && signedIn && !paused && !leaving && !Task.isCancelled
     }
 
     private func cadenceTick() async {
@@ -84,21 +90,23 @@ extension TeamSyncState {
         do {
             guard let engine = try await cadenceEngine() else { return }
             guard try await coordinator.run({ try await engine.pushOnly() }) else { return }
-            guard captured == generation else { return }
+            guard captured == generation, cadenceLive else { return }
             let pending = (try? await db.syncPendingCount()) ?? 0
-            guard captured == generation else { return }
+            guard captured == generation, cadenceLive else { return }
             cadenceLastError = nil
             switch await engine.lastPushOnly {
             case .sent(let count):
                 noteSent(count)
                 // Nothing it may send (only the shared profile, which a full
-                // sync merges) waits for the count to change.
-                if pending > 0 { cadenceSendHeldAt = pending }
+                // sync merges) waits for the count to change. A send that
+                // went out leaves the rest to the next pass: an edit made
+                // meanwhile is sent then.
+                if count == 0, pending > 0 { cadenceSendHeldAt = pending }
             case .teamChanged(let count):
                 noteSent(count)
                 cadenceHeldForTeam = true
                 let waiting = (try? await engine.teamChangesWaiting()) ?? nil
-                guard captured == generation else { return }
+                guard captured == generation, cadenceLive else { return }
                 teamChangesWaiting = max(1, waiting ?? 1)
                 cadenceLastCheck = .now
             case .needsFullSync, nil:
@@ -119,10 +127,14 @@ extension TeamSyncState {
         do {
             guard let engine = try await cadenceEngine() else { return }
             let waiting = try await engine.teamChangesWaiting()
-            guard captured == generation, let waiting else { return }
+            guard captured == generation, cadenceLive, let waiting else { return }
             cadenceLastError = nil
-            if waiting != teamChangesWaiting {
-                teamChangesWaiting = waiting
+            // A send held for a teammate's write keeps offering the full sync,
+            // even when the count misses that write (this account on another
+            // Mac, or a send cut off before its stamps were recorded).
+            let shown = cadenceHeldForTeam ? max(1, waiting) : waiting
+            if shown != teamChangesWaiting {
+                teamChangesWaiting = shown
                 await showIdle()
             }
         } catch {
@@ -147,8 +159,9 @@ extension TeamSyncState {
         // Offline or a dropped request: the next tick tries again. The
         // network monitor, not this, decides the Offline label.
         if error is URLError { return }
+        guard cadenceLive else { return }
         if case SyncError.signedOut = error { forgetAccount(); status = "Team: signed out"; return }
-        if case SyncError.needsUpdate = error { cadenceHeldForTeam = true; status = "Sync needs update"; return }
+        if case SyncError.needsUpdate = error { cadenceNeedsUpdate = true; status = "Sync needs update"; return }
         if case SyncError.alreadySyncing = error { return }
         let text = error.localizedDescription
         if cadenceLastError != text {

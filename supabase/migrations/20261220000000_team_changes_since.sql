@@ -34,5 +34,5 @@ BEGIN
     RETURN total;
 END;
 $$;
-REVOKE ALL ON FUNCTION public.team_changes_since(uuid, uuid, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.team_changes_since(uuid, uuid, jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.team_changes_since(uuid, uuid, jsonb) TO authenticated;
