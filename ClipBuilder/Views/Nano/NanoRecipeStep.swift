@@ -20,7 +20,7 @@ struct NanoRecipeStep: View {
                             .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     }
                     if !store.videoRecipesReady {
-                        ProgressView("Loading recipes…").frame(maxWidth: .infinity, minHeight: 200)
+                        TeamRecipesPending()
                     } else if sections.isEmpty {
                         // Only recipes for the video's type are listed (docs/Recipe-Kinds-Plan.md).
                         if let type = video.type {
@@ -38,6 +38,7 @@ struct NanoRecipeStep: View {
                         }
                     }
                     if store.videoRecipesReady { hiddenLine }
+                    TeamRecipesHint()
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .padding(Theme.spaceL)

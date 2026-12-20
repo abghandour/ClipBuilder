@@ -169,8 +169,11 @@ nonisolated struct SupabaseClient: Sendable {
         return rows
     }
 
+    /// - Parameter quiet: statuses the caller handles itself (a 404 from a
+    ///   server without a newer function), kept out of the Errors log.
     func request(path: String, method: String = "GET", query: [URLQueryItem] = [],
-                         body: SyncMapping.WireRow? = nil, encodedBody: Data? = nil, prefer: String? = nil) async throws -> Data {
+                         body: SyncMapping.WireRow? = nil, encodedBody: Data? = nil, prefer: String? = nil,
+                         quiet: Set<Int> = []) async throws -> Data {
         try Task.checkCancellation()
         var components = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)
         components?.queryItems = query.isEmpty ? nil : query
@@ -194,7 +197,11 @@ nonisolated struct SupabaseClient: Sendable {
             // PostgREST says why (an unknown column, a constraint); without it a
             // 400 cannot be diagnosed. Its message never carries the token.
             let reason = String(decoding: data.prefix(600), as: UTF8.self)
-            ErrorLog.record("Team sync", "HTTP \(response.statusCode) for \(method) \(path): \(reason)")
+            if !quiet.contains(response.statusCode) {
+                ErrorLog.record("Team sync", "HTTP \(response.statusCode) for \(method) \(path): \(reason)")
+            }
+            // Supabase answers 429 when codes or calls come too fast.
+            if response.statusCode == 429 { throw SyncError.rateLimited }
             throw SyncError.http(response.statusCode)
         }
         return data

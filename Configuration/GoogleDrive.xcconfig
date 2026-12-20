@@ -3,4 +3,6 @@ INFOPLIST_FILE = Configuration/GoogleDrive-Info.plist
 // Voice Over records from the microphone. Set here as well as in the plist so a
 // build that swaps in the local plist (below) still carries the text.
 INFOPLIST_KEY_NSMicrophoneUsageDescription = Clip Builder records your voice when you hold Record in Voice Over.
+// Invite links open the app (docs/Team-Join-Plan.md); the beta overrides it.
+CLIPBUILDER_URL_SCHEME = clipbuilder
 #include? "GoogleDrive-Local.xcconfig"

@@ -14,4 +14,5 @@ PRODUCT_BUNDLE_IDENTIFIER = com.mokotti-solutions.clipbuilder.beta
 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon-Beta
 INFOPLIST_KEY_CFBundleDisplayName = Clip Builder Beta
 CLIPBUILDER_CHANNEL = beta
+CLIPBUILDER_URL_SCHEME = clipbuilder-beta
 PRODUCT_MODULE_NAME = Clip_Builder

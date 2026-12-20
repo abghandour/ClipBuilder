@@ -68,6 +68,12 @@ nonisolated enum SyncError: Error, LocalizedError, Equatable {
     case signedOut
     /// The sign-in code did not match or has expired.
     case codeRejected
+    /// Too many requests (codes sent too often).
+    case rateLimited
+    /// A pasted invite holds no code.
+    case invalidInviteCode
+    /// An invite that cannot be used, with the reason in the user's terms.
+    case invite(String)
 
     var errorDescription: String? {
         switch self {
@@ -78,6 +84,9 @@ nonisolated enum SyncError: Error, LocalizedError, Equatable {
         case .alreadySyncing: return "Team sync is already running."
         case .http(let code): return "Team sync request failed (HTTP \(code))."
         case .signedOut: return "Sign in to Team sync (Settings, Team) to keep syncing. Local work is still available."
+        case .rateLimited: return "Too many requests to the Team server. Wait a minute and try again."
+        case .invalidInviteCode: return "That isn't an invite link or code. Paste the whole link from the invite email."
+        case .invite(let reason): return reason
         case .codeRejected: return "That code didn't match or has expired. Use the newest \(TeamSignIn.codeLength)-digit code from your email, or Send Code again."
         }
     }

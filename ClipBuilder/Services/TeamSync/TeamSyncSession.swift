@@ -9,6 +9,9 @@ actor TeamSyncSession {
     private var session: SupabaseClient.Session?
     private var loaded = false
     private var generation = 0
+    /// Changes only when the account may have: sign-in, sign-out, or another
+    /// channel's session for a different address. A token rotation keeps it.
+    private var accountGeneration = 0
     private var refresh: Task<SupabaseClient.Session, Error>?
     private let item: AppKeychain.Item
 
@@ -62,6 +65,10 @@ actor TeamSyncSession {
         value.email = TeamSignIn.email(email)
         value.expires_at = Date().timeIntervalSince1970 + Double(value.expires_in ?? 3600)
         generation += 1
+        accountGeneration += 1
+        // A refresh of the last session must not answer for this one.
+        refresh?.cancel()
+        refresh = nil
         try save(value)
     }
 
@@ -70,6 +77,7 @@ actor TeamSyncSession {
         if (value.expires_at ?? 0) < Date().timeIntervalSince1970 + 60 {
             guard let token = value.refresh_token else { throw SyncError.signedOut }
             let capturedGeneration = generation
+            let capturedAccount = accountGeneration
             let task: Task<SupabaseClient.Session, Error>
             if let refresh { task = refresh }
             else {
@@ -78,14 +86,55 @@ actor TeamSyncSession {
             }
             do {
                 var renewed = try await task.value
-                guard capturedGeneration == generation else { throw CancellationError() }
+                guard capturedGeneration == generation else {
+                    // Another waiter already renewed this account: use its session.
+                    if capturedAccount == accountGeneration, session != nil { return try await client() }
+                    throw CancellationError()
+                }
                 renewed.email = value.email
                 renewed.expires_at = Date().timeIntervalSince1970 + Double(renewed.expires_in ?? 3600)
                 try save(renewed)
                 value = renewed
-                refresh = nil
+                if refresh == task { refresh = nil }
+            } catch SyncError.http(let status) where status == 400 || status == 401 {
+                // Another waiter already handled this failure: a sign-out
+                // ends the session, a renewal or rotation of the same
+                // account continues with it, and a new account cancels.
+                guard capturedGeneration == generation else {
+                    if session == nil { throw SyncError.signedOut }
+                    if capturedAccount == accountGeneration { return try await client() }
+                    throw CancellationError()
+                }
+                // The refresh token was revoked or expired: the stored
+                // session can never be renewed, so drop it and ask to sign in.
+                if refresh == task { refresh = nil }
+                // The other channel (stable or beta) may have signed in again
+                // since: its newer session in the shared item stays.
+                if let data = try? item.read(),
+                   let stored = try? JSONDecoder().decode(SupabaseClient.Session.self, from: data),
+                   stored.refresh_token != token {
+                    generation += 1
+                    // The same address: continue with its newer session.
+                    if let mine = value.email, let theirs = stored.email, TeamSignIn.email(mine) == TeamSignIn.email(theirs) {
+                        session = stored
+                        loaded = true
+                        markStored(true)
+                        return try await client()
+                    }
+                    // Another address signed in there: this channel's account
+                    // ended. Its item stays for that channel; the next explicit
+                    // sign-in check here reads it and shows that address.
+                    accountGeneration += 1
+                    session = nil
+                    loaded = false
+                    markStored(false)
+                    throw SyncError.signedOut
+                }
+                try? signOut()
+                throw SyncError.signedOut
             } catch {
-                refresh = nil
+                // Only this caller's own refresh: a newer one keeps running.
+                if refresh == task { refresh = nil }
                 throw error
             }
         }
@@ -96,6 +145,7 @@ actor TeamSyncSession {
 
     func signOut() throws {
         generation += 1
+        accountGeneration += 1
         refresh?.cancel()
         refresh = nil
         do { try item.write(nil) } catch { throw keychainError(error.status) }

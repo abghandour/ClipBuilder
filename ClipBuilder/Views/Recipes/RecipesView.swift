@@ -149,7 +149,12 @@ struct RecipesView: View {
             }
             .padding(Theme.spaceM)
             Divider()
-            if store.videoRecipes.isEmpty {
+            TeamRecipesHint()
+                .padding(.horizontal, Theme.spaceM)
+                .padding(.vertical, Theme.spaceS)
+            if store.teamSync.attached, !store.videoRecipesReady {
+                TeamRecipesPending()
+            } else if store.videoRecipes.isEmpty {
                 ContentUnavailableView("No recipes yet", systemImage: SidebarSection.recipes.systemImage,
                                        description: Text("Add a ready-made one with Add Starter, or open the AI Wizard's Settings step and choose Save as Recipe."))
             } else {

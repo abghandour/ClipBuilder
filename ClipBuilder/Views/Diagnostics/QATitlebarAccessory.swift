@@ -65,27 +65,24 @@ struct TeamSyncTitlebarButton: View {
     var openSettings: () -> Void = {}
 
     var body: some View {
-        if store.teamSync.titlebarMode == .connect {
-            connectButton
-        } else {
-            syncButton
+        switch store.teamSync.titlebarMode {
+        case .join: joinButton("Join Team", help: "This profile is not on a team. Join one to get its recipes and footage analysis.")
+        case .signIn: joinButton("Sign In", help: "Signed out of the team. Sign in to keep syncing.")
+        case .sync, .hidden: syncButton
         }
     }
 
-    /// Not on a team, or signed out: one click opens Team settings.
-    private var connectButton: some View {
-        Button {
-            UserDefaults.standard.set("team", forKey: "settings.selectedTab")
-            openSettings()
-        } label: {
-            Image(systemName: "link.badge.plus")
-                .font(.system(size: 15, weight: .medium))
-                .frame(width: 22, height: 22)
+    /// Not on a team, or signed out: opens the Join a Team sheet.
+    private func joinButton(_ title: String, help: String) -> some View {
+        Button { store.teamSync.openJoin() } label: {
+            Label(title, systemImage: "person.2.badge.plus")
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+                .frame(height: 22)
         }
         .buttonStyle(.bordered)
         .fixedSize()
-        .help(store.teamSync.attached ? "Signed out of the team — click to connect" : "Not on a team — click to connect")
-        .accessibilityLabel("Connect to team")
+        .help(help)
     }
 
     private var syncButton: some View {

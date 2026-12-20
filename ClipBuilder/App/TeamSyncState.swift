@@ -8,11 +8,20 @@ import Observation
 /// on a timer, when the network returns, after sign-in or when resuming
 /// from pause. The network monitor stays only to label the offline state.
 nonisolated enum TeamSyncSchedule {
-    static let manualOnly = true
+    /// Full cycles (the only ones that apply teammates' rows) start only by
+    /// hand or from an app action; sending and checking run by themselves
+    /// (`TeamSyncCadence`, docs/Team-Sync-Cadence-Plan.md, December 20, 2026).
+    static let fullCyclesManualOnly = true
 
     /// What the Team tab and titlebar show while no cycle is running.
-    static func idleStatus(pendingChanges: Int) -> String {
-        switch pendingChanges {
+    /// What the status bar says while this profile is not on a team.
+    static let notOnTeam = "Not on a team"
+
+    static func idleStatus(pendingChanges: Int, teamChanges: Int = 0) -> String {
+        // Teammates' changes come first: they need a click, the waiting
+        // local changes go out by themselves.
+        if teamChanges > 0 { return teamChanges == 1 ? "1 new from team" : "\(teamChanges) new from team" }
+        return switch pendingChanges {
         case 0: "Ready to sync"
         case 1: "1 change waiting"
         default: "\(pendingChanges) changes waiting"
@@ -29,11 +38,67 @@ final class TeamSyncState {
     var teams: [TeamSyncTeam] = []
     var selectedTeamID: UUID?
     var remoteProfiles: [TeamSyncProfile] = []
+    /// The team `remoteProfiles`, `members` and `sentInvites` were loaded
+    /// for; Join and Sync waits until it is the selected team.
+    var detailsTeamID: UUID?
+    /// Leave Team is detaching this profile: shared-profile saves stand down.
+    var leaving = false
+    /// The last load of the account's teams failed (offline, server), so
+    /// "not on a team" would be a guess: the Join sheet offers Retry.
+    var teamsLoadFailed = false
+    /// The Join sheet's sign-in check and invite redemption.
+    @ObservationIgnored var openJoinTask: Task<Void, Never>?
+    /// A new profile being made for a join: its starter recipes wait for
+    /// the team's (docs/Team-Join-Plan.md).
+    var joiningProfileName: String?
     var selectedProfileID: UUID?
     var members: [TeamSyncMember] = []
     var inviteCode: String?
+    // Join a Team (docs/Team-Join-Plan.md), in TeamSyncState+Join.swift.
+    /// Shows the Join a Team sheet from the main window.
+    var joinSheetShown = false
+    var joinSheetInSettings = false
+    /// The invite the sheet is working on: from a link, a paste, or a pick.
+    var pendingInvite: TeamInvite?
+    var invitePreview: TeamInviteStatus?
+    /// The address the last code went to; Verify uses it, so editing the
+    /// field after sending cannot pair a new address with an old code.
+    var codeSentTo: String?
+    var codeSentAt: Date?
+    /// Invites waiting for the signed-in address.
+    var myInvites: [TeamPendingInvite] = []
+    /// Open invites of the selected team, for Members.
+    var sentInvites: [TeamSentInvite] = []
+    /// The invite just made in Members, with whether the server emailed it.
+    var lastInvite: TeamSentInviteResult?
+    /// The open profile's content, for the Join sheet's merge choice.
+    var localContent = TeamLocalContent()
+    /// "Don't show again" on the Join Team prompts (title bar, recipes).
+    var joinPromptsHidden = UserDefaults.standard.bool(forKey: TeamSyncState.joinPromptsHiddenKey) {
+        didSet { UserDefaults.standard.set(joinPromptsHidden, forKey: TeamSyncState.joinPromptsHiddenKey) }
+    }
+    nonisolated static let joinPromptsHiddenKey = "teamSync.joinPromptsHidden"
     var counts: [String: Int] = [:]
-    var status = "Team sync"
+    var status = TeamSyncSchedule.notOnTeam
+    /// When the last cycle finished, and what it said: the status chip's
+    /// tooltip. Quiet cycles write nothing to the App Log.
+    var lastSyncedAt: Date?
+    var lastSyncSummary: String?
+    /// Rows teammates changed since the last pull, from the automatic check;
+    /// the chip offers to pull them. Zero after every full cycle.
+    var teamChangesWaiting = 0
+    // Automatic sending and checking (TeamSyncState+Cadence.swift).
+    @ObservationIgnored var cadenceTask: Task<Void, Never>?
+    @ObservationIgnored var cadenceWork: Task<Void, Never>?
+    @ObservationIgnored var cadencePending = -1
+    @ObservationIgnored var cadenceLastChange = Date()
+    @ObservationIgnored var cadenceLastCheck: Date?
+    @ObservationIgnored var cadenceWasActive = false
+    /// Sending stands down until the waiting count changes (nothing it can
+    /// send) or a full cycle runs (a teammate changed those rows).
+    @ObservationIgnored var cadenceSendHeldAt: Int?
+    @ObservationIgnored var cadenceHeldForTeam = false
+    @ObservationIgnored var cadenceLastError: String?
     var paused = false
     var attached = false
     var syncing = false
@@ -55,7 +120,7 @@ final class TeamSyncState {
     var replacingProfile: Bool { profileReplacements > 0 }
     var titlebarMode: TeamSyncTitlebarMode {
         TeamSyncTitlebarMode.current(configured: !(store?.settings.teamSyncKey.isEmpty ?? true),
-                                     attached: attached, signedIn: signedIn)
+                                     attached: attached, signedIn: signedIn, joinPromptsHidden: joinPromptsHidden)
     }
     var assetMetadataRevision = 0
     @ObservationIgnored weak var store: AppStore?
@@ -63,15 +128,15 @@ final class TeamSyncState {
     @ObservationIgnored private var monitor: NWPathMonitor?
     /// Observed: `cycleInFlight` reads it, and `.task(id:)` keyed on that
     /// must see a cycle start and end (review14 #5).
-    private var automaticCycle: Task<Void, Never>?
-    @ObservationIgnored private var generation = 0
+    private(set) var automaticCycle: Task<Void, Never>?
+    @ObservationIgnored private(set) var generation = 0
     @ObservationIgnored private var cycleToken = UUID()
-    @ObservationIgnored private var online = true
+    @ObservationIgnored private(set) var online = true
     @ObservationIgnored private var configuredURL: String?
     @ObservationIgnored private var configuredKey: String?
     let coordinator = TeamSyncCoordinator()
 
-    private func session() throws -> TeamSyncSession {
+    func session() throws -> TeamSyncSession {
         guard let store, let url = URL(string: store.settings.teamSyncURL), url.scheme == "https",
               !store.settings.teamSyncKey.isEmpty else {
             throw SyncError.invalidRow("Supabase publishable key is missing in Team settings")
@@ -93,21 +158,29 @@ final class TeamSyncState {
         cycleToken = UUID()
         monitor?.cancel()
         monitor = nil
+        stopCadence()
         attached = store.activeProfile.teamID != nil && store.activeProfile.profileID != nil
         // The stored-session marker decides whether the title bar offers Sync
         // or Connect; the keychain itself is read when the settings tab opens.
         signedIn = TeamSyncSession.hasStoredSession(url: store.settings.teamSyncURL)
-        paused = store.activeProfile.teamSyncPaused ?? false
-        selectedTeamID = store.activeProfile.teamID
+        // Only a profile on a team can be paused.
+        paused = attached && (store.activeProfile.teamSyncPaused ?? false)
+        // An unattached profile offers the signed-in account's first team.
+        selectedTeamID = store.activeProfile.teamID ?? (attached ? nil : teams.first?.id)
         selectedProfileID = store.activeProfile.profileID
         remoteProfiles = []
+        detailsTeamID = nil
+        localContent = TeamLocalContent()
         inviteCode = nil
+        sentInvites = []
+        lastInvite = nil
         counts = [:]
         members = []
         message = nil
         syncing = false
         if pulledProfileID != store.activeProfile.profileID { pulledProfileID = nil; lastCycleCompleted = false }
-        status = paused ? "Sync paused" : attached ? "Ready to sync" : "Team sync"
+        status = !attached ? TeamSyncSchedule.notOnTeam : !signedIn ? "Team: signed out"
+            : paused ? "Sync paused" : "Ready to sync"
         guard attached else { return }
         // Manual only: the monitor labels the offline state and never starts a cycle.
         let monitor = NWPathMonitor()
@@ -123,16 +196,23 @@ final class TeamSyncState {
         }
         monitor.start(queue: DispatchQueue(label: "ClipBuilder.TeamSync.Network"))
         self.monitor = monitor
-        if !paused { Task { await showIdle() } }
+        if !paused, signedIn { Task { await showIdle() } }
+        startCadence()
     }
 
     /// The waiting-changes count, so the user knows whether Sync Now has work.
-    private func showIdle() async {
-        guard attached, !paused, !syncing, online, let db = store?.database else { return }
+    /// The status once signed in, replacing "Team: signed out".
+    func showSignedInStatus() async {
+        guard attached, signedIn else { return }
+        if paused { status = "Sync paused" } else if !syncing { await showIdle() }
+    }
+
+    func showIdle() async {
+        guard attached, !paused, !syncing, online, signedIn, let db = store?.database else { return }
         let captured = generation
         let pending = (try? await db.syncPendingCount()) ?? 0
-        guard captured == generation, !paused, !syncing, online else { return }
-        status = TeamSyncSchedule.idleStatus(pendingChanges: pending)
+        guard captured == generation, !paused, !syncing, online, signedIn else { return }
+        status = TeamSyncSchedule.idleStatus(pendingChanges: pending, teamChanges: teamChangesWaiting)
     }
 
     private func showOffline() async {
@@ -145,10 +225,19 @@ final class TeamSyncState {
 
     func restore() async {
         await action {
+            // Until it answers: a keychain or network failure is not "no teams".
+            self.teamsLoadFailed = true
             if let value = try await self.session().restore() {
                 self.signedIn = true
                 self.email = value.email ?? ""
                 try await self.loadTeams()
+                try await self.fetchMyInvites()
+                await self.showSignedInStatus()
+            } else {
+                if self.signedIn { self.forgetAccount() }
+                self.signedIn = false
+                self.teamsLoadFailed = false
+                if self.attached { self.status = "Team: signed out" }
             }
         }
     }
@@ -171,41 +260,74 @@ final class TeamSyncState {
             self.message = "Signed in."
             try await self.loadTeams()
             if self.teams.isEmpty {
-                self.message = "Signed in as \(email), which is not on a team yet. Create a team, join with an invite code from your team's owner, or sign out and use the email your team already uses."
+                self.message = "Signed in as \(email), which is not on a team yet. Create a team, join with an invite code from a teammate, or sign out and use the email your team already uses."
             }
         }
     }
 
-    private func loadTeams() async throws {
-        let client = try await session().client()
+    func loadTeams() async throws {
+        teamsLoadFailed = true
+        let client = try await authenticatedClient()
         teams = try await client.teams()
+        teamsLoadFailed = false
+        // A selection left by another account, or a team this one left.
+        if let selected = selectedTeamID, !teams.contains(where: { $0.id == selected }) { selectedTeamID = nil }
         if selectedTeamID == nil { selectedTeamID = teams.first?.id }
+        if selectedTeamID == nil { clearTeamDetails() }
         try await loadTeamDetails()
     }
 
-    func selectTeam() async {
+    /// - Returns: false when another call was running, so nothing loaded.
+    @discardableResult
+    func selectTeam() async -> Bool {
+        guard !busy else { return false }
         await action { try await self.loadTeamDetails() }
+        return true
     }
 
-    private func loadTeamDetails() async throws {
-        guard let team = selectedTeamID else { return }
-        let client = try await session().client()
+    private func clearTeamDetails() {
+        detailsTeamID = nil
+        lastInvite = nil
+        inviteCode = nil
+        remoteProfiles = []
+        members = []
+        sentInvites = []
+    }
+
+    func loadTeamDetails() async throws {
+        guard let team = selectedTeamID else { clearTeamDetails(); return }
+        // Another team's profiles must never be offered for this one.
+        if detailsTeamID != team { clearTeamDetails() }
+        let client = try await authenticatedClient()
         let profiles = try await client.profiles(teamID: team)
         guard team == selectedTeamID else { return }
         remoteProfiles = profiles.compactMap { row in
             guard let id = row["profile_id"]?.string.flatMap(UUID.init(uuidString:)) else { return nil }
             let document = row["document_json"]?.string.flatMap { try? JSONDecoder().decode(SyncMapping.WireRow.self, from: Data($0.utf8)) }
-            return TeamSyncProfile(id: id, name: document?["brand_name"]?.string ?? "Shared profile")
+            let brand = document?["brand_name"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let teamName = teams.first { $0.id == team }?.name ?? ""
+            return TeamSyncProfile(id: id, name: !brand.isEmpty ? brand : !teamName.isEmpty ? teamName : "Shared profile",
+                                   recipeCount: TeamSyncState.recipeCount(document?["video_recipes"]))
         }
-        selectedProfileID = store?.activeProfile.profileID ?? remoteProfiles.first?.id
+        // The open profile's own shared profile when it is on this team, else the first.
+        if let own = store?.activeProfile.profileID, store?.activeProfile.teamID == team,
+           remoteProfiles.contains(where: { $0.id == own }) || remoteProfiles.isEmpty {
+            selectedProfileID = own
+        } else if !remoteProfiles.contains(where: { $0.id == selectedProfileID }) {
+            selectedProfileID = remoteProfiles.first?.id
+        }
+        detailsTeamID = team
         let loadedMembers = try await client.members(teamID: team)
         guard team == selectedTeamID else { return }
         members = loadedMembers
+        let invites = (try? await client.teamPendingInvites(teamID: team)) ?? []
+        guard team == selectedTeamID else { return }
+        sentInvites = invites
     }
 
     func createTeam(name: String) async {
         await action {
-            let client = try await self.session().client()
+            let client = try await self.authenticatedClient()
             self.selectedTeamID = try await client.createTeam(name: name)
             try await self.loadTeams()
         }
@@ -214,7 +336,7 @@ final class TeamSyncState {
     func joinTeam(code: String) async {
         await action {
             guard let code = UUID(uuidString: code.trimmingCharacters(in: .whitespacesAndNewlines)) else { throw SyncError.invalidRow("invite code") }
-            let client = try await self.session().client()
+            let client = try await self.authenticatedClient()
             self.selectedTeamID = try await client.redeemInvite(code: code)
             try await self.loadTeams()
         }
@@ -223,7 +345,7 @@ final class TeamSyncState {
     func createInvite(email: String) async {
         await action {
             guard let team = self.selectedTeamID else { return }
-            let client = try await self.session().client()
+            let client = try await self.authenticatedClient()
             self.inviteCode = try await client.createInvite(teamID: team, email: email).uuidString
         }
     }
@@ -239,7 +361,7 @@ final class TeamSyncState {
 
     /// Called only after the row-count/privacy confirmation has dismissed.
     func attach() {
-        guard let store, !attached, !attaching, !replacingProfile, let team = selectedTeamID, let db = store.database else { return }
+        guard let store, !attached, !attaching, !replacingProfile, !leaving, let team = selectedTeamID, let db = store.database else { return }
         let profileID = selectedProfileID ?? store.activeProfile.profileID ?? UUID()
         let scope = SyncScope(teamID: team, profileID: profileID)
         let capturedGeneration = store.profileGeneration
@@ -251,12 +373,31 @@ final class TeamSyncState {
                          }) { [weak self] log in
             guard let self else { throw CancellationError() }
             log("Preparing brand knowledge…")
-            let client = try await self.session().client()
+            let client = try await self.authenticatedClient()
             try await client.admitSync(client: SyncEngine.understoodSchemaVersion,
                                        requiredServer: SyncEngine.requiredServerSchemaVersion)
             try Task.checkCancellation()
             guard store.profileGeneration == capturedGeneration else { throw CancellationError() }
-            try await db.bindSync(to: scope)
+            // Opening the profile clears a stale binding; that runs first.
+            await store.workspaceInitTask?.value
+            try Task.checkCancellation()
+            guard store.profileGeneration == capturedGeneration else { throw CancellationError() }
+            // Left on the other channel (stable or beta share the profile file,
+            // not the library): this library still holds that old binding.
+            // Any binding here is stale: this profile is not attached, so the
+            // join starts clean (no queued deletes, a fresh adoption).
+            if try await db.syncScope() != nil { try await db.leaveSync() }
+            try Task.checkCancellation()
+            guard store.profileGeneration == capturedGeneration else { throw CancellationError() }
+            do {
+                try await db.bindSync(to: scope)
+                try Task.checkCancellation()
+            } catch {
+                // Stopped mid-bind: the library is not left bound to a join
+                // the profile never recorded.
+                if store.profileGeneration == capturedGeneration, !self.attached { try? await db.leaveSync() }
+                throw error
+            }
             guard store.profileGeneration == capturedGeneration else { throw CancellationError() }
             // Merge only attachment fields into the current profile, after awaits.
             store.activeProfile.profileID = profileID
@@ -283,12 +424,85 @@ final class TeamSyncState {
             self.configure(store: store)
             self.status = finalStatus
             log("Team sync ready")
+            let recipes = store.activeProfile.videoRecipes?.count ?? 0
+            store.presentNotice("\(store.activeProfile.profileName) is on the team",
+                                "The first sync finished. "
+                                + (recipes == 0 ? "" : recipes == 1 ? "1 recipe is ready on this Mac. " : "\(recipes) recipes are ready on this Mac. ")
+                                + "Sync Now in the title bar shares later changes.")
             return nil
         }
     }
 
+    /// Leave Team on This Mac: this profile stops syncing. Its data stays on
+    /// this Mac, and the team's copies on the server are untouched.
+    func leaveTeam() async {
+        guard let store, attached, !replacingProfile, !busy, let db = store.database else { return }
+        let profileName = store.activeProfile.profileName
+        let leavingTeam = store.activeProfile.teamID
+        let leavingProfile = store.activeProfile.profileID
+        let profileGeneration = store.profileGeneration
+        let wasPaused = paused
+        leaving = true
+        syncRequested = false
+        store.flushPendingProfileSave()
+        defer {
+            leaving = false
+            // Still on the team (it failed or stopped): back as it was.
+            if attached, store.profileGeneration == profileGeneration { paused = wasPaused }
+        }
+        await action {
+            // Paused without saving the profile: a save queues a shared-profile
+            // push for the binding this removes.
+            self.paused = true
+            self.automaticCycle?.cancel()
+            self.cadenceWork?.cancel()
+            await self.cadenceWork?.value
+            await store.jobs.cancelAndWait(kind: .teamSync)
+            await self.automaticCycle?.value
+            await self.coordinator.cancelAndWait()
+            guard store.profileGeneration == profileGeneration else { throw CancellationError() }
+            try await db.leaveSync()
+            // The same profile, open again after a switch away and back, is still this one.
+            let sameProfile = store.profileGeneration == profileGeneration
+                || (store.activeProfile.profileName == profileName && store.activeProfile.teamID == leavingTeam
+                    && store.activeProfile.profileID == leavingProfile)
+            if sameProfile {
+                store.activeProfile.teamID = nil
+                store.activeProfile.profileID = nil
+                store.activeProfile.teamSyncPaused = nil
+                // The team's Drive folder is the team's: takes stop uploading there.
+                store.activeProfile.teamDriveFolderID = nil
+                store.activeProfile.teamDriveFolderName = nil
+                store.saveActiveProfile()
+                if let database = store.database {
+                    await store.googleDrive.attach(profile: store.activeProfile, database: database)
+                }
+            } else {
+                // Another profile opened meanwhile: the database left, so its JSON leaves too.
+                if var saved = store.profiles.first(where: { $0.profileName == profileName })
+                    ?? ProfileStore.load(name: profileName),
+                   saved.teamID == leavingTeam, saved.profileID == leavingProfile {
+                    saved.teamID = nil
+                    saved.profileID = nil
+                    saved.teamSyncPaused = nil
+                    saved.teamDriveFolderID = nil
+                    saved.teamDriveFolderName = nil
+                    try ProfileStore.save(saved)
+                    if let index = store.profiles.firstIndex(where: { $0.profileName == profileName }) {
+                        store.profiles[index] = saved
+                    }
+                }
+                return
+            }
+            self.configure(store: store)
+            // Still signed in and on the team: Members stays filled.
+            if self.signedIn { try? await self.loadTeamDetails() }
+            self.message = "\(profileName) left the team on this Mac. Its videos, projects and recipes stay here."
+        }
+    }
+
     func setPaused(_ value: Bool) {
-        guard value || !replacingProfile else {
+        guard value || (!replacingProfile && !leaving) else {
             paused = true
             return
         }
@@ -297,6 +511,7 @@ final class TeamSyncState {
         store?.saveActiveProfile()
         if value {
             automaticCycle?.cancel()
+            cadenceWork?.cancel()
             Task {
                 await store?.jobs.cancelAndWait(kind: .teamSync)
                 await coordinator.cancelAndWait()
@@ -314,6 +529,8 @@ final class TeamSyncState {
         setPaused(true)
         await store?.jobs.cancelAndWait(kind: .teamSync)
         await automaticCycle?.value
+        cadenceWork?.cancel()
+        await cadenceWork?.value
         await coordinator.cancelAndWait()
     }
 
@@ -324,14 +541,14 @@ final class TeamSyncState {
     /// Sync Now that waits its turn: a cycle already running finishes first,
     /// then one more runs so results saved meanwhile are pushed too.
     func requestSync() {
-        guard attached, !paused, !replacingProfile else { return }
+        guard attached, signedIn, !paused, !replacingProfile, !leaving else { return }
         if attaching || automaticCycle != nil { syncRequested = true; return }
         syncNow()
     }
     private var syncRequested = false
 
     func syncNow() {
-        guard attached, !paused, !attaching, !replacingProfile, automaticCycle == nil else { return }
+        guard attached, signedIn, !paused, !attaching, !replacingProfile, !leaving, automaticCycle == nil else { return }
         let token = UUID()
         let captured = generation
         cycleToken = token
@@ -378,6 +595,9 @@ final class TeamSyncState {
         // Undo and Redo wait from here until the pulled rows are on screen
         // (AppStore.stepMiniUndo); one already under way finishes first.
         await store.miniUndoStepTask?.value
+        // An automatic send or check under way finishes first; the cycle
+        // would otherwise be refused by the coordinator.
+        await cadenceWork?.value
         defer {
             if captured == generation {
                 syncing = false
@@ -398,15 +618,30 @@ final class TeamSyncState {
             }
             guard admitted else { throw SyncError.alreadySyncing }
             try Task.checkCancellation()
-            if captured == generation { pulledProfileID = profile; lastCycleCompleted = true }
+            if captured == generation {
+                pulledProfileID = profile; lastCycleCompleted = true
+                // Everything teammates changed is here now; sending may resume.
+                teamChangesWaiting = 0; cadenceHeldForTeam = false; cadenceSendHeldAt = nil
+            }
             let count = try await db.syncPendingCount()
             guard captured == generation else { throw CancellationError() }
             status = count == 0 ? "Synced" : "\(count) changes waiting"
+            let changed = await engine.changedTables
+            let sent = await engine.sentChanges
+            guard captured == generation else { throw CancellationError() }
+            let summary = TeamSyncSummary.line(sent: sent, changedTables: changed, pending: count)
+            lastSyncedAt = .now
+            lastSyncSummary = summary ?? TeamSyncSummary.upToDate
+            // The job row's last words; the App Log gets a line only when
+            // something moved (or with Verbose on), never "Syncing …".
+            log("\(TeamSyncSummary.statusPrefix) \(summary ?? TeamSyncSummary.upToDate)")
+            if let summary { store.logEvent("job", "Team sync: \(summary)") }
+            else if UserDefaults.standard.bool(forKey: "log.verbose") {
+                store.logEvent("job", "Team sync: \(TeamSyncSummary.upToDate)")
+            }
             await reportReplacedProfileChange(database: db, generation: captured, profileName: snapshot.profileName)
             guard captured == generation else { throw CancellationError() }
             signedIn = true
-            let changed = await engine.changedTables
-            guard captured == generation else { throw CancellationError() }
             // A teammate's picks or trims arrived: stepping back would undo them.
             if !Set(changed).isDisjoint(with: ["transcript_picks", "qa_picks", "scenes"]) { store.forgetAllMiniUndo() }
             if changed.contains("wizard_lessons") {
@@ -456,6 +691,7 @@ final class TeamSyncState {
             // above got to reload them: no Undo history can be trusted.
             store.forgetAllMiniUndo()
             if case SyncError.needsUpdate = error { status = "Sync needs update" }
+            else if case SyncError.signedOut = error { forgetAccount(); status = "Team: signed out" }
             else if error is CancellationError || Task.isCancelled { status = paused ? "Sync paused" : "Sync stopped" }
             else if error is URLError { online = false; await showOffline() }
             else { status = "Sync needs attention" }
@@ -513,26 +749,84 @@ final class TeamSyncState {
 
     func signOut() async {
         await action {
-            self.setPaused(true)
-            for job in self.store?.jobs.running ?? [] where job.kind == .teamSync {
-                self.store?.jobs.cancel(job.id)
-            }
+            // An unattached profile has nothing to pause; a join in flight still stops.
+            if self.attached { self.setPaused(true) }
+            // A running sync or join finishes stopping before the sign-out,
+            // so its own teardown can't overwrite the signed-out state.
+            self.syncRequested = false
+            self.automaticCycle?.cancel()
+            await self.store?.jobs.cancelAndWait(kind: .teamSync)
+            await self.automaticCycle?.value
             await self.coordinator.cancelAndWait()
             try await self.session().signOut()
-            self.signedIn = false
-            self.teams = []
-            self.members = []
-            self.setPaused(true)
-            self.status = "Team signed out"
+            self.forgetAccount()
+            self.codeSentTo = nil
+            if self.attached {
+                self.setPaused(true)
+                self.status = "Team: signed out"
+            } else {
+                self.status = TeamSyncSchedule.notOnTeam
+            }
         }
     }
 
-    private func action(_ body: () async throws -> Void) async {
+    /// The signed-in client. A session that ended (or another account's on
+    /// the other channel) resets this account here, even for callers that
+    /// ignore the error, so nothing runs under an identity the UI doesn't show.
+    func authenticatedClient() async throws -> SupabaseClient {
+        do { return try await session().client() }
+        catch SyncError.signedOut {
+            forgetAccount()
+            if attached { status = "Team: signed out" }
+            throw SyncError.signedOut
+        }
+    }
+
+    /// Signed out, by choice or because the session ended: nothing of the
+    /// last account's teams, invites or selection is left for the next one.
+    func forgetAccount() {
+        signedIn = false
+        teamsLoadFailed = false
+        teams = []
+        members = []
+        remoteProfiles = []
+        detailsTeamID = nil
+        inviteCode = nil
+        sentInvites = []
+        myInvites = []
+        lastInvite = nil
+        // An attached profile keeps its own team.
+        selectedTeamID = store?.activeProfile.teamID
+        selectedProfileID = store?.activeProfile.profileID
+    }
+
+    func action(_ body: () async throws -> Void) async {
         guard !busy else { return }
         busy = true
         message = nil
         defer { busy = false }
         do { try await body() }
-        catch { message = error.logged() }
+        catch {
+            // Cancel, a closed sheet or a profile switch: nothing went wrong.
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+            if case SyncError.signedOut = error {
+                forgetAccount()
+                if attached { status = "Team: signed out" }
+            }
+            message = error.logged()
+        }
+    }
+
+    /// Recipes in a shared profile document's `video_recipes` (an array, or
+    /// the array as JSON text).
+    nonisolated static func recipeCount(_ value: SyncJSON?) -> Int {
+        switch value {
+        case .array(let items)?: return items.count
+        case .string(let text)?:
+            guard let data = text.data(using: .utf8),
+                  let items = try? JSONSerialization.jsonObject(with: data) as? [Any] else { return 0 }
+            return items.count
+        default: return 0
+        }
     }
 }

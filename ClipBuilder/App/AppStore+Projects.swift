@@ -7,6 +7,17 @@ extension AppStore {
 
     func initializeProjectWorkspace() async {
         guard let database else { return }
+        // Left the team on the other channel (stable and beta share the
+        // profile file, not the library): this library's old binding goes
+        // too, so edits made here are never queued for that team.
+        let generation = profileGeneration
+        if activeProfile.teamID == nil, activeProfile.profileID == nil, !teamSync.attaching,
+           let stale = try? await database.syncScope(),
+           // Still unattached and not joining now (attach binds before it saves the profile).
+           generation == profileGeneration, activeProfile.teamID == nil, !teamSync.attaching,
+           (try? await database.syncScope()) == stale {
+            try? await database.leaveSync()
+        }
         await googleDrive.attach(profile: activeProfile, database: database)
         do {
             let legacyJSON = BuilderStateStore.load(profileName: activeProfile.profileName)
@@ -579,7 +590,7 @@ extension AppStore {
     /// after `ProfileStore.save` succeeded; does nothing outside a team.
     @discardableResult
     func queueSharedProfileSync() -> Task<Void, Never>? {
-        guard activeProfile.teamID != nil, !teamSync.syncing, let database else { return nil }
+        guard activeProfile.teamID != nil, !teamSync.syncing, !teamSync.leaving, let database else { return nil }
         let generation = profileGeneration
         let teamID = activeProfile.teamID
         return Task {
@@ -587,7 +598,7 @@ extension AppStore {
             do {
                 let canSeed = try await database.canSeedProfileEditingDefaults()
                 guard generation == profileGeneration, teamID == activeProfile.teamID,
-                      !teamSync.syncing else { return }
+                      !teamSync.syncing, !teamSync.leaving else { return }
                 if activeProfile.editing == nil, canSeed {
                     var seeded = activeProfile
                     seeded.editing = editingDefaults
@@ -601,6 +612,8 @@ extension AppStore {
             }
             catch {
                 guard generation == profileGeneration else { return }
+                // Leaving the team removed the binding this was queued for.
+                if case SyncError.scopeMismatch = error, teamSync.leaving || teamID != activeProfile.teamID { return }
                 presentError("Could not queue the shared profile", error)
             }
         }

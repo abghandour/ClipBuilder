@@ -2,12 +2,15 @@ import SwiftUI
 
 struct TeamSettingsTab: View {
     @Environment(AppStore.self) private var store
-    @State private var code = ""
-    @State private var teamName = ""
-    @State private var joinCode = ""
+    // Default on (TeamSyncCadence.enabled reads an unset key as true).
+    @AppStorage(TeamSyncCadence.autoSendKey) private var autoSend = true
+    @AppStorage(TeamSyncCadence.checkTeamKey) private var checkTeam = true
     @State private var inviteEmail = ""
-    @State private var showingAttachment = false
     @State private var choosingTeamFolder = false
+    @State private var confirmingLeave = false
+    /// The team whose Members this tab last loaded by itself: a failed load
+    /// waits for Refresh Members instead of repeating.
+    @State private var autoLoadedTeamID: UUID?
 
     var body: some View {
         @Bindable var team = store.teamSync
@@ -15,104 +18,121 @@ struct TeamSettingsTab: View {
             Section("Account") {
                 if team.signedIn {
                     LabeledContent("Signed in", value: team.email.isEmpty ? "Team member" : team.email)
-                    Button("Sign Out") { Task { await team.signOut() } }
-                        .disabled(team.busy)
+                    HStack(spacing: 8) {
+                        Button("Sign Out") { Task { await team.signOut() } }
+                            .disabled(team.busy)
+                        if team.attached {
+                            // Invites to another team, or a second brand of this one.
+                            Button("Join or Create a Team…") { team.openJoin(inSettings: true) }
+                                .disabled(team.busy || team.attaching || team.leaving || team.replacingProfile)
+                        }
+                    }
+                    .lineLimit(1).fixedSize()
                 } else {
-                    TextField("Email", text: $team.email)
-                        .textContentType(.emailAddress)
-                    Button("Send Code") { Task { await team.sendCode() } }
-                        .disabled(team.busy || team.email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    TextField("Email code", text: $code, prompt: Text("\(TeamSignIn.codeLength)-digit code"))
-                        .textContentType(.oneTimeCode)
-                    Button("Verify Code") { Task { await team.verify(code: code) } }
-                        .disabled(team.busy || !TeamSignIn.canVerify(code))
+                    Text(team.attached
+                         ? "Sign in again to keep \(store.activeProfile.profileName) syncing with the team."
+                         : "Join your team to get its recipes, people and footage analysis on this Mac. You need an invite sent to your email, or the address your team already uses.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button(team.attached ? "Sign In…" : "Join a Team…") { team.openJoin(inSettings: true) }
+                        .buttonStyle(.borderedProminent)
                 }
                 if team.busy { ProgressView().controlSize(.small).accessibilityLabel("Updating team account") }
-                if let message = team.message {
+                if let message = team.message, !team.joinSheetShown {
                     Text(message).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
-            if team.signedIn || team.attached {
-                if !team.attached {
-                    Section("Create or join a team") {
-                        TextField("Team name", text: $teamName)
-                        Button("Create Team") { Task { await team.createTeam(name: teamName) } }
-                            .disabled(team.busy || teamName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        TextField("Invite code", text: $joinCode)
-                        Button("Join Team") { Task { await team.joinTeam(code: joinCode) } }
-                            .disabled(team.busy || joinCode.isEmpty)
+            Section("This profile") {
+                if team.attached {
+                    LabeledContent("Profile", value: store.activeProfile.profileName)
+                    if let teamName = team.teams.first(where: { $0.id == store.activeProfile.teamID })?.name {
+                        LabeledContent("Team", value: teamName)
                     }
-                }
-                Section("This profile") {
-                    if team.attached {
-                        LabeledContent("Profile", value: store.activeProfile.profileName)
-                        Text(team.status).foregroundStyle(.secondary)
-                        AutoDriveUploadToggle()
-                        LabeledContent("Team upload folder") {
-                            HStack(spacing: 8) {
-                                Text(store.activeProfile.teamDriveFolder?.name ?? "Not set")
-                                    .foregroundStyle(store.activeProfile.teamDriveFolder == nil ? .secondary : .primary)
-                                    .lineLimit(1)
-                                Button("Choose…") { choosingTeamFolder = true }
-                                    .fixedSize()
-                                if store.activeProfile.teamDriveFolder != nil {
-                                    Button("Clear") {
-                                        store.activeProfile.teamDriveFolderID = ""
-                                        store.activeProfile.teamDriveFolderName = ""
-                                        store.saveActiveProfile()
-                                    }
-                                    .fixedSize()
+                    Text(team.status).foregroundStyle(.secondary)
+                    AutoDriveUploadToggle()
+                    LabeledContent("Team upload folder") {
+                        HStack(spacing: 8) {
+                            Text(store.activeProfile.teamDriveFolder?.name ?? "Not set")
+                                .foregroundStyle(store.activeProfile.teamDriveFolder == nil ? .secondary : .primary)
+                                .lineLimit(1)
+                            Button("Choose…") { choosingTeamFolder = true }
+                                .fixedSize()
+                            if store.activeProfile.teamDriveFolder != nil {
+                                Button("Clear") {
+                                    store.activeProfile.teamDriveFolderID = ""
+                                    store.activeProfile.teamDriveFolderName = ""
+                                    store.saveActiveProfile()
                                 }
+                                .fixedSize()
                             }
                         }
-                        Text("A Drive folder shared with every member. New sources upload there and teammates can download them. Each member signs in to Google with their own account and needs edit access to the folder.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Toggle("Pause sync", isOn: $team.paused)
-                            .onChange(of: team.paused) { _, value in team.setPaused(value) }
-                            .disabled(team.replacingProfile)
-                        Button("Sync Now") { team.syncNow() }
-                            .disabled(team.paused || team.syncing || team.replacingProfile)
-                        Text("Team Sync is manual: share profile changes and analysis with Sync Now here or in the title bar. New source videos upload separately to Google Drive when automatic upload is on. The status shows how many local changes are waiting.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else if !team.teams.isEmpty {
-                        Picker("Team", selection: $team.selectedTeamID) {
+                    }
+                    Text("A Drive folder shared with every member. New sources upload there and teammates can download them. Each member signs in to Google with their own account and needs edit access to the folder.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    // Only a click pauses: leaving the team sets `paused` itself without saving.
+                    Toggle("Pause sync", isOn: Binding(get: { team.paused }, set: { team.setPaused($0) }))
+                        .disabled(team.replacingProfile || team.leaving)
+                    Button("Sync Now") { team.syncNow() }
+                        .disabled(!team.signedIn || team.paused || team.syncing || team.replacingProfile || team.leaving)
+                    Toggle("Send my changes automatically", isOn: $autoSend)
+                        .disabled(team.paused)
+                    Toggle("Check for teammates' changes", isOn: $checkTeam)
+                        .disabled(team.paused)
+                    Text("Your changes go out about a minute after you stop editing; profile settings go out with Sync Now. Teammates' changes never arrive by themselves: the status shows \u{201C}N new from team\u{201D} and a click brings them in, so nothing you are editing (or its Undo) changes under you. New source videos upload separately to Google Drive when automatic upload is on.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("Leave Team on This Mac…", role: .destructive) { confirmingLeave = true }
+                        .disabled(team.busy || team.attaching || team.syncing || team.replacingProfile)
+                } else if team.signedIn {
+                    Text("\(store.activeProfile.profileName) is not on a team.").foregroundStyle(.secondary)
+                    Button("Join Team…") { team.openJoin(inSettings: true) }
+                        .disabled(team.attaching || team.replacingProfile)
+                } else {
+                    Text("\(store.activeProfile.profileName) is not on a team.").foregroundStyle(.secondary)
+                }
+            }
+            if team.signedIn, let selected = team.selectedTeamID, team.teams.contains(where: { $0.id == selected }) {
+                Section("Members") {
+                    if team.teams.count > 1 {
+                        Picker("Team", selection: Binding(get: { team.selectedTeamID }, set: { id in
+                            team.selectedTeamID = id
+                            Task { await team.selectTeam() }
+                        })) {
                             ForEach(team.teams) { item in Text(item.name).tag(Optional(item.id)) }
                         }
-                        .onChange(of: team.selectedTeamID) { Task { await team.selectTeam() } }
-                        Picker("Shared profile", selection: $team.selectedProfileID) {
-                            Text("Create a new shared profile").tag(UUID?.none)
-                            ForEach(team.remoteProfiles) { item in Text(item.name).tag(Optional(item.id)) }
-                        }
-                        Text("Choose an existing shared profile to merge matching people, assets and Instagram reports. Your local files stay on this Mac.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Button("Attach This Profile…") {
-                            Task { showingAttachment = await team.prepareAttachment() }
-                        }
-                        .disabled(team.busy || team.attaching || team.replacingProfile || team.selectedTeamID == nil)
+                        .disabled(team.busy)
                     } else {
-                        Text("Create a team or redeem an invite to share this profile’s brand knowledge.")
-                            .foregroundStyle(.secondary)
+                        LabeledContent("Team", value: team.teams.first { $0.id == selected }?.name ?? "")
                     }
-                }
-                if team.signedIn, team.selectedTeamID != nil {
-                    Section("Members") {
-                        ForEach(team.members) { member in
-                            LabeledContent(member.email, value: member.role.capitalized)
-                        }
-                        Button("Refresh Members") { Task { await team.selectTeam() } }
-                            .disabled(team.busy)
-                        TextField("Invite by email", text: $inviteEmail)
+                    ForEach(team.members) { member in
+                        LabeledContent(member.email, value: member.role.capitalized)
+                    }
+                    Button("Refresh Members") { Task { await team.selectTeam() } }
+                        .disabled(team.busy)
+                    HStack(spacing: 8) {
+                        TextField("Invite by email", text: $inviteEmail, prompt: Text("teammate@example.com"))
                             .textContentType(.emailAddress)
-                        Button("Create Invite Code") { Task { await team.createInvite(email: inviteEmail) } }
-                            .disabled(team.busy || inviteEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        if let inviteCode = team.inviteCode {
-                            Text("Share this code with the invited member. It expires in seven days.")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Text(inviteCode).textSelection(.enabled)
-                            Button("Copy Invite Code") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(inviteCode, forType: .string)
+                            .onSubmit { sendInvite() }
+                        Button("Send Invite", action: sendInvite)
+                            .disabled(team.busy || !TeamSignIn.email(inviteEmail).contains("@"))
+                            .fixedSize()
+                    }
+                    Text("Any member can invite. The invite works only for that address and expires in 7 days.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let last = team.lastInvite { lastInviteRow(last) }
+                    ForEach(team.sentInvites) { invite in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(invite.email)
+                                Text(invite.email_sent_at == nil ? "Invite waiting" : "Invite emailed")
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
+                            Spacer()
+                            Button("Copy Link") {
+                                team.copyToPasteboard(TeamOnboarding.pageLink(TeamInvite(code: invite.code, email: invite.email)).absoluteString)
+                            }
+                            .fixedSize()
+                            Button("Revoke") { Task { await team.revokeInvite(invite) } }
+                                .disabled(team.busy)
+                                .fixedSize()
                         }
                     }
                 }
@@ -132,44 +152,75 @@ struct TeamSettingsTab: View {
                 try? await store.googleDrive.rememberFolder(folder, profile: store.activeProfile.profileName)
             })
         }
-        .sheet(isPresented: $showingAttachment) {
-            TeamAttachmentSheet(counts: team.counts, profileName: store.activeProfile.profileName) {
-                showingAttachment = false
-                team.attach()
-            }
+        .sheet(isPresented: Binding(get: { team.joinSheetShown && team.joinSheetInSettings },
+                                    set: { if !$0, team.joinSheetInSettings { team.joinSheetShown = false; team.dismissInvite() } })) {
+            TeamJoinSheet().environment(store)
+        }
+        .onChange(of: store.teamSync.detailsTeamID) { old, new in
+            // Cleared (profile switch, a sync finishing), not a failed load: load again.
+            if new == nil, old == autoLoadedTeamID { autoLoadedTeamID = nil }
+            loadMembersIfNeeded()
+        }
+        .onChange(of: store.profileGeneration) { autoLoadedTeamID = nil; loadMembersIfNeeded() }
+        .onChange(of: store.teamSync.selectedTeamID) { autoLoadedTeamID = nil; loadMembersIfNeeded() }
+        .onChange(of: store.teamSync.busy) { loadMembersIfNeeded() }
+        .onChange(of: store.teamSync.joinSheetShown) { loadMembersIfNeeded() }
+        .confirmationDialog("Leave the team on this Mac?", isPresented: $confirmingLeave) {
+            Button("Leave Team", role: .destructive) { Task { await team.leaveTeam() } }
+                .disabled(team.busy || team.syncing || team.attaching || team.leaving)
+        } message: {
+            Text("\(store.activeProfile.profileName) stops syncing. Its videos, projects and recipes stay on this Mac, and the team keeps its own copies. To sync again, join the team from a new profile.")
         }
     }
-}
 
-private struct TeamAttachmentSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    let counts: [String: Int]
-    let profileName: String
-    let attach: () -> Void
+    /// Members for the selected team, when a profile switch, a join or a
+    /// leave cleared them; once per team, so a failure doesn't repeat.
+    private func loadMembersIfNeeded() {
+        let team = store.teamSync
+        guard team.signedIn, !team.busy, !team.joinSheetShown, let selected = team.selectedTeamID,
+              team.detailsTeamID != selected, autoLoadedTeamID != selected,
+              team.teams.contains(where: { $0.id == selected }) else { return }
+        autoLoadedTeamID = selected
+        Task { if !(await team.selectTeam()) { autoLoadedTeamID = nil } }
+    }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Share \(profileName) with your team?").font(.headline)
-            Text("Transcripts, people names and Instagram audience data leave this Mac when shared. Team Sync shares brand knowledge, reports and footage analysis; media files remain on your Mac and Google Drive.")
-                .fixedSize(horizontal: false, vertical: true)
-            ScrollView {
-                VStack(spacing: 8) {
-                    ForEach(SyncTable.all, id: \.name) { table in
-                        LabeledContent(table.displayName, value: (counts[table.name] ?? 0).formatted())
-                    }
-                }
-            }
-            Text("Matching records merge into the shared profile. Initial sync runs in the status bar, where you can stop it.")
-                .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Attach and Sync", action: attach).keyboardShortcut(.defaultAction)
-            }
-            .lineLimit(1).fixedSize(horizontal: false, vertical: true)
+    private func sendInvite() {
+        let address = inviteEmail
+        Task {
+            // The field keeps a refused address so it can be corrected.
+            if await store.teamSync.sendInvite(email: address), inviteEmail == address { inviteEmail = "" }
         }
-        .padding(Theme.spaceL)
-        .frame(width: 500, height: 570)
+    }
+
+    private func notEmailed(_ last: TeamSentInviteResult) -> String {
+        let address = last.invite.email ?? ""
+        switch last.emailError {
+        case "recently_sent": return "An invite email went to \(address) a few minutes ago, so it wasn't sent again. Copy the link to send it yourself."
+        case "daily_limit": return "You've sent a lot of invite emails today, so this one wasn't emailed. Copy the link to send it yourself."
+        case "email_failed": return "The invite email to \(address) couldn't be sent. Send the link from your own email or chat."
+        default: return "Invite ready for \(address). Send it from your own email or chat."
+        }
+    }
+
+    @ViewBuilder
+    private func lastInviteRow(_ last: TeamSentInviteResult) -> some View {
+        let team = store.teamSync
+        VStack(alignment: .leading, spacing: 6) {
+            if last.emailed {
+                Label("Invite emailed to \(last.invite.email ?? "")", systemImage: "checkmark.circle")
+            } else {
+                Label(notEmailed(last), systemImage: "envelope")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Button("Email It…") { team.composeInviteEmail(last.invite, teamName: last.teamName) }
+                    .fixedSize()
+                Button("Copy Link") { team.copyToPasteboard(TeamOnboarding.pageLink(last.invite).absoluteString) }
+                    .fixedSize()
+                Button("Copy Message") { team.copyToPasteboard(TeamOnboarding.message(teamName: last.teamName, invite: last.invite)) }
+                    .fixedSize()
+            }
+        }
     }
 }
 
@@ -223,6 +274,15 @@ extension SyncTable {
         case "transcript_picks": "Transcript picks"
         case "fight_picks": "Fight picks"
         case "qa_picks": "Q&A picks"
+        case "dub_takes": "Dub takes"
+        case "dub_speaker_overrides": "Dub speaker choices"
+        case "transcript_reviews": "Transcript reviews"
+        case "gaze_spans": "Gaze analysis"
+        case "technique_analyses": "Technique analyses"
+        case "fighter_bindings": "Fighter names"
+        case "telestrations": "Drawings"
+        case "voice_profiles": "Voice profiles"
+        case "voice_takes": "Voice-over takes"
         default: name
         }
     }

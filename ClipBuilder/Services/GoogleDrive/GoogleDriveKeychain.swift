@@ -22,8 +22,22 @@ nonisolated struct KeychainAPI: Sendable {
     /// The real keychain, unless this launch turned it off. A bare
     /// `-ClipBuilderNoKeychain` with no value counts too: UserDefaults
     /// ignores it, and the prompt it was meant to prevent then appears.
-    static let system = UserDefaults.standard.bool(forKey: disabledDefaultsKey)
+    /// `-ClipBuilderNoKeychain memory` keeps items in memory for this launch
+    /// instead, so a scratch copy can sign in (Team Sync) and drive a flow
+    /// end to end without the login keychain.
+    static let system = UserDefaults.standard.string(forKey: disabledDefaultsKey) == "memory" ? memory
+        : UserDefaults.standard.bool(forKey: disabledDefaultsKey)
         || bareFlag(in: Array(ProcessInfo.processInfo.arguments.dropFirst())) ? disabled : live
+
+    /// Items by service and account, gone when the app quits.
+    static let memory: KeychainAPI = {
+        let store = MemoryKeychain()
+        return KeychainAPI(
+            copyMatching: { query in store.read(query) },
+            update: { query, attributes in store.update(query, attributes) },
+            add: { attributes in store.add(attributes) },
+            delete: { query in store.delete(query) })
+    }()
 
     /// The flag with no value after it: last, or followed by another flag.
     static func bareFlag(in arguments: [String]) -> Bool {
@@ -70,5 +84,42 @@ nonisolated struct GoogleDriveKeychain: DriveCredentialStore {
 
     func write(_ data: Data?, profile: String) throws {
         do { try item(profile).write(data) } catch { throw GoogleDriveError.keychain(error.status) }
+    }
+}
+
+
+/// The `memory` keychain: one dictionary behind a lock.
+nonisolated final class MemoryKeychain: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String: Data] = [:]
+
+    private func key(_ query: [String: Any]) -> String {
+        "\(query[kSecAttrService as String] as? String ?? "")\u{1F}\(query[kSecAttrAccount as String] as? String ?? "")"
+    }
+
+    func read(_ query: [String: Any]) -> (status: OSStatus, data: Data?) {
+        lock.withLock { items[key(query)].map { (errSecSuccess, $0) } ?? (errSecItemNotFound, nil) }
+    }
+
+    func update(_ query: [String: Any], _ attributes: [String: Any]) -> OSStatus {
+        lock.withLock {
+            let id = key(query)
+            guard items[id] != nil else { return errSecItemNotFound }
+            if let data = attributes[kSecValueData as String] as? Data { items[id] = data }
+            return errSecSuccess
+        }
+    }
+
+    func add(_ attributes: [String: Any]) -> OSStatus {
+        lock.withLock {
+            let id = key(attributes)
+            guard items[id] == nil else { return errSecDuplicateItem }
+            items[id] = attributes[kSecValueData as String] as? Data ?? Data()
+            return errSecSuccess
+        }
+    }
+
+    func delete(_ query: [String: Any]) -> OSStatus {
+        lock.withLock { items.removeValue(forKey: key(query)) == nil ? errSecItemNotFound : errSecSuccess }
     }
 }

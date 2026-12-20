@@ -17,5 +17,19 @@
     <string>Clip Builder records your voice when you hold Record in Voice Over.</string>
     <key>ClipBuilderChannel</key>
     <string>$(CLIPBUILDER_CHANNEL)</string>
+    <!-- Invite links (docs/Team-Join-Plan.md): clipbuilder:// for the
+         stable app, clipbuilder-beta:// for the beta, from the build
+         configuration's CLIPBUILDER_URL_SCHEME. -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.mokotti-solutions.clipbuilder.invite</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>$(CLIPBUILDER_URL_SCHEME)</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>

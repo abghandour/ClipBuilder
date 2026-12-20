@@ -456,6 +456,17 @@ struct MainWindowView: View {
         } message: { error in
             Text(error.message)
         }
+        // Join a Team (docs/Team-Join-Plan.md): from an invite link, the
+        // title bar, the status bar or a recipe picker. Settings › Team
+        // presents its own copy over the Settings window.
+        .sheet(isPresented: Binding(get: { store.teamSync.joinSheetShown && !store.teamSync.joinSheetInSettings },
+                                    set: { if !$0, !store.teamSync.joinSheetInSettings { store.teamSync.joinSheetShown = false; store.teamSync.dismissInvite() } })) {
+            TeamJoinSheet().environment(store)
+        }
+        // An invite link (clipbuilder://join?code=…&email=…) opens the
+        // sheet in this window instead of a new one.
+        .onOpenURL { url in _ = store.teamSync.openJoinLink(url) }
+        .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         .sheet(item: $store.antigravitySignIn) { model in
             AntigravitySignInSheet(model: model)
         }
@@ -563,6 +574,7 @@ struct MainWindowView: View {
             || store.showTrainingGuide || store.showResourceExport || store.resourceImportURL != nil
             || store.currentError != nil || store.currentNotice != nil || store.isLoadingProject
             || store.antigravitySignIn != nil || store.providerSignIn != nil
+            || store.teamSync.joinSheetShown
     }
 
     private func checkForCrashesWhenReady() {

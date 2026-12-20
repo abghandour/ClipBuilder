@@ -1,13 +1,16 @@
 import Foundation
 
 /// What the title bar shows for Team Sync: nothing until Team settings hold a
-/// server key, a Connect control while this profile is not on a team or the
-/// account is signed out, and the Sync control once it is connected.
+/// server key; Join Team while this profile is not on a team (unless the
+/// user chose "Don't show again"); Sign In when it is attached but signed
+/// out; the Sync control once it is connected.
 nonisolated enum TeamSyncTitlebarMode: Equatable, Sendable {
-    case hidden, connect, sync
+    case hidden, join, signIn, sync
 
-    static func current(configured: Bool, attached: Bool, signedIn: Bool) -> TeamSyncTitlebarMode {
+    static func current(configured: Bool, attached: Bool, signedIn: Bool,
+                        joinPromptsHidden: Bool = false) -> TeamSyncTitlebarMode {
         guard configured || attached else { return .hidden }
-        return attached && signedIn ? .sync : .connect
+        if attached { return signedIn ? .sync : .signIn }
+        return joinPromptsHidden ? .hidden : .join
     }
 }

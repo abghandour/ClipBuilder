@@ -79,6 +79,17 @@ struct AppStatusBar: View {
         }
     }
 
+    private var teamChipHelp: String {
+        let team = store.teamSync
+        guard team.attached && team.signedIn else { return "Join a team or sign in" }
+        if team.teamChangesWaiting > 0 && !team.paused {
+            return "Teammates changed \(team.teamChangesWaiting) item\(team.teamChangesWaiting == 1 ? "" : "s"). Click to bring them in."
+        }
+        guard let at = team.lastSyncedAt else { return "Open Team settings" }
+        let summary = team.lastSyncSummary ?? TeamSyncSummary.upToDate
+        return "Last sync \(at.formatted(date: .omitted, time: .shortened)): \(summary)\nOpen Team settings"
+    }
+
     private var header: some View {
         HStack(spacing: Theme.spaceS) {
             if AppChannel.current == .beta { Spacer().frame(width: 2) }
@@ -104,13 +115,29 @@ struct AppStatusBar: View {
             // an always-present menu that is usually empty reads as broken.
             recoveryActions
             Button {
-                UserDefaults.standard.set("team", forKey: "settings.selectedTab")
-                openSettings()
+                if !store.teamSync.attached || !store.teamSync.signedIn {
+                    store.teamSync.openJoin()
+                } else if store.teamSync.teamChangesWaiting > 0, !store.teamSync.paused {
+                    // "N new from team": the click is the moment they arrive.
+                    store.teamSync.requestSync()
+                } else {
+                    UserDefaults.standard.set("team", forKey: "settings.selectedTab")
+                    openSettings()
+                }
             } label: {
-                Label(store.teamSync.status, systemImage: "person.2")
+                if let job = store.jobs.running.first(where: { $0.kind == .teamSync }) {
+                    // A running cycle: a ring on the chip, not a log line per table.
+                    HStack(spacing: 4) {
+                        ProgressView(value: job.progress ?? 0).progressViewStyle(.circular).controlSize(.mini)
+                        Text("Syncing…")
+                    }
                     .lineLimit(1).fixedSize()
+                } else {
+                    Label(store.teamSync.status, systemImage: "person.2")
+                        .lineLimit(1).fixedSize()
+                }
             }
-            .help("Open Team settings")
+            .help(teamChipHelp)
             Picker("App Log section", selection: $channelFilter) {
                 Text("All sections").tag("")
                 ForEach(AppLogChannels.available(in: store.unifiedLog, selection: channelFilter), id: \.self) { channel in

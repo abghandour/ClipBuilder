@@ -32,7 +32,6 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
 
     var postsNotice: Bool { self == .overlayTemplate || self == .criticBrief || self == .generateImage }
     /// Routine cycles finish quietly; the outcome goes to the activity log only.
-    var logsCompletion: Bool { self == .teamSync }
 
     var shortTitle: String {
         switch self {
@@ -338,8 +337,6 @@ final class AppJobs {
                 if result?.needsReview == true { reviewQueue.append(id) }
                 else if kind.postsNotice {
                     store?.presentNotice(title, items[index].statusLine.isEmpty ? "Finished." : items[index].statusLine)
-                } else if kind.logsCompletion {
-                    store?.logEvent("job", "\(title): \(items[index].statusLine.isEmpty ? "Finished." : items[index].statusLine)")
                 }
             } catch {
                 relay.flush()
@@ -366,6 +363,12 @@ final class AppJobs {
         let marker = line.trimmingCharacters(in: .whitespaces)
         if marker.hasPrefix("PROGRESS:") {
             if let fraction = Double(marker.dropFirst(9)) { updateProgress(id, fraction: fraction) }
+            return
+        }
+        // A status-only line: the job's row shows it, the App Log does not.
+        if marker.hasPrefix(TeamSyncSummary.statusPrefix) {
+            items[index].statusLine = marker.dropFirst(TeamSyncSummary.statusPrefix.count)
+                .trimmingCharacters(in: .whitespaces)
             return
         }
         items[index].statusLine = AIProgressLine.from(line) ?? line

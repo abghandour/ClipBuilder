@@ -110,6 +110,9 @@ final class AppStore {
     /// so the Text Looks studio switches to that tab and selects it.
     var createdTextLookSelection: TextLookSelection?
     let teamSync = TeamSyncState()
+    /// The open profile's project setup (Home, the last project), so a caller
+    /// that attaches a profile it just created can wait for Home to exist.
+    @ObservationIgnored var workspaceInitTask: Task<Void, Never>?
     var teamSyncCoordinator: TeamSyncCoordinator { teamSync.coordinator }
     let jobs = AppJobs()
     let dubReviews = DubReviewCoordinator()
@@ -1367,7 +1370,7 @@ final class AppStore {
                            ignoring: [activeProfile.outputFolderURL])
         builder.load(profileName: activeProfile.profileName,
                      defaultRenderSettings: activeProfile.defaultRenderSettings)
-        Task { await initializeProjectWorkspace() }
+        workspaceInitTask = Task { await initializeProjectWorkspace() }
         loadInstagramCache()
         teamSync.configure(store: self)
         scanSourceFolder()

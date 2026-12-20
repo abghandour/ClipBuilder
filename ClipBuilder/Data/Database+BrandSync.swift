@@ -143,7 +143,7 @@ extension Database {
             try db.execute("DELETE FROM sync_binding")
             for name in ["sync_outbox", "sync_cursors", "sync_wire_rows", "sync_join_boundary",
                          "sync_profile_adoption", "sync_pending_parents", "profile_documents",
-                         "sync_profile_flags"] where tables.contains(name) {
+                         "sync_profile_flags", "sync_seed_progress"] where tables.contains(name) {
                 try db.execute("DELETE FROM \(name)")
             }
             if tables.contains("sync_bootstrap") { try db.execute("UPDATE sync_bootstrap SET complete = 0 WHERE id = 1") }
@@ -164,6 +164,12 @@ extension Database {
         }
     }
 
+    /// Leave Team on This Mac: the detach a resource replacement uses. The
+    /// rows stay; their sync identities are new, so a later attach starts fresh.
+    func leaveSync() throws {
+        try Self.detachSync(connection)
+    }
+
     func syncScope() throws -> SyncScope? {
         guard let row = try connection.query("SELECT * FROM sync_binding WHERE id = 1").first,
               let team = row["team_id"]?.stringValue.flatMap(UUID.init(uuidString:)),
@@ -172,6 +178,8 @@ extension Database {
     }
 
     func bindSync(to scope: SyncScope) async throws {
+        // A stopped join binds nothing.
+        try Task.checkCancellation()
         try connection.transaction {
             if let existing = try syncScope() {
                 guard existing == scope else { throw SyncError.scopeMismatch }

@@ -42,6 +42,9 @@ extension AppStore {
         let profileName = activeProfile.profileName
         let generation = profileGeneration
         guard activeProfile.videoRecipes == nil || (activeProfile.startersVersion ?? 0) < RecipeStarters.version else { return }
+        // A profile joining a team takes the team's recipes, not the starters.
+        guard activeProfile.teamID != nil
+              || (teamSync.joiningProfileName != profileName && !teamSync.attaching) else { return }
         var seedable = true
         var changed = false
         if activeProfile.teamID != nil {
