@@ -166,7 +166,9 @@ extension TeamSyncState {
         if error is URLError { return }
         guard cadenceLive else { return }
         if case SyncError.signedOut = error { forgetAccount(); status = "Team: signed out"; return }
-        if case SyncError.needsUpdate = error { cadenceNeedsUpdate = true; status = "Sync needs update"; return }
+        if case SyncError.needsUpdate = error {
+            cadenceNeedsUpdate = true; teamChangesWaiting = 0; status = "Sync needs update"; return
+        }
         if case SyncError.alreadySyncing = error { return }
         let text = error.localizedDescription
         if cadenceLastError != text {

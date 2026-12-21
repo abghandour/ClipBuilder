@@ -695,7 +695,10 @@ final class TeamSyncState {
             // Rows may have been applied before it stopped, and nothing
             // above got to reload them: no Undo history can be trusted.
             store.forgetAllMiniUndo()
-            if case SyncError.needsUpdate = error { cadenceNeedsUpdate = true; status = "Sync needs update" }
+            if case SyncError.needsUpdate = error {
+                // The chip then opens Settings › Team, not another failing sync.
+                cadenceNeedsUpdate = true; teamChangesWaiting = 0; status = "Sync needs update"
+            }
             else if case SyncError.signedOut = error { forgetAccount(); status = "Team: signed out" }
             else if error is CancellationError || Task.isCancelled { status = paused ? "Sync paused" : "Sync stopped" }
             else if error is URLError { online = false; await showOffline() }
