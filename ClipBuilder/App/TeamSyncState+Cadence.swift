@@ -91,22 +91,27 @@ extension TeamSyncState {
             guard let engine = try await cadenceEngine() else { return }
             guard try await coordinator.run({ try await engine.pushOnly() }) else { return }
             guard captured == generation, cadenceLive else { return }
+            let result = await engine.lastPushOnly
             let pending = (try? await db.syncPendingCount()) ?? 0
+            // No await between this check and the writes below.
             guard captured == generation, cadenceLive else { return }
             cadenceLastError = nil
-            switch await engine.lastPushOnly {
+            switch result {
             case .sent(let count):
                 noteSent(count)
                 // Nothing it may send (only the shared profile, which a full
                 // sync merges) waits for the count to change. A send that
                 // went out leaves the rest to the next pass: an edit made
                 // meanwhile is sent then.
-                if count == 0, pending > 0 { cadenceSendHeldAt = pending }
+                // Held only when the count is the one this send started from:
+                // an edit that landed during it changes the count and is sent.
+                if count == 0, pending > 0, pending == cadencePending { cadenceSendHeldAt = pending }
             case .teamChanged(let count):
                 noteSent(count)
-                cadenceHeldForTeam = true
                 let waiting = (try? await engine.teamChangesWaiting()) ?? nil
                 guard captured == generation, cadenceLive else { return }
+                // Set together: a hold always shows the full sync it waits for.
+                cadenceHeldForTeam = true
                 teamChangesWaiting = max(1, waiting ?? 1)
                 cadenceLastCheck = .now
             case .needsFullSync, nil:
@@ -168,6 +173,7 @@ extension TeamSyncState {
             cadenceLastError = text
             ErrorLog.record(sending ? "Team sync (automatic send)" : "Team sync (check)", text)
         }
-        if sending { status = "Couldn't send · will retry" }
+        // A full cycle waiting on this send sets its own status.
+        if sending, !syncing { status = "Couldn't send · will retry" }
     }
 }

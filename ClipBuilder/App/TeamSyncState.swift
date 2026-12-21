@@ -215,6 +215,8 @@ final class TeamSyncState {
         let captured = generation
         let pending = (try? await db.syncPendingCount()) ?? 0
         guard captured == generation, !paused, !syncing, online, signedIn else { return }
+        // Nothing syncs until the app is updated: say so, not "Ready".
+        if cadenceNeedsUpdate { status = "Sync needs update"; return }
         status = TeamSyncSchedule.idleStatus(pendingChanges: pending, teamChanges: teamChangesWaiting)
     }
 
@@ -693,7 +695,7 @@ final class TeamSyncState {
             // Rows may have been applied before it stopped, and nothing
             // above got to reload them: no Undo history can be trusted.
             store.forgetAllMiniUndo()
-            if case SyncError.needsUpdate = error { status = "Sync needs update" }
+            if case SyncError.needsUpdate = error { cadenceNeedsUpdate = true; status = "Sync needs update" }
             else if case SyncError.signedOut = error { forgetAccount(); status = "Team: signed out" }
             else if error is CancellationError || Task.isCancelled { status = paused ? "Sync paused" : "Sync stopped" }
             else if error is URLError { online = false; await showOffline() }
