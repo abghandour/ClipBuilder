@@ -177,6 +177,9 @@ struct NanoStepsTests {
         #expect(short.fit == .short && short.caption == "5 s shorter than the recipe's 0:30")
         let long = NanoPassagePick.meter(seconds: 40, target: 30, recorded: 600, wholeClip: false)
         #expect(long.fit == .long && long.isOver && long.caption == "10 s longer than the recipe's 0:30")
+        // A length picked for the video is the user's, not the recipe's.
+        let own = NanoPassagePick.meter(seconds: 40, target: 45, recorded: 600, wholeClip: false, custom: true)
+        #expect(own.fit == .short && own.caption == "5 s shorter than your 0:45")
         let whole = NanoPassagePick.meter(seconds: 69, target: nil, recorded: 72, wholeClip: true)
         #expect(whole.caption == "Of 1:12 recorded")
         #expect(abs(whole.fraction - 69.0 / 72) < 0.001)

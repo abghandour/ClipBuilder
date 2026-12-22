@@ -14,6 +14,27 @@ nonisolated struct NanoSettings: Codable, Equatable, Sendable {
     static func key(profileName: String) -> String { "neo.\(profileName).settings" }
     static func videoKey(profileName: String, projectID: Int64) -> String { "neo.\(profileName).video.\(projectID)" }
 
+    // MARK: The video's own length
+
+    /// The lengths picked for videos in place of their recipe's, per project
+    /// (video id to seconds). Never part of a recipe.
+    static func lengthsKey(profileName: String, projectID: Int64) -> String { "neo.\(profileName).lengths.\(projectID)" }
+
+    /// The length picked for one video; nil follows the recipe.
+    static func rememberedLength(profileName: String, projectID: Int64, videoID: Int64,
+                                 defaults: UserDefaults = .standard) -> Double? {
+        let lengths = defaults.dictionary(forKey: lengthsKey(profileName: profileName, projectID: projectID))
+        return (lengths?[String(videoID)] as? NSNumber)?.doubleValue
+    }
+
+    static func rememberLength(_ seconds: Double?, profileName: String, projectID: Int64, videoID: Int64,
+                               defaults: UserDefaults = .standard) {
+        let key = lengthsKey(profileName: profileName, projectID: projectID)
+        var lengths = defaults.dictionary(forKey: key) ?? [:]
+        lengths[String(videoID)] = seconds
+        if lengths.isEmpty { defaults.removeObject(forKey: key) } else { defaults.set(lengths, forKey: key) }
+    }
+
     /// The profile's plain look: no recipe, nothing switched on.
     static func plain(profile: BrandProfile) -> Self {
         Self(fields: WizardPresetBridge.wizardFields(from: MiniWizardSettings.defaults(profile: profile)))

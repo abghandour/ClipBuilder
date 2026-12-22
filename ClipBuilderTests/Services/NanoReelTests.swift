@@ -81,6 +81,30 @@ struct NanoReelTests {
         #expect(keys == ["neo.P.settings"])
     }
 
+    @Test func aVideosOwnLengthIsRememberedPerVideoAndLeavesTheRecipe() throws {
+        let suite = "NanoReelTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func length(_ project: Int64, _ video: Int64) -> Double? {
+            NanoSettings.rememberedLength(profileName: "P", projectID: project, videoID: video, defaults: defaults)
+        }
+        NanoSettings.rememberLength(45, profileName: "P", projectID: 1, videoID: 7, defaults: defaults)
+        #expect(length(1, 7) == 45)
+        #expect(length(1, 8) == nil)
+        #expect(length(2, 7) == nil)
+
+        let nano = NanoModel()
+        nano.settings.set("targetDurationSeconds", .number(30))
+        #expect(nano.targetSeconds == 30)
+        nano.customLength = length(1, 7)
+        #expect(nano.targetSeconds == 45)
+        #expect(nano.settings.targetSeconds == 30)
+
+        NanoSettings.rememberLength(nil, profileName: "P", projectID: 1, videoID: 7, defaults: defaults)
+        #expect(length(1, 7) == nil)
+        #expect(defaults.persistentDomain(forName: suite)?.isEmpty ?? true)
+    }
+
     @Test func headlineAndOverlaySlotOneAreOneValue() {
         let profile = Fixtures.brand()
         var settings = NanoSettings.plain(profile: profile)

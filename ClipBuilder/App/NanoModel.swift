@@ -37,6 +37,11 @@ final class NanoModel {
     /// The open video's reel had never been saved when it was read: step 3
     /// fills it with the AI's passages.
     var draftIsNew = false
+    /// The length picked for the open video in place of the recipe's; nil
+    /// follows the recipe. Remembered per video (`NanoSettings.rememberLength`).
+    var customLength: Double?
+    /// What Suggest Passages and the length meter aim for; nil is any length.
+    var targetSeconds: Double? { customLength ?? settings.targetSeconds }
     /// Why the last Suggest Again found nothing.
     var suggestError: String?
     /// Step 4's still: the clip shown and the time in it.
@@ -235,6 +240,7 @@ final class NanoModel {
         otherVideos = []
         spokenReview = [:]
         draftIsNew = false
+        customLength = nil
         suggestError = nil
         previewClipID = nil
         previewTime = nil

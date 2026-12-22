@@ -315,6 +315,10 @@ nonisolated enum NanoRecipeSummary {
 nonisolated enum NanoPassagePick {
     /// The length a recipe with no target aims for.
     static let defaultTarget = 30.0
+    /// The lengths offered for one video in place of the recipe's.
+    static let lengths: [Double] = [15, 20, 30, 45, 60, 90, 120, 180]
+    /// What a typed length is held to, in seconds.
+    static let lengthLimits: ClosedRange<Double> = 5...600
     /// A reel may run this much over its target before a passage is left out.
     static let overrun = 1.25
 
@@ -347,11 +351,11 @@ nonisolated enum NanoPassagePick {
     /// The reel may be any length; the meter only says how it compares.
     struct Meter: Equatable, Sendable {
         enum Fit: Equatable, Sendable {
-            /// No recipe length to compare with (Talking Head, no target).
+            /// No length to compare with (Talking Head, no target).
             case none
-            /// More than a second short of the recipe.
+            /// More than a second short of the length aimed for.
             case short
-            /// Within a second of the recipe.
+            /// Within a second of it.
             case onLength
             /// More than a second over it.
             case long
@@ -365,7 +369,8 @@ nonisolated enum NanoPassagePick {
     /// How close counts as the recipe's length.
     static let tolerance = 1.0
 
-    static func meter(seconds: Double, target: Double?, recorded: Double, wholeClip: Bool) -> Meter {
+    /// `custom`: the target was picked for this video, not set by the recipe.
+    static func meter(seconds: Double, target: Double?, recorded: Double, wholeClip: Bool, custom: Bool = false) -> Meter {
         if wholeClip || (target ?? 0) <= 0 {
             let whole = max(recorded, 0.1)
             return Meter(fraction: min(1, seconds / whole), fit: .none,
@@ -376,12 +381,13 @@ nonisolated enum NanoPassagePick {
         let gap = seconds.rounded() - target.rounded()
         let fit: Meter.Fit = abs(gap) <= tolerance ? .onLength : gap < 0 ? .short : .long
         let difference = Int(abs(gap))
+        let whose = custom ? "your" : "the recipe's"
         let caption = switch fit {
-        case .onLength: "On the recipe's \(clock(target))"
-        case .short: "\(difference) s shorter than the recipe's \(clock(target))"
-        default: "\(difference) s longer than the recipe's \(clock(target))"
+        case .onLength: "On \(whose) \(clock(target))"
+        case .short: "\(difference) s shorter than \(whose) \(clock(target))"
+        default: "\(difference) s longer than \(whose) \(clock(target))"
         }
-        // The recipe's length sits two thirds along the bar.
+        // The target length sits two thirds along the bar.
         return Meter(fraction: min(1, seconds / (target * 1.5)), fit: fit, caption: caption)
     }
 

@@ -177,10 +177,11 @@ struct NanoRecipeInspector: View {
             SectionLabel("Want a different look?")
             Text("Change it in the recipe, so every reel made with it matches.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Button { store.nanoEditRecipe(recipe) } label: {
-                Label("Edit Recipe in Recipes…", systemImage: "pencil").lineLimit(1).fixedSize()
+            Button { store.openRecipeEditor(recipe, videoID: video.id, source: .nano) } label: {
+                Label("Edit Recipe…", systemImage: "pencil").lineLimit(1).fixedSize()
             }
-            .help("Open \(recipe.name) in Resources › Recipes")
+            .disabled(!store.videoRecipesReady)
+            .help("Change \(recipe.name)'s settings and move its captions, name tags and overlays, shown on this video")
         }
         .padding(Theme.spaceL)
         .frame(maxWidth: .infinity, alignment: .leading)

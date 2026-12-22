@@ -418,6 +418,10 @@ private struct NanoPreviewPanel: View {
                 HStack(spacing: Theme.spaceS) {
                     Text(recipe.name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 0)
+                    Button("Edit") { store.openRecipeEditor(recipe, videoID: video.id, source: .nano) }
+                        .buttonStyle(.borderlessHover).lineLimit(1).fixedSize()
+                        .disabled(!store.videoRecipesReady)
+                        .help("Change \(recipe.name)'s settings and positions; this reel takes the new version")
                     Button("Change") { store.nanoGo(.recipe) }
                         .buttonStyle(.borderlessHover).lineLimit(1).fixedSize()
                         .help("Back to step 2 to pick another recipe")

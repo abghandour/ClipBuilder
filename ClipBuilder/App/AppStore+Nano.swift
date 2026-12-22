@@ -90,6 +90,7 @@ extension AppStore {
         nano.previewClipID = nil
         nano.previewTime = nil
         nano.suggestError = nil
+        nano.customLength = nil
         nano.draftIsNew = false
         // The headline and the overlay's words are this reel's, not the next
         // video's: the overlay goes back to the recipe's own words, and the
@@ -104,6 +105,9 @@ extension AppStore {
         if let projectID = activeProjectID {
             let key = NanoSettings.videoKey(profileName: activeProfile.profileName, projectID: projectID)
             UserDefaults.standard.setIfChanged(video?.path, forKey: key)
+            nano.customLength = video.flatMap {
+                NanoSettings.rememberedLength(profileName: activeProfile.profileName, projectID: projectID, videoID: $0.id)
+            }
         }
         nanoApplyDefaultRecipe(for: video)
     }
@@ -1162,8 +1166,18 @@ extension AppStore {
         nanoSuggestPassages()
     }
 
+    /// The length the open video's reel aims for, in place of the recipe's
+    /// (nil: the recipe's again). The recipe is not changed, and no AI runs:
+    /// Suggest Passages uses it at its next press.
+    func nanoSetLength(_ seconds: Double?) {
+        guard let projectID = activeProjectID, nano.sourcesProjectID == projectID, let videoID = nano.videoID else { return }
+        nano.customLength = seconds.map { min(NanoPassagePick.lengthLimits.upperBound, max(NanoPassagePick.lengthLimits.lowerBound, $0.rounded())) }
+        NanoSettings.rememberLength(nano.customLength, profileName: activeProfile.profileName,
+                                    projectID: projectID, videoID: videoID)
+    }
+
     /// Suggest Again: the whole clip for Talking Head, else the AI's
-    /// soundbites fitted to the recipe's length, as one Undo step. The AI
+    /// soundbites fitted to the video's or recipe's length, as one Undo step. The AI
     /// call runs as a background job.
     func nanoSuggestPassages(avoiding: [ClosedRange<Double>] = [], direction: NanoAIDirection? = nil) {
         if let direction { nano.passageDirection = direction }
@@ -1178,13 +1192,14 @@ extension AppStore {
             return
         }
         let generation = profileGeneration
-        let target = nano.settings.targetSeconds
+        let target = nano.targetSeconds
         // Suggest Again asks for something other than what the reel holds.
         let avoiding = avoiding.isEmpty ? nano.draft.clips.map(\.range) : avoiding
         jobs.start(.soundbites, title: "Pick passages — \(video.filename)", project: activeProject,
                    profileGeneration: generation, subjectID: nanoSuggestJobID(video.id)) { [weak self] log in
             guard let self else { return nil }
             do {
+                if let target { log("Aiming for \(Int(target.rounded())) s") }
                 if let asked { log("Looking for: \(self.nano.passageDirection.label)") }
                 let outcome = try await self.findSoundbites(in: video, provider: nil, model: nil, direction: asked,
                                                                   target: target, avoiding: avoiding, log: log)

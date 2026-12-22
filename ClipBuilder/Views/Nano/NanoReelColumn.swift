@@ -98,7 +98,7 @@ private struct NanoPassagePanel: View {
                             NanoAIDirectionMenu(
                                 title: empty ? "Suggest Passages" : "Suggest Again", current: nano.passageDirection,
                                 promptExample: "e.g. moments where he talks about his family, nothing about the fight",
-                                help: "Let the AI pick passages that fit the recipe's length. The menu sets the mood, or Prompt… says what to look for. Undo brings the previous ones back.",
+                                help: "Let the AI pick passages that fit the length under the bar. The menu sets the mood, or Prompt… says what to look for. Undo brings the previous ones back.",
                                 run: { store.nanoSuggestPassages(direction: $0) })
                             .disabled(nano.draftKey == nil || nano.content.rows.isEmpty)
                             MiniModelButton(tasks: [AITask.soundbites.rawValue])
@@ -163,8 +163,8 @@ private struct NanoPassagePanel: View {
 
     private func meter(whole: Bool) -> some View {
         let nano = store.nano
-        let reading = NanoPassagePick.meter(seconds: nano.draft.duration, target: nano.settings.targetSeconds,
-                                            recorded: video.duration, wholeClip: whole)
+        let reading = NanoPassagePick.meter(seconds: nano.draft.duration, target: nano.targetSeconds, recorded: video.duration,
+                                            wholeClip: whole, custom: nano.customLength != nil)
         let tint: Color = switch reading.fit {
         case .none: .accentColor
         case .short: .yellow
@@ -176,19 +176,110 @@ private struct NanoPassagePanel: View {
                 .progressViewStyle(.linear)
                 .tint(tint)
                 .accessibilityLabel("Reel length")
-                .help(nano.settings.targetSeconds.map { "Any length is fine; the bar compares the reel with the recipe's \(Int($0.rounded())) s." }
+                .help(nano.targetSeconds.map { "Any length is fine; the bar compares the reel with \(nano.customLength == nil ? "the recipe's" : "your") \(Int($0.rounded())) s." }
                       ?? "The recipe sets no length.")
                 .accessibilityValue("\(nano.draft.duration.timecode), \(reading.caption)")
-            HStack {
+            HStack(spacing: Theme.spaceS) {
                 Text(nano.draft.duration.timecode).font(.callout.monospacedDigit().weight(.semibold))
                     .foregroundStyle(reading.fit == .none ? Color.primary : tint)
-                Spacer(minLength: 0)
+                    .lineLimit(1).fixedSize()
                 Text(reading.caption)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 0)
+                // A whole-clip reel has no length to aim for.
+                if !whole { NanoLengthMenu() }
             }
         }
     }
 
+}
+
+/// "Aim for 45 s": the length Suggest Passages fits this video's reel to.
+/// Starts on the recipe's; a pick here is this video's alone and leaves
+/// the recipe as it is.
+private struct NanoLengthMenu: View {
+    @Environment(AppStore.self) private var store
+    @State private var typing = false
+
+    var body: some View {
+        let nano = store.nano
+        let recipe = nano.settings.targetSeconds
+        let custom = nano.customLength
+        Menu {
+            Toggle(recipe.map { "Recipe's length (\(Self.label($0)))" } ?? "Recipe's length (any)",
+                   isOn: Binding(get: { custom == nil }, set: { _ in store.nanoSetLength(nil) }))
+            Divider()
+            ForEach(NanoPassagePick.lengths, id: \.self) { length in
+                Toggle(Self.label(length), isOn: Binding(get: { custom == length }, set: { _ in store.nanoSetLength(length) }))
+            }
+            Divider()
+            Toggle(custom.flatMap { NanoPassagePick.lengths.contains($0) ? nil : "Other (\(Self.label($0)))…" } ?? "Other…",
+                   isOn: Binding(get: { custom.map { !NanoPassagePick.lengths.contains($0) } ?? false }, set: { _ in
+                typing = true
+            }))
+        } label: {
+            Text(nano.targetSeconds.map { "Aim for \(Self.label($0))" } ?? "Any length").lineLimit(1)
+        }
+        .menuStyle(.button).controlSize(.small).fixedSize()
+        .disabled(nano.draftKey == nil || store.nanoIsSuggesting)
+        .help("The length Suggest Passages aims for on this video. The recipe keeps its own.")
+        .accessibilityLabel("Length to aim for")
+        .popover(isPresented: $typing, arrowEdge: .bottom) {
+            NanoLengthPanel(starting: nano.targetSeconds ?? NanoPassagePick.defaultTarget)
+        }
+    }
+
+    /// "45 s", "1:30" from a minute up.
+    private static func label(_ seconds: Double) -> String {
+        seconds < 60 ? "\(Int(seconds.rounded())) s" : NanoPassagePick.clock(seconds)
+    }
+}
+
+/// Other…: a typed length. Its own view, so Set reads what is in the
+/// field now; text rather than a number field, which hands its value over
+/// only after Return has already pressed Set.
+private struct NanoLengthPanel: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var typed: String
+
+    init(starting seconds: Double) {
+        _typed = State(initialValue: String(Int(seconds.rounded())))
+    }
+
+    private func set() {
+        guard let seconds else { return }
+        store.nanoSetLength(seconds)
+        dismiss()
+    }
+
+    private var seconds: Double? {
+        Double(typed.trimmingCharacters(in: .whitespaces)).flatMap { NanoPassagePick.lengthLimits.contains($0) ? $0 : nil }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.spaceS) {
+            Text("Length for this video").font(.headline)
+            HStack(spacing: Theme.spaceXS) {
+                TextField("Seconds", text: $typed)
+                    .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 72)
+                    .accessibilityLabel("Length in seconds")
+                    .onSubmit(set)
+                Text("seconds").foregroundStyle(.secondary)
+            }
+            Text("From \(Int(NanoPassagePick.lengthLimits.lowerBound)) to \(Int(NanoPassagePick.lengthLimits.upperBound)).")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Set", action: set)
+                    .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                    .disabled(seconds == nil)
+            }
+        }
+        .padding(Theme.spaceM)
+        .frame(width: 240)
+    }
 }
 
 /// The reel's own transcript (docs/Nano-BRoll-Redesign-Plan.md): the kept
