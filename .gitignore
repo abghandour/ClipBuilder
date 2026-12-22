@@ -1,6 +1,7 @@
 build-debug/
 build-debug-*/
 build-beta/
+build-stable/
 # macOS
 .DS_Store
 

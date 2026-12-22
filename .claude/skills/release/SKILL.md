@@ -81,6 +81,15 @@ other Clip Builder instance running) and commit the PNGs before releasing.
 
 ## Blessing a release as stable (and naming it)
 
+**Prebuilt stable app (since 1.184).** `release.sh` builds the stable app
+(signed, no pkg) in `build-stable/` at the same time as the beta and keeps it
+in `dist/prebuilt/<version>/` with a stamp of the release commit. `bless.sh`
+then only adds the name, re-signs and notarizes it (a few minutes, no
+compile); without a matching prebuilt app it builds from the tag as before.
+If a bless fails while publishing, the notarized pkg stays in `dist/`:
+rerun the same `bless.sh` command and it publishes that pkg without
+building. Upload, retitle and push retry on their own (5 tries).
+
 Every stable release gets a name, shown in the stable app's About box
 ("Version 1.152 “Harbor” (154)"). Blessing is a separate command, run when
 the user says a release is good:
@@ -100,7 +109,8 @@ release's `ClipBuilder-<version>.pkg`, retitles it "Clip Builder <version>
 stable exists, and commits "Bless <version> as stable" (ReleaseNames.json,
 guide) on main and pushes. Releases before 1.152 cannot be named. If it
 fails after the upload, finish the remaining `gh release edit` / commit steps
-by hand rather than rerunning (a rerun rebuilds and re-notarizes).
+by rerunning the same command: it finds the notarized pkg in `dist/` and
+skips the build.
 
 ## When it fails
 

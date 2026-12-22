@@ -20,12 +20,22 @@
 # restricted entitlement: without the profile the app is killed at launch,
 # so a missing profile fails the build.
 #
+# Speed-ups for releases (scripts/release.sh, scripts/bless.sh):
+#   BUILD_DIR=<path>        derived data folder (default build/), so two
+#                           channels can build side by side
+#   APP_ONLY=1              stop once the signed app is ready; no pkg, no
+#                           notarization (release.sh prebuilds the stable app)
+#   PREBUILT_APP=<path>     package this built app instead of compiling one
+#                           (bless.sh, with the app release.sh prebuilt)
+#   RELEASE_NAME=<name>     write ReleaseName.txt into the app before it is
+#                           signed, so the About box shows the name
+#
 # Output: dist/ClipBuilder-<version>.pkg, or dist/ClipBuilder-Beta-<version>.pkg
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROJECT="$REPO_ROOT/Clip Builder.xcodeproj"
-BUILD_DIR="$REPO_ROOT/build"
+BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/build}"
 DIST_DIR="$REPO_ROOT/dist"
 INSTALLER_DIR="$REPO_ROOT/scripts/installer"
 ENTITLEMENTS="$REPO_ROOT/ClipBuilder/Clip Builder.entitlements"
@@ -95,19 +105,34 @@ else
     )
 fi
 
-echo "==> Building $APP_NAME ($CONFIGURATION)"
-xcodebuild -project "$PROJECT" \
-    -scheme "$SCHEME" \
-    -configuration "$CONFIGURATION" \
-    -derivedDataPath "$BUILD_DIR" \
-    -destination 'generic/platform=macOS' \
-    "${SIGN_ARGS[@]}" \
-    build
-
 APP_PATH="$BUILD_DIR/Build/Products/$CONFIGURATION/$APP_NAME.app"
+if [[ -n "${PREBUILT_APP:-}" ]]; then
+    [[ -d "$PREBUILT_APP" ]] || { echo "error: PREBUILT_APP $PREBUILT_APP not found" >&2; exit 1; }
+    echo "==> Using the prebuilt app: $PREBUILT_APP"
+    rm -rf "$APP_PATH"
+    mkdir -p "$(dirname "$APP_PATH")"
+    ditto "$PREBUILT_APP" "$APP_PATH"
+else
+    echo "==> Building $APP_NAME ($CONFIGURATION)"
+    xcodebuild -project "$PROJECT" \
+        -scheme "$SCHEME" \
+        -configuration "$CONFIGURATION" \
+        -derivedDataPath "$BUILD_DIR" \
+        -destination 'generic/platform=macOS' \
+        "${SIGN_ARGS[@]}" \
+        build
+fi
 if [[ ! -d "$APP_PATH" ]]; then
     echo "error: app not found at $APP_PATH" >&2
     exit 1
+fi
+
+# The release name is a resource the signature seals: written before the
+# app is signed below (an unsigned build is re-signed ad hoc).
+if [[ -n "${RELEASE_NAME:-}" ]]; then
+    echo "==> Release name: $RELEASE_NAME"
+    print -r -- "$RELEASE_NAME" > "$APP_PATH/Contents/Resources/ReleaseName.txt"
+    [[ -z "${APP_SIGN_IDENTITY:-}" ]] && codesign --force --sign - "$APP_PATH"
 fi
 
 # Check the actual bundle too, in case the build configuration ignored the override.
@@ -196,6 +221,11 @@ fi
 if [[ -n "${APP_SIGN_IDENTITY:-}" ]]; then
     echo "==> Verifying app signature"
     codesign --verify --strict --deep --verbose=1 "$APP_PATH"
+fi
+
+if [[ "${APP_ONLY:-0}" == "1" ]]; then
+    echo "==> App ready (APP_ONLY): $APP_PATH"
+    exit 0
 fi
 
 VERSION=$(defaults read "$APP_PATH/Contents/Info" CFBundleShortVersionString 2>/dev/null || echo "1.0")

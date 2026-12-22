@@ -7,9 +7,12 @@
 #      carries a new version number.
 #   2. Builds, signs, and notarizes the beta pkg
 #      (CHANNEL=beta make_pkg.sh → ClipBuilder-Beta-<version>.pkg).
+#      Alongside it, builds and signs the stable app (no pkg) into
+#      dist/prebuilt/<version>/, so bless.sh only names, signs and
+#      notarizes it instead of compiling again.
 #   3. Commits the bump, tags v<version>, pushes, and creates the GitHub
 #      release as a prerelease with the beta pkg attached. Stable apps skip
-#      prereleases; beta apps update to it.
+#      prereleases; beta apps update to it. Then waits for the stable app.
 # A release becomes stable only when scripts/bless.sh <version> "<name>"
 # builds its stable pkg, clears the prerelease flag and points the Getting
 # Started guide at it, so this script no longer touches the guide.
@@ -96,6 +99,23 @@ sed -i '' "s/MARKETING_VERSION = $CURRENT;/MARKETING_VERSION = $VERSION;/g; s/CU
 echo "    MARKETING_VERSION $CURRENT -> $VERSION, build $BUILD -> $NEW_BUILD"
 
 # ------------------------------------------------------------- build + sign
+# The stable app builds at the same time from the same sources, in its own
+# derived data. Its failure never stops the release: bless.sh then builds.
+PREBUILT_DIR="$DIST_DIR/prebuilt/$VERSION"
+STABLE_BUILD_DIR="$REPO_ROOT/build-stable"
+rm -rf "$DIST_DIR/prebuilt"
+mkdir -p "$PREBUILT_DIR"
+step "Building the stable app alongside (log: dist/prebuilt/$VERSION/build.log)"
+CHANNEL=stable APP_ONLY=1 BUILD_DIR="$STABLE_BUILD_DIR" "$REPO_ROOT/scripts/make_pkg.sh" \
+    > "$PREBUILT_DIR/build.log" 2>&1 &
+STABLE_PID=$!
+stop_stable_build() {
+    [[ -n ${STABLE_PID:-} ]] || return 0
+    pkill -TERM -f "$STABLE_BUILD_DIR" 2>/dev/null || true
+    kill -TERM "$STABLE_PID" 2>/dev/null || true
+}
+trap stop_stable_build EXIT
+
 step "Building and notarizing the beta pkg"
 CHANNEL=beta "$REPO_ROOT/scripts/make_pkg.sh"
 PKG="$DIST_DIR/ClipBuilder-Beta-$VERSION.pkg"
@@ -110,6 +130,19 @@ git -C "$REPO_ROOT" push origin HEAD "v$VERSION"
 
 step "Creating GitHub prerelease v$VERSION"
 gh release create "v$VERSION" "$PKG" --title "Clip Builder Beta $VERSION" --prerelease --generate-notes
+
+step "Waiting for the stable app (bless.sh uses it)"
+if wait "$STABLE_PID"; then
+    STABLE_PID=""
+    ditto "$STABLE_BUILD_DIR/Build/Products/Release/Clip Builder.app" "$PREBUILT_DIR/Clip Builder.app"
+    # bless.sh uses the app only for the commit it was built from.
+    git -C "$REPO_ROOT" rev-parse HEAD > "$PREBUILT_DIR/stamp"
+    echo "    ready: dist/prebuilt/$VERSION/Clip Builder.app"
+else
+    STABLE_PID=""
+    echo "warning: the stable app did not build (see dist/prebuilt/$VERSION/build.log);" >&2
+    echo "         bless.sh will build it from the tag instead." >&2
+fi
 
 step "Done — released Clip Builder Beta $VERSION (prerelease)"
 echo "    Stable apps will not see it. When it is good, name and bless it:"

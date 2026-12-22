@@ -8,6 +8,11 @@
 #   3. Writes ClipBuilder/Resources/ReleaseName.txt there and builds, signs
 #      and notarizes the stable pkg with that tag's own scripts/make_pkg.sh.
 #      The About box then reads "Version <version> “<name>” (<build>)".
+#      When release.sh prebuilt the stable app from the tag's commit
+#      (dist/prebuilt/<version>/), that app is named, signed and notarized
+#      instead: no compile. When dist/ already holds a notarized
+#      ClipBuilder-<version>.pkg carrying the name and version (a run that
+#      failed while publishing), it is published as is: no build at all.
 #   4. Checks the pkg's payload carries the name and the version.
 #   5. Uploads ClipBuilder-<version>.pkg to the release (replacing the
 #      unnamed one), retitles it "Clip Builder <version> “<name>”", clears
@@ -53,6 +58,33 @@ export NOTARY_PROFILE="${NOTARY_PROFILE:-ClipBuilderNotary}"
 
 step() { echo; echo "==> $1"; }
 fail() { echo "error: $1" >&2; exit 1; }
+
+# Runs a network step up to 5 times, waiting longer each time: a dropped
+# connection must not throw away a notarized pkg.
+retry() {
+    local attempt
+    for attempt in 1 2 3 4 5; do
+        "$@" && return 0
+        (( attempt < 5 )) || break
+        echo "    failed (attempt $attempt of 5); retrying in $(( attempt * 20 )) s" >&2
+        sleep $(( attempt * 20 ))
+    done
+    return 1
+}
+
+# 0 when the pkg at $1 is notarized and its app carries $NAME and $VERSION;
+# sets BUILD_NUMBER. $2 is a scratch folder for the expanded payload.
+pkg_carries_name() {
+    local pkg=$1 expanded=$2 app
+    xcrun stapler validate "$pkg" >/dev/null 2>&1 || return 1
+    rm -rf "$expanded"
+    pkgutil --expand-full "$pkg" "$expanded" >/dev/null || return 1
+    app=$(print -l "$expanded"/*/Payload/Applications/*.app(N) | head -1)
+    [[ -n $app ]] || return 1
+    [[ "$(head -1 "$app/Contents/Resources/ReleaseName.txt" 2>/dev/null)" == "$NAME" ]] || return 1
+    [[ "$(defaults read "$app/Contents/Info" CFBundleShortVersionString)" == "$VERSION" ]] || return 1
+    BUILD_NUMBER=$(defaults read "$app/Contents/Info" CFBundleVersion)
+}
 
 # 0 when $1 > $2 as dotted versions (1.152 > 1.99).
 version_gt() {
@@ -169,34 +201,43 @@ done
 print -r -- "$NAME" > "$TREE/ClipBuilder/Resources/ReleaseName.txt"
 
 # ------------------------------------------------------------- build + sign
-step "Building and notarizing the stable pkg (this takes 5 to 10 minutes)"
-# caffeinate keeps the display awake: an idle lock during the build locks
-# the keychain, and notarytool then fails with "No Keychain password item".
-caffeinate -di env CHANNEL=stable "$TREE/scripts/make_pkg.sh"
-PKG="$TREE/dist/$PKG_NAME"
-[[ -f $PKG ]] || fail "expected $PKG from make_pkg.sh"
+PREBUILT_DIR="$DIST_DIR/prebuilt/$VERSION"
+PREBUILT_APP="$PREBUILT_DIR/Clip Builder.app"
+if [[ -f "$DIST_DIR/$PKG_NAME" ]] && pkg_carries_name "$DIST_DIR/$PKG_NAME" "$WORK/expanded"; then
+    step "Using dist/$PKG_NAME from an earlier run (notarized, carries “$NAME” and $VERSION)"
+else
+    # caffeinate keeps the display awake: an idle lock during the build locks
+    # the keychain, and notarytool then fails with "No Keychain password item".
+    if [[ -d $PREBUILT_APP && "$(head -1 "$PREBUILT_DIR/stamp" 2>/dev/null)" == "$(git -C "$REPO_ROOT" rev-parse "$TAG^{commit}")" ]] \
+        && grep -q PREBUILT_APP "$TREE/scripts/make_pkg.sh"; then
+        step "Naming, signing and notarizing the prebuilt stable app (a few minutes)"
+        caffeinate -di env CHANNEL=stable PREBUILT_APP="$PREBUILT_APP" RELEASE_NAME="$NAME" "$TREE/scripts/make_pkg.sh"
+    else
+        step "Building and notarizing the stable pkg (this takes 10 to 20 minutes)"
+        caffeinate -di env CHANNEL=stable "$TREE/scripts/make_pkg.sh"
+    fi
+    PKG="$TREE/dist/$PKG_NAME"
+    [[ -f $PKG ]] || fail "expected $PKG from make_pkg.sh"
 
-step "Checking the pkg carries “$NAME” and $VERSION"
-EXPANDED="$WORK/expanded"
-pkgutil --expand-full "$PKG" "$EXPANDED" >/dev/null
-APP=$(print -l "$EXPANDED"/*/Payload/Applications/*.app(N) | head -1)
-[[ -n $APP ]] || fail "no app in the pkg payload"
-[[ "$(head -1 "$APP/Contents/Resources/ReleaseName.txt" 2>/dev/null)" == "$NAME" ]] \
-    || fail "the packaged app does not carry ReleaseName.txt with “$NAME”"
-BUILT_VERSION=$(defaults read "$APP/Contents/Info" CFBundleShortVersionString)
-[[ $BUILT_VERSION == "$VERSION" ]] || fail "the packaged app is $BUILT_VERSION, not $VERSION"
-BUILD_NUMBER=$(defaults read "$APP/Contents/Info" CFBundleVersion)
-mkdir -p "$DIST_DIR"
-cp "$PKG" "$DIST_DIR/$PKG_NAME"
+    step "Checking the pkg carries “$NAME” and $VERSION"
+    pkg_carries_name "$PKG" "$WORK/expanded" \
+        || fail "the pkg is not notarized or its app does not carry “$NAME” and $VERSION"
+    # Kept in dist/ before anything is published: a failed upload reruns
+    # this script without building again.
+    mkdir -p "$DIST_DIR"
+    cp "$PKG" "$DIST_DIR/$PKG_NAME"
+fi
 
 # ----------------------------------------------------------------- publish
 step "Uploading $PKG_NAME to $TAG"
-gh release upload "$TAG" "$DIST_DIR/$PKG_NAME" --clobber
+retry gh release upload "$TAG" "$DIST_DIR/$PKG_NAME" --clobber \
+    || fail "upload failed; the pkg is kept in dist/, rerun scripts/bless.sh $VERSION \"$NAME\" (it skips the build)"
 
 step "Marking $TAG stable as “$NAME”"
 EDIT_ARGS=(--title "$TITLE" --prerelease=false)
 [[ $MARK_LATEST == 1 ]] && EDIT_ARGS+=(--latest) || EDIT_ARGS+=(--latest=false)
-gh release edit "$TAG" "${EDIT_ARGS[@]}" >/dev/null
+retry gh release edit "$TAG" "${EDIT_ARGS[@]}" >/dev/null \
+    || fail "could not retitle $TAG; rerun scripts/bless.sh $VERSION \"$NAME\" (it skips the build)"
 
 step "Recording the name and committing on main"
 jq --arg v "$VERSION" --arg n "$NAME" '. + {($v): $n}' <<<"$NAMES_JSON" > "$WORK/names.json"
@@ -208,7 +249,9 @@ if [[ $MARK_LATEST == 1 ]]; then
     git -C "$REPO_ROOT" add "$GUIDE"
 fi
 git -C "$REPO_ROOT" commit --quiet -m "Bless $VERSION as stable (“$NAME”)"
-git -C "$REPO_ROOT" push --quiet origin HEAD
+retry git -C "$REPO_ROOT" push --quiet origin HEAD \
+    || fail "the bless commit is made but not pushed; run: git push origin main"
+rm -rf "$PREBUILT_DIR"
 
 step "Done — Clip Builder $VERSION “$NAME” (build $BUILD_NUMBER) is stable"
 gh release view "$TAG" --json url -q .url
