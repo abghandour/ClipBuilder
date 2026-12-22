@@ -113,6 +113,10 @@ extension EnvironmentValues {
     @Entry var settingsDetailBelow = false
     /// Rows end with a Divider unless a pane turns them off.
     @Entry var settingsRowDividers = true
+    /// The rows show the settings as given and never correct them by
+    /// themselves (a design or track that is gone, a missing key): the
+    /// recipe editor, where only what the user changes is an edit.
+    @Entry var settingsKeptAsGiven = false
 }
 
 /// The widest natural label width among the rows in a subtree.

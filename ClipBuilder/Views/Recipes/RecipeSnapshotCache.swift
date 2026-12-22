@@ -672,7 +672,7 @@ nonisolated struct RecipeStepPlan: Sendable {
     static func templateStamp(options: WizardOptions, templates: [OverlayTemplate]) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        let names = [options.fixedOverlayTemplate, options.watermarkOverlayTemplate].compactMap { $0 }.filter { !$0.isEmpty }
+        let names = [options.fixedOverlayTemplate, options.watermarkOverlayTemplate, options.headlineOverlayTemplate].compactMap { $0 }.filter { !$0.isEmpty }
         guard !names.isEmpty else { return "" }
         let parts = names.map { name -> String in
             guard let template = templates.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else { return name + "=" }

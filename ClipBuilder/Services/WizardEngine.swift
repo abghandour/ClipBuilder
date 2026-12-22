@@ -38,6 +38,8 @@ nonisolated struct WizardOptions: Codable, Sendable {
         case captionPosition, speakerCaptionPositions, captionStyleID, nameTagsOnly, workflow, critiqueTargetScore, critiqueMaxVersions, musicTrack, overlayStyle, overlayAnimation, overlayPlacement
         case highlightFraming, interviewZoom, useBRoll, brollInstructions, highlightMaxSeconds, highlightMaxCount, sourceSceneSelection, sourceSceneIDs, sourceVideoPaths, sourcesRestricted, stackLevel, projectID, renderSettings, pacing, captionLanguage, muteSource, addCaptions, enableTextOverlays, useMusic, aiInstructions, useFightResearch, selectedRunIDs, favoritesOnly, tastePreset, sourcePeople, modelOverride, templateJSON, templateLabel, targetDurationSeconds, framingCamera, podcastFraming, screenCropLayouts, allowedTransitions, pinnedOverlayTemplate, pinnedOverlayText, formatPreset, critiqueLoop, includeWatermark, includeHeadline, includeOutro, includeIntroBumper, includeOutroBumper, includeMiddleBumper, musicFolder
         case fixedOverlayPosition
+        case headlinePosition, watermarkPosition, nameTagPlacement
+        case headlineOverlayTemplate, headlineStart, headlineDuration
         case framing
         case recipeID, recipeVersion
         case fixedOverlayEdits
@@ -133,6 +135,12 @@ nonisolated struct WizardOptions: Codable, Sendable {
         try c.encodeIfPresent(includeMiddleBumper, forKey: .includeMiddleBumper)
         try c.encodeIfPresent(musicFolder, forKey: .musicFolder)
         try c.encodeIfPresent(fixedOverlayPosition, forKey: .fixedOverlayPosition)
+        try c.encodeIfPresent(headlinePosition, forKey: .headlinePosition)
+        try c.encodeIfPresent(headlineOverlayTemplate, forKey: .headlineOverlayTemplate)
+        try c.encodeIfPresent(headlineStart, forKey: .headlineStart)
+        try c.encodeIfPresent(headlineDuration, forKey: .headlineDuration)
+        try c.encodeIfPresent(watermarkPosition, forKey: .watermarkPosition)
+        try c.encodeIfPresent(nameTagPlacement, forKey: .nameTagPlacement)
         try c.encodeIfPresent(recipeID, forKey: .recipeID)
         try c.encodeIfPresent(recipeVersion, forKey: .recipeVersion)
         try c.encodeIfPresent(requestedFraming, forKey: .framing)
@@ -258,6 +266,21 @@ nonisolated struct WizardOptions: Codable, Sendable {
     /// Where the fixed overlay design was dragged in the preview
     /// (`custom:x,y`, its bounding-box centre); nil keeps the design's own placement.
     var fixedOverlayPosition: String?
+    /// Where a recipe placed the headline card and the logo (brand logo or
+    /// template watermark): a `CustomPosition` string, the element's centre;
+    /// nil keeps the historical corner.
+    var headlinePosition: String?
+    var watermarkPosition: String?
+    /// The headline card drawn from a saved overlay design: its first
+    /// replaceable text gets the headline, the second the brand name. nil
+    /// keeps the built-in card. Start and length are seconds into the
+    /// finished video; a nil length runs to the end.
+    var headlineOverlayTemplate: String?
+    var headlineStart: Double?
+    var headlineDuration: Double?
+    /// A recipe's own spot for every name tag (`CustomPosition`), ahead of
+    /// each person's saved tag position; nil leaves placement to the people.
+    var nameTagPlacement: String?
     /// The video recipe the run was made from, and its version: output
     /// provenance, counted by "Used for N reels". nil without a recipe.
     var recipeID: String?
@@ -4817,13 +4840,16 @@ actor WizardEngine {
         if options.includeWatermark, !watermarkOverlayAvailable,
            let logoURL = profile.logoURL,
            let png = BrandRenderer.watermark(logoURL: logoURL, to: cards,
-                                             opacity: options.watermarkOpacity ?? BrandRenderer.logoWatermarkOpacity) {
+                                             opacity: options.watermarkOpacity ?? BrandRenderer.logoWatermarkOpacity,
+                                             position: options.watermarkPosition) {
             brandOverlays.append(png)
             brandLayers.append(BrandLayerItem(path: png.path, kind: BrandLayerItem.watermark))
         }
-        if options.includeHeadline, let headline = plan.headline,
+        // A headline design is an overlay block, laid over the finished video below.
+        let headlineDesigned = WizardFixedOverlay.headlineTemplate(options: options, templates: OverlayTemplateStore.list()) != nil
+        if options.includeHeadline, !headlineDesigned, let headline = plan.headline,
            let png = BrandRenderer.headline(headline, brandName: profile.brandName,
-                                            accent: accent, to: cards) {
+                                            accent: accent, to: cards, position: options.headlinePosition) {
             brandOverlays.append(png)
             brandLayers.append(BrandLayerItem(path: png.path, kind: BrandLayerItem.headline))
             emit("Headline: \(headline)")
@@ -5142,6 +5168,12 @@ actor WizardEngine {
             emit("Watermark overlay '\(watermark.name)'")
         } else if options.includeWatermark, let name = options.watermarkOverlayTemplate, !name.isEmpty {
             emit("Watermark overlay '\(name)' skipped: template missing or empty")
+        }
+        if headlineDesigned, let headline = plan.headline,
+           let block = WizardFixedOverlay.headlineBlock(options: options, templates: overlayTemplates, headline: headline,
+                                                        brandName: profile.brandName, totalDuration: totalDuration) {
+            finalOverlayBlocks.append(block)
+            emit("Headline '\(headline)' in design '\(block.name)'")
         }
         // Retain the exact original layer order in the editable document.
         document.overlayBlocks += finalOverlayBlocks

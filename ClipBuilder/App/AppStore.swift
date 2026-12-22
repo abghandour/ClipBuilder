@@ -870,6 +870,8 @@ final class AppStore {
     /// The recipe Resources › Recipes should select when it next shows (set
     /// with `requestedSection = .recipes`); the page consumes and clears it.
     var requestedRecipeID: String?
+    /// The recipe editor sheet, presented from the root window.
+    var recipeEditor: RecipeEditorRequest?
     /// A picker's New Recipe for <Type>: Resources › Recipes opens a new
     /// recipe of this kind when it next shows, then clears it.
     var requestedNewRecipeKind: String?

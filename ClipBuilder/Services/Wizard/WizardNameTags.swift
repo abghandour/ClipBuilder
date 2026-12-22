@@ -35,6 +35,7 @@ nonisolated enum WizardNameTags {
         // Placement is per person (People list or a drag); the legacy run-wide
         // nameTagPosition is ignored.
         return NameTagPlanner.Settings(
+            override: options.nameTagPlacement.flatMap { CustomPosition.isCustom($0) ? $0 : nil },
             safeRect: safeRect, captionBand: options.addCaptions
                 ? renderer.twoRowBand(positionOverride: options.captionPositionOverride) : nil, canvas: canvas, safeOnly: options.safeAreaOnly == true)
     }

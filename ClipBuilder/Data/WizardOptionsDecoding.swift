@@ -126,6 +126,12 @@ nonisolated extension WizardOptions {
         fixedOverlayDuration = try values.decodeIfPresent(Double.self, forKey: .fixedOverlayDuration)
         fixedOverlayTexts = try values.decodeIfPresent([String].self, forKey: .fixedOverlayTexts)
         fixedOverlayPosition = try values.decodeIfPresent(String.self, forKey: .fixedOverlayPosition)
+        headlinePosition = try? values.decodeIfPresent(String.self, forKey: .headlinePosition)
+        headlineOverlayTemplate = try? values.decodeIfPresent(String.self, forKey: .headlineOverlayTemplate)
+        headlineStart = try? values.decodeIfPresent(Double.self, forKey: .headlineStart)
+        headlineDuration = try? values.decodeIfPresent(Double.self, forKey: .headlineDuration)
+        watermarkPosition = try? values.decodeIfPresent(String.self, forKey: .watermarkPosition)
+        nameTagPlacement = try? values.decodeIfPresent(String.self, forKey: .nameTagPlacement)
         recipeID = try? values.decodeIfPresent(String.self, forKey: .recipeID)
         recipeVersion = try? values.decodeIfPresent(Int.self, forKey: .recipeVersion)
         if let stored = try? values.decodeIfPresent(String.self, forKey: .framing) {

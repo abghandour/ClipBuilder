@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import CoreText
 import Foundation
@@ -99,6 +100,9 @@ nonisolated enum WizardPreviewComposite {
         /// elements on screen then. Nil keeps the single still that samples
         /// each overlay at its busiest moment (rough cut, drag layout).
         var step: StepDraw? = nil
+        /// The recipe editor's still: the headline card too (with a sample's
+        /// words), so it can be placed. The rough cut still leaves it out.
+        var drawsHeadline = false
     }
 
     /// One step of a recipe's preview (`RecipePreviewSteps`).
@@ -153,6 +157,10 @@ nonisolated enum WizardPreviewComposite {
         /// How far a legacy dragged position moved the whole design, in
         /// canvas pixels; a placed component is stored without this shift.
         var overlayShift: CGPoint = .zero
+        /// The headline card's words and the logo (brand logo or template
+        /// watermark), where they were drawn; nil when not on show.
+        var headline: CGRect?
+        var logo: CGRect?
     }
 
     struct ComponentBox: Sendable, Equatable {
@@ -263,10 +271,18 @@ nonisolated enum WizardPreviewComposite {
                 if let block = WizardFixedOverlay.watermarkBlock(options: options, templates: input.templates,
                                                                  totalDuration: duration) {
                     try drawBlock(block, at: previewTime)
+                    if let box = WizardFixedOverlay.bounds(of: block.composition, canvasAspect: settings.aspectRatio) {
+                        layout.logo = CGRect(x: box.minX * canvas.width, y: box.minY * canvas.height,
+                                             width: box.width * canvas.width, height: box.height * canvas.height)
+                    }
                 } else if let logo = input.profile.logoURL,
                           let png = BrandRenderer.watermark(logoURL: logo, to: scratch,
-                              opacity: WizardFixedOverlay.effectiveWatermarkOpacity(options: options)) {
+                              opacity: WizardFixedOverlay.effectiveWatermarkOpacity(options: options),
+                              position: options.watermarkPosition) {
                     try draw(png)
+                    if let image = NSImage(contentsOf: logo) {
+                        layout.logo = BrandRenderer.watermarkRect(logoSize: image.size, position: options.watermarkPosition)
+                    }
                 }
             }
             if step?.shows.contains(where: \.isTitle) != false,
@@ -303,12 +319,34 @@ nonisolated enum WizardPreviewComposite {
                 }
                 layout.overlayShift.y += input.overlayShift * canvas.height
             }
-            if let step, step.shows.contains(.headline) {
+            if step?.shows.contains(.headline) ?? (input.drawsHeadline && options.includeHeadline) {
                 let accent = input.profile.accentColor.isEmpty ? BrandRenderer.defaultAccent : input.profile.accentColor
-                let words = step.headline?.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let card = BrandRenderer.headline(words.flatMap { $0.isEmpty ? nil : $0 } ?? StepDraw.sampleHeadline,
-                                                     brandName: input.profile.brandName, accent: accent, to: scratch) {
+                let words = step?.headline?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let text = words.flatMap { $0.isEmpty ? nil : $0 } ?? StepDraw.sampleHeadline
+                // A headline design draws as its block would, at its start
+                // (or now, when the step's moment is later).
+                if WizardFixedOverlay.headlineTemplate(options: options, templates: input.templates) != nil {
+                    // A recipe step shows it at the step's moment, with its own
+                    // timing; the editor's still shows it whenever it starts.
+                    var timed = options
+                    if step == nil {
+                        timed.headlineStart = 0
+                        timed.headlineDuration = nil
+                    }
+                    if let block = WizardFixedOverlay.headlineBlock(options: timed, templates: input.templates, headline: text,
+                                                                    brandName: input.profile.brandName,
+                                                                    totalDuration: step == nil ? 3600 : duration) {
+                        try drawBlock(block, at: step == nil ? 0 : previewTime)
+                        if let box = WizardFixedOverlay.bounds(of: block.composition, canvasAspect: settings.aspectRatio) {
+                            layout.headline = CGRect(x: box.minX * canvas.width, y: box.minY * canvas.height,
+                                                     width: box.width * canvas.width, height: box.height * canvas.height)
+                        }
+                    }
+                } else if let card = BrandRenderer.headline(text, brandName: input.profile.brandName, accent: accent, to: scratch,
+                                                     position: options.headlinePosition) {
                     try draw(card)
+                    layout.headline = BrandRenderer.headlineLayout(text, brandName: input.profile.brandName,
+                                                                   position: options.headlinePosition).rect
                 }
             }
             let style = input.profile.renderCaptionStyle(id: options.captionStyleID)

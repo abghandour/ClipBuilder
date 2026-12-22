@@ -36,6 +36,10 @@ import Foundation
         "nameTags": "wizard.nameTags", "nameTagContent": "wizard.nameTagContent",
         "nameTagStyle": "wizard.nameTagStyle", "nameTagPosition": "wizard.nameTagPosition",
         "nameTagStyleID": "wizard.nameTagStyleID",
+        "nameTagPlacement": "wizard.nameTagPlacement", "headlinePosition": "wizard.headlinePosition",
+        "watermarkPosition": "wizard.watermarkPosition",
+        "headlineOverlayTemplate": "wizard.headlineOverlayTemplate", "headlineStart": "wizard.headlineStart",
+        "headlineDuration": "wizard.headlineDuration",
         "safe_area_only": "wizard.safeAreaOnly",
         "workflow": WizardDefaults.workflowKey,
         "musicTrack": "wizard.musicTrack", "overlayStyle": "wizard.overlayStyle",
@@ -127,6 +131,11 @@ import Foundation
         return held
     }
 
+    /// Spots and the headline design, unset unless chosen: written as null
+    /// when unset (`wizard`) and cleared when a profile's answers lack them.
+    static let placementFields = ["headlinePosition", "watermarkPosition", "nameTagPlacement",
+                                  "headlineOverlayTemplate", "headlineStart", "headlineDuration"]
+
     static func wizard(defaults: UserDefaults, profile: BrandProfile) -> [String: JSONSetting] {
         WizardDefaults.migrateLegacy(defaults: defaults)
         var options = WizardOptions()
@@ -143,6 +152,9 @@ import Foundation
         for (field, key) in wizardKeys {
             if let value = defaults.object(forKey: key) { result[field] = setting(value) }
         }
+        // Unset is an answer for these: a snapshot or recipe that carries
+        // the null clears what another profile or recipe left behind.
+        for field in placementFields where result[field] == nil { result[field] = .null }
         // Whole video is stored as 0; everywhere else it is no length (null).
         if let duration = result["fixedOverlayDuration"]?.number, duration <= 0 { result["fixedOverlayDuration"] = .null }
         // The Full wizard keeps its dub languages as a JSON list, used only

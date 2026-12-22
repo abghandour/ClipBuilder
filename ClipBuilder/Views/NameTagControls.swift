@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Shared visible choices for Mini and the full Wizard's presentation card.
 struct NameTagControls: View {
+    @Environment(\.settingsKeptAsGiven) private var keptAsGiven
     @Binding var style: String?
     let profile: BrandProfile
     /// The people the tags will label, editable in place (name and the
@@ -26,8 +27,12 @@ struct NameTagControls: View {
             }
             .pickerStyle(.menu)
         }
-        FormCaption("Each person's tag sits where their position below says: Auto keeps clear of faces, captions and the platform buttons. Drag a tag in the preview to place that person's tag by hand.")
-        if people != nil || videoIDs != nil {
+        // The recipe editor: people are not part of a recipe, and a tag's
+        // spot there is the recipe's own (drag it in the preview).
+        if !keptAsGiven {
+            FormCaption("Each person's tag sits where their position below says: Auto keeps clear of faces, captions and the platform buttons. Drag a tag in the preview to place that person's tag by hand.")
+        }
+        if !keptAsGiven, people != nil || videoIDs != nil {
             MiniRow("People") {
                 NameTagPeopleEditor(people: people, videoIDs: videoIDs, styleID: style, profile: profile)
             }

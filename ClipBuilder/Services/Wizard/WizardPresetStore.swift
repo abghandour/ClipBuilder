@@ -65,6 +65,8 @@ nonisolated enum WizardPresetStore {
         "nameTagContent", "nameTagStyle", "nameTagStyleID", "nameTagPosition", "safe_area_platforms",
         "watermarkOverlayTemplate", "watermarkOpacity", "lookPreset", "musicTrack", "useBRoll",
         "fixedOverlayTemplate", "fixedOverlayDuration", "fixedOverlayTextsJoined", "fixedOverlayPosition", "fixedOverlayEdits",
+        "headlinePosition", "watermarkPosition", "nameTagPlacement",
+        "headlineOverlayTemplate", "headlineStart", "headlineDuration",
         "fixedOverlayAvoidOverlap", "avoidCaptions", "avoidNameTags", "avoidOverlays", "avoidTitle", "avoidStats", "avoidToleranceSeconds", "trimEdges", "overlayTextLanguage", "dubLanguages", "dubLanguagesFrom",
     ]
 
@@ -188,6 +190,10 @@ nonisolated enum WizardPresetStore {
         // a preset that leaves dub alone would rightly keep.
         if stored["dubLanguage"] == nil { defaults.removeObject(forKey: "wizard.dubLanguage") }
         if stored[WizardPresetBridge.dubLanguagesFromKey] == nil { defaults.removeObject(forKey: "wizard.dubLanguagesFrom") }
+        // Spots and the headline design the profile never set are not kept from the one before.
+        for field in AISettingsPreferences.placementFields where stored[field] == nil {
+            if let key = AISettingsPreferences.wizardKeys[field] { defaults.removeObject(forKey: key) }
+        }
         return apply(stored, profileName: profileName, defaults: defaults)
     }
 }

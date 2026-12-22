@@ -9,10 +9,10 @@ nonisolated enum MiniWizardMemory {
         case quality, preset, cameraFocus, interviewZoom, interviewZoomMoves, interviewCuts, interviewPunchIn, captions, englishCaptions, captionPosition, speakerCaptionPositions, captionStyleID
         case safeAreaOnly, safeAreaPlatforms
         case actionOverlays, pauseOnContact, pauseOnContactSeconds
-        case nameTagContent, nameTagStyle, nameTagStyleID, nameTagPosition
+        case nameTagContent, nameTagStyle, nameTagStyleID, nameTagPosition, nameTagPlacement
         case introVideo, outroVideo, nameTags, watermark, outputMode
         case overlay, overlayTemplate, overlayStart, overlayDuration, overlayTexts, overlayPosition, overlayEdits, overlayAvoidOverlap
-        case introBumper, outroBumper, watermarkOverlay, watermarkOpacity, transition, look
+        case introBumper, outroBumper, watermarkOverlay, watermarkOpacity, watermarkPosition, transition, look
         case removeFillerWords, muteSourceAudio, music, musicTrack, settingsTab, dub, dubLanguage, dubLanguages, dubLanguagesFrom, lipSync
         case overlayTextLanguage
         case speakerCaptionStyles, aiModels, textAvoidance

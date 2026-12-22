@@ -56,6 +56,12 @@ struct WizardView: View {
     @AppStorage("wizard.nameTagStyle") private var nameTagStyle: String?
     @AppStorage("wizard.nameTagStyleID") var nameTagStyleID: String?
     @AppStorage("wizard.nameTagPosition") var nameTagPosition: String?
+    @AppStorage("wizard.nameTagPlacement") var nameTagPlacement: String?
+    @AppStorage("wizard.headlinePosition") var headlinePosition: String?
+    @AppStorage("wizard.headlineOverlayTemplate") var headlineOverlayTemplate: String?
+    @AppStorage("wizard.headlineStart") var headlineStart: Double?
+    @AppStorage("wizard.headlineDuration") var headlineDuration: Double?
+    @AppStorage("wizard.watermarkPosition") var watermarkPosition: String?
     @AppStorage("wizard.safeAreaOnly") var safeAreaOnly = false
     @AppStorage("wizard.safeAreaPlatforms") var safeAreaPlatforms = ""
     @State var captionPosition: String?
@@ -984,6 +990,12 @@ struct WizardView: View {
         options.nameTagStyle = nameTagStyle
         options.nameTagStyleID = nameTagStyleID
         options.nameTagPosition = nameTagPosition
+        options.nameTagPlacement = nameTagPlacement.flatMap { CustomPosition.isCustom($0) ? $0 : nil }
+        options.headlinePosition = headlinePosition.flatMap { CustomPosition.isCustom($0) ? $0 : nil }
+        options.headlineOverlayTemplate = headlineOverlayTemplate.flatMap { $0.isEmpty ? nil : $0 }
+        options.headlineStart = headlineStart
+        options.headlineDuration = headlineDuration.flatMap { $0 > 0 ? $0 : nil }
+        options.watermarkPosition = watermarkPosition.flatMap { CustomPosition.isCustom($0) ? $0 : nil }
         options.safeAreaOnly = safeAreaOnly
         let platforms = safeAreaPlatforms.split(separator: ",").compactMap { SocialPlatform(rawValue: String($0)) }
         options.safeAreaPlatforms = platforms.isEmpty ? nil : platforms
@@ -1952,6 +1964,12 @@ struct WizardView: View {
         options.nameTagStyle = nameTagStyle
         options.nameTagStyleID = nameTagStyleID
         options.nameTagPosition = nameTagPosition
+        options.nameTagPlacement = nameTagPlacement.flatMap { CustomPosition.isCustom($0) ? $0 : nil }
+        options.headlinePosition = headlinePosition.flatMap { CustomPosition.isCustom($0) ? $0 : nil }
+        options.headlineOverlayTemplate = headlineOverlayTemplate.flatMap { $0.isEmpty ? nil : $0 }
+        options.headlineStart = headlineStart
+        options.headlineDuration = headlineDuration.flatMap { $0 > 0 ? $0 : nil }
+        options.watermarkPosition = watermarkPosition.flatMap { CustomPosition.isCustom($0) ? $0 : nil }
         options.safeAreaOnly = safeAreaOnly
         let platforms = safeAreaPlatforms.split(separator: ",").compactMap { SocialPlatform(rawValue: String($0)) }
         options.safeAreaPlatforms = platforms.isEmpty ? nil : platforms

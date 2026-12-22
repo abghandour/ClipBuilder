@@ -44,6 +44,10 @@ nonisolated enum RecipeFields {
             ("speakerCaptionStyles", "Caption style per speaker"),
             ("nameTags", "Name tags"), ("nameTagContent", "Name tag text"), ("nameTagStyle", "Name tag style"),
             ("nameTagStyleID", "Name tag style"), ("nameTagPosition", "Name tag position"),
+            ("nameTagPlacement", "Name tag position"), ("headlinePosition", "Headline position"),
+            ("watermarkPosition", "Watermark position"),
+            ("headlineOverlayTemplate", "Headline design"), ("headlineStart", "Headline start"),
+            ("headlineDuration", "Headline length"),
             ("enableTextOverlays", "Headlines"), ("includeHeadline", "Headline"),
             ("fixedOverlayEnabled", "Text overlay"), ("fixedOverlayTemplate", "Overlay design"),
             ("fixedOverlayStart", "Overlay start"), ("fixedOverlayDuration", "Overlay length"),
@@ -243,13 +247,14 @@ nonisolated enum RecipeFields {
         }
         switch value {
         case .null:
-            if key == "fixedOverlayDuration" { return "Whole video" }
+            if key == "fixedOverlayDuration" || key == "headlineDuration" { return "Whole video" }
+            if key == "headlineOverlayTemplate" { return "Built-in" }
             if key == "targetDurationSeconds" { return "Automatic" }
             return key == "addCaptions" || key == "enableTextOverlays" ? "Automatic" : "Default"
         case .bool(let flag): return flag ? "On" : "Off"
         case .number(let number):
             if key == "targetDurationSeconds" { return number <= 0 ? "Automatic" : "\(Int(number)) s" }
-            if key == "fixedOverlayDuration", number <= 0 { return "Whole video" }
+            if key == "fixedOverlayDuration" || key == "headlineDuration", number <= 0 { return "Whole video" }
             if key == "strikeImpactFreeze" || key.hasSuffix("Seconds") || key.hasSuffix("Duration") || key.hasSuffix("Start") {
                 return number.formatted(.number.precision(.fractionLength(0...1))) + " s"
             }
@@ -268,7 +273,7 @@ nonisolated enum RecipeFields {
             if UUID(uuidString: text) != nil {
                 return key.hasSuffix("StyleID") ? "Style not in this profile" : "Not in this profile"
             }
-            if key == "captionPosition", text.hasPrefix("custom:") {
+            if text.hasPrefix("custom:") {
                 let parts = text.dropFirst("custom:".count).split(separator: ",").compactMap { Double($0) }
                 guard parts.count == 2 else { return "Custom" }
                 return "Custom · \(Int((parts[0] * 100).rounded()))% across, \(Int((parts[1] * 100).rounded()))% down"

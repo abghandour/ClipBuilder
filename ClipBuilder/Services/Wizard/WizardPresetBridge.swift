@@ -58,6 +58,7 @@ nonisolated enum WizardPresetBridge {
         fields["nameTagStyle"] = settings.nameTagStyle.map(JSONSetting.string) ?? .null
         fields["nameTagStyleID"] = settings.nameTagStyleID.map(JSONSetting.string) ?? .null
         fields["nameTagPosition"] = settings.nameTagPosition.map(JSONSetting.string) ?? .null
+        fields["nameTagPlacement"] = settings.nameTagPlacement.map(JSONSetting.string) ?? .null
         fields["safe_area_only"] = .bool(settings.safeAreaOnly)
         fields["safe_area_platforms"] = settings.safeAreaPlatforms.map { .array($0.map(JSONSetting.string)) } ?? .null
         fields["includeWatermark"] = .bool(settings.watermark)
@@ -65,6 +66,7 @@ nonisolated enum WizardPresetBridge {
         fields["includeOutro"] = .bool(false)
         fields["watermarkOverlayTemplate"] = settings.watermarkOverlay.flatMap { $0.isEmpty ? nil : .string($0) } ?? .null
         fields["watermarkOpacity"] = settings.watermarkOpacity.map { .number($0) } ?? .null
+        fields["watermarkPosition"] = settings.watermarkPosition.map(JSONSetting.string) ?? .null
         fields["fixedOverlayEnabled"] = .bool(settings.overlay)
         fields["fixedOverlayTemplate"] = settings.overlayTemplate.flatMap { $0.isEmpty ? nil : .string($0) } ?? .null
         fields["fixedOverlayStart"] = .number(settings.overlayStart)
@@ -224,6 +226,7 @@ nonisolated enum WizardPresetBridge {
         if let value = fields["nameTagStyle"] { settings.nameTagStyle = value.string }
         if let value = fields["nameTagStyleID"] { settings.nameTagStyleID = value.string }
         if let value = fields["nameTagPosition"] { settings.nameTagPosition = value.string }
+        if let value = fields["nameTagPlacement"] { settings.nameTagPlacement = value.string.flatMap { CustomPosition.isCustom($0) ? $0 : nil } }
         if let value = fields["safe_area_only"]?.bool { settings.safeAreaOnly = value }
         if let value = fields["safe_area_platforms"] {
             settings.safeAreaPlatforms = value.decodeValue()
@@ -231,6 +234,7 @@ nonisolated enum WizardPresetBridge {
         if let watermark = fields["includeWatermark"]?.bool { settings.watermark = watermark }
         if let value = fields["watermarkOverlayTemplate"] { settings.watermarkOverlay = value.string }
         if let value = fields["watermarkOpacity"] { settings.watermarkOpacity = value.number }
+        if let value = fields["watermarkPosition"] { settings.watermarkPosition = value.string.flatMap { CustomPosition.isCustom($0) ? $0 : nil } }
         if let enabled = fields["fixedOverlayEnabled"]?.bool { settings.overlay = enabled }
         if let value = fields["fixedOverlayTemplate"] { settings.overlayTemplate = value.string }
         if let start = fields["fixedOverlayStart"]?.number { settings.overlayStart = max(0, start) }

@@ -7,6 +7,7 @@ struct DubLanguagesPicker: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openURL) private var openURL
+    @Environment(\.settingsKeptAsGiven) private var keptAsGiven
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.settingsLabelWidth) private var labelWidth
     @AppStorage("settings.selectedTab") private var settingsTab = "profile"
@@ -51,10 +52,13 @@ struct DubLanguagesPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SettingsRow("Voices") {
-                Picker("Voices", selection: Binding(get: { store.dubEngine }, set: { choose($0) })) {
-                    ForEach(DubVoiceEngine.allCases, id: \.self) { engine in
-                        Text(engine.title).lineLimit(1).fixedSize().tag(engine)
+            // The voice engine is the app's, not a recipe's: not in the recipe editor.
+            if !keptAsGiven {
+                SettingsRow("Voices") {
+                    Picker("Voices", selection: Binding(get: { store.dubEngine }, set: { choose($0) })) {
+                        ForEach(DubVoiceEngine.allCases, id: \.self) { engine in
+                            Text(engine.title).lineLimit(1).fixedSize().tag(engine)
+                        }
                     }
                 }
             }

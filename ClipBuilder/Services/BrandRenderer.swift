@@ -33,19 +33,33 @@ nonisolated enum BrandRenderer {
     /// Full-frame transparent PNG with the logo in the top-left corner.
     static let logoWatermarkOpacity = 0.85
 
-    static func watermark(logoURL: URL, to directory: URL, opacity: Double = logoWatermarkOpacity) -> URL? {
+    static func watermark(logoURL: URL, to directory: URL, opacity: Double = logoWatermarkOpacity,
+                          position: String? = nil) -> URL? {
         guard let logo = NSImage(contentsOf: logoURL) else { return nil }
-        let s = scale
+        let rect = watermarkRect(logoSize: logo.size, position: position)
         let frame = canvasFrame
-        // Below the platform header when one is chosen; the left edge is
-        // never covered by a rail.
-        let top = max(52 * s, (safeArea?.topInset ?? 0) * Double(frame.height) + 24 * s)
         return draw(named: "brand_watermark", in: directory) { context in
+            // `rect` is measured from the top; the context's y points up.
             drawImage(logo, in: context,
-                      rect: fittedRect(for: logo, width: 150 * s,
-                                       topLeft: CGPoint(x: 48 * s, y: top), frame: frame),
+                      rect: CGRect(x: rect.minX, y: frame.height - rect.maxY, width: rect.width, height: rect.height),
                       opacity: min(1, max(0, opacity)))
         }
+    }
+
+    /// Where the logo lands in canvas pixels, y down: the top-left corner
+    /// (below the platform header when one is chosen; the left edge is never
+    /// covered by a rail), or centred on a recipe's `CustomPosition`.
+    static func watermarkRect(logoSize: CGSize, position: String? = nil) -> CGRect {
+        let s = scale
+        let frame = canvasFrame
+        let width = 150 * s
+        let height = width * (logoSize.width > 0 ? logoSize.height / logoSize.width : 1)
+        if let custom = CustomPosition(position) {
+            let origin = custom.origin(size: CGSize(width: width, height: height), in: CGRect(origin: .zero, size: frame))
+            return CGRect(origin: origin, size: CGSize(width: width, height: height))
+        }
+        let top = max(52 * s, (safeArea?.topInset ?? 0) * Double(frame.height) + 24 * s)
+        return CGRect(x: 48 * s, y: top, width: width, height: height)
     }
 
     /// Lower-third result headline: accent chip with the brand name over
@@ -54,28 +68,53 @@ nonisolated enum BrandRenderer {
     static let headlineName = "brand_headline"
 
     static func headline(_ text: String, brandName: String, accent: String,
-                         to directory: URL) -> URL? {
+                         to directory: URL, position: String? = nil) -> URL? {
         let s = scale
         let frame = canvasFrame
+        let layout = headlineLayout(text, brandName: brandName, position: position)
         return draw(named: headlineName, in: directory) { context in
             let accentColor = color(accent)
-            let margin = 52.0 * s
-            // Above the platform's description area when one is chosen.
-            var cursorY = max(390.0 * s, (safeArea?.bottomInset ?? 0) * Double(frame.height) + 40 * s)
-
-            // Headline: up to 2 lines, widest condensed face available.
-            let font = titleFont(size: 54 * s)
-            let lines = wrap(text.uppercased(), font: font, maxWidth: 760 * s, maxLines: 2)
-            for line in lines.reversed() {
-                drawText(line, font: font, color: .white, at: CGPoint(x: margin, y: cursorY),
+            var cursorY = layout.baseline
+            for line in layout.lines.reversed() {
+                drawText(line, font: layout.font, color: .white, at: CGPoint(x: layout.rect.minX, y: cursorY),
                          in: context, frame: frame, shadow: true)
                 cursorY += 64 * s
             }
             // Brand chip above the headline.
-            let chipFont = titleFont(size: 34 * s)
-            drawText(brandName.uppercased(), font: chipFont, color: accentColor,
-                     at: CGPoint(x: margin, y: cursorY + 10 * s), in: context, frame: frame, shadow: true)
+            drawText(brandName.uppercased(), font: layout.chipFont, color: accentColor,
+                     at: CGPoint(x: layout.rect.minX, y: cursorY + 10 * s), in: context, frame: frame, shadow: true)
         }
+    }
+
+    /// The headline's lines and the box they fill in canvas pixels, y down:
+    /// bottom-left above the platform's description area, or centred on a
+    /// recipe's `CustomPosition`. `baseline` is the last line's, y up.
+    static func headlineLayout(_ text: String, brandName: String, position: String? = nil)
+        -> (lines: [String], font: NSFont, chipFont: NSFont, rect: CGRect, baseline: Double) {
+        let s = scale
+        let frame = canvasFrame
+        let margin = 52.0 * s
+        // Up to 2 lines, widest condensed face available.
+        let font = titleFont(size: 54 * s)
+        let chipFont = titleFont(size: 34 * s)
+        let lines = wrap(text.uppercased(), font: font, maxWidth: 760 * s, maxLines: 2)
+        let chip = NSAttributedString(string: brandName.uppercased(), attributes: [.font: chipFont]).size()
+        let widest = lines.map { NSAttributedString(string: $0, attributes: [.font: font]).size().width }.max() ?? 0
+        let descent = 14 * s
+        let size = CGSize(width: max(widest, chip.width),
+                          height: Double(lines.count) * 64 * s + 10 * s + chip.height + descent)
+        if let custom = CustomPosition(position) {
+            let bounds = CGRect(origin: .zero, size: frame).insetBy(dx: margin / 2, dy: margin / 2)
+            // Centred where it was dropped on the frame; the margin only keeps it inside.
+            let center = CGPoint(x: custom.x * frame.width, y: custom.y * frame.height)
+            let origin = CustomPosition.origin(center: center, size: size, in: bounds)
+            return (lines, font, chipFont, CGRect(origin: origin, size: size),
+                    Double(frame.height) - origin.y - size.height + descent)
+        }
+        // Above the platform's description area when one is chosen.
+        let baseline = max(390.0 * s, (safeArea?.bottomInset ?? 0) * Double(frame.height) + 40 * s)
+        let top = Double(frame.height) - baseline + descent - size.height
+        return (lines, font, chipFont, CGRect(x: margin, y: top, width: size.width, height: size.height), baseline)
     }
 
     /// Full-frame typographic intro card for compilations.

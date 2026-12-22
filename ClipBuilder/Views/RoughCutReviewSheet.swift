@@ -346,10 +346,20 @@ struct RoughCutReviewSheet: View {
                 settings.speakerCaptionPositions = positions
             } else { settings.captionPosition = position.string }
         case .nameTag(let person):
+            // A recipe's spot for every tag wins over each person's own:
+            // the drag moves that spot, as it would have snapped back.
+            if CustomPosition.isCustom(settings.nameTagPlacement) {
+                settings.nameTagPlacement = position.string
+                break
+            }
             if let person, tagPositionsBefore[person] == nil {
                 tagPositionsBefore[person] = .some(store.people.first { $0.key == person }?.tagPosition)
             }
             store.setPersonTagPosition(person, position.string)
+        case .logo:
+            settings.watermarkPosition = position.string
+        case .headline:
+            break // Express makes no headline card.
         }
         overlaySettings.wrappedValue = settings
     }

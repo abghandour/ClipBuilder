@@ -9,7 +9,6 @@ struct RecipesView: View {
     @State private var selectedID: String?
     @State private var kindFilter = ""
     @State private var useCounts: [String: Int] = [:]
-    @State private var editing: RecipeSaveSheet.Mode?
     /// New Recipe for <Type> from a picker: a new recipe of this kind.
     @State private var newRecipeKind: NewRecipeKind?
 
@@ -93,7 +92,6 @@ struct RecipesView: View {
                 for: recipe, scenes: RecipeSnapshotPlanner.scenes(source: .profile, runVideoIDs: [], store: store), store: store).map(\.0)
             sharedMoments = (key, moments)
         }
-        .sheet(item: $editing) { mode in RecipeSaveSheet(mode: mode) }
         .confirmationDialog("Delete “\(confirmDelete?.name ?? "")”?", isPresented: Binding(
             get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
             Button("Delete Recipe", role: .destructive) {
@@ -218,7 +216,18 @@ struct RecipesView: View {
 
     // MARK: - Inspector
 
+    /// The details scroll; the recipe's actions stay pinned under them.
     private func inspector(_ recipe: VideoRecipe) -> some View {
+        VStack(spacing: 0) {
+            inspectorDetails(recipe)
+            Divider()
+            recipeActions(recipe)
+                .padding(.horizontal, Theme.spaceM)
+                .padding(.vertical, Theme.spaceS)
+        }
+    }
+
+    private func inspectorDetails(_ recipe: VideoRecipe) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.spaceM) {
                 HStack(spacing: Theme.spaceS) {
@@ -245,34 +254,40 @@ struct RecipesView: View {
                     comparison(recipe, compare)
                 }
                 ingredients(recipe)
-                HStack(spacing: Theme.spaceS) {
-                    Button("Edit…") { editing = .edit(recipe.id) }.lineLimit(1).fixedSize()
-                        .disabled(!store.videoRecipesReady)
-                    Menu("Compare") {
-                        ForEach(store.videoRecipes.filter { $0.id != recipe.id }) { other in
-                            Button(other.name) { compareID = other.id }
-                        }
-                        if compareID != nil {
-                            Divider()
-                            Button("Stop Comparing") { compareID = nil }
-                        }
-                    }
-                    .fixedSize()
-                    .disabled(store.videoRecipes.count < 2)
-                    Button("Duplicate") {
-                        let copy = VideoRecipes.duplicate(recipe, in: store.videoRecipes)
-                        if store.saveVideoRecipe(copy) { selectedID = copy.id }
-                    }
-                    .lineLimit(1).fixedSize()
-                    .disabled(!store.videoRecipesReady)
-                    Spacer(minLength: 0)
-                    Button("Delete…", role: .destructive) { confirmDelete = recipe }.lineLimit(1).fixedSize()
-                        .disabled(!store.videoRecipesReady)
-                }
-                .controlSize(.small)
             }
             .padding(Theme.spaceM)
         }
+    }
+
+    /// Edit, Compare, Duplicate and Delete, always in view.
+    private func recipeActions(_ recipe: VideoRecipe) -> some View {
+        HStack(spacing: Theme.spaceS) {
+            Button("Edit…") { store.openRecipeEditor(recipe, videoID: nil, source: .recipes) }
+                .lineLimit(1).fixedSize()
+                .disabled(!store.videoRecipesReady)
+                .help("Change the recipe's settings and move its captions, name tags and overlays on a preview")
+            Menu("Compare") {
+                ForEach(store.videoRecipes.filter { $0.id != recipe.id }) { other in
+                    Button(other.name) { compareID = other.id }
+                }
+                if compareID != nil {
+                    Divider()
+                    Button("Stop Comparing") { compareID = nil }
+                }
+            }
+            .fixedSize()
+            .disabled(store.videoRecipes.count < 2)
+            Button("Duplicate") {
+                let copy = VideoRecipes.duplicate(recipe, in: store.videoRecipes)
+                if store.saveVideoRecipe(copy) { selectedID = copy.id }
+            }
+            .lineLimit(1).fixedSize()
+            .disabled(!store.videoRecipesReady)
+            Spacer(minLength: 0)
+            Button("Delete…", role: .destructive) { confirmDelete = recipe }.lineLimit(1).fixedSize()
+                .disabled(!store.videoRecipesReady)
+        }
+        .controlSize(.small)
     }
 
     private func snapshotArea(_ recipe: VideoRecipe) -> some View {

@@ -2,11 +2,21 @@ import SwiftUI
 
 struct MiniSettingsCard: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.settingsKeptAsGiven) private var keptAsGiven
     @Binding var settings: MiniWizardSettings
     /// The open tab, remembered per profile by the page.
     @Binding var tab: MiniWizardFlow.SettingsTab
     let flow: MiniWizardFlow
     let run: MiniWizardRun
+    /// The tabs to offer; nil offers the flow's (the recipe editor leaves
+    /// out Voice over, which records for one video, not a recipe).
+    var tabs: [MiniWizardFlow.SettingsTab]? = nil
+    /// Fill the overlay's words from the video; the recipe editor does not
+    /// (the words belong to each reel unless the recipe types its own).
+    var fillsWords = true
+    /// Rows the recipe editor puts at the top of the Overlays tab (the
+    /// headline card, which Express does not make).
+    var overlaysLead: AnyView? = nil
     /// Presets the local ffmpeg can render. Probing ffmpeg spawns a process,
     /// so it runs once off the main thread; until then every look is listed.
     @State private var availableLookIDs: Set<String>?
@@ -14,8 +24,8 @@ struct MiniSettingsCard: View {
     @State private var musicTracks: [String]?
 
     var body: some View {
-        let tabs = flow.settingsTabs
-        let current = flow.effectiveSettingsTab(tab)
+        let tabs = self.tabs ?? flow.settingsTabs
+        let current = tab.effective(in: tabs)
         // No rules between rows: the gap alone separates them.
         VStack(alignment: .leading, spacing: SettingsRowMetrics.plainRowSpacing) {
             PageTabs(tabs: tabs, selection: Binding(get: { current }, set: { tab = $0 }),
@@ -24,6 +34,7 @@ struct MiniSettingsCard: View {
                 case .picture: pictureRows
                 case .audio: audioRows
                 case .overlays:
+                    if let overlaysLead { overlaysLead }
                     MiniOverlayRows(settings: $settings, videoIDs: [run.video.id],
                                     showsNameTags: flow.showsNameTags,
                                     showsStrikeActions: flow.showsStrikeActions)
@@ -36,7 +47,7 @@ struct MiniSettingsCard: View {
             }
             .accessibilityLabel("Settings")
         }
-        .fillsOverlayWords(MiniOverlayRows.wordsKey(settings: settings, videoIDs: [run.video.id], profile: store.activeProfile.profileName),
+        .fillsOverlayWords(fillsWords ? MiniOverlayRows.wordsKey(settings: settings, videoIDs: [run.video.id], profile: store.activeProfile.profileName) : nil,
                            texts: settings.overlayTexts) { settings.overlayTexts = $0 }
         .environment(\.formCaptionIndent, SettingsRowMetrics.labelWidth + Theme.spaceM)
         .environment(\.settingsRowDividers, false)
@@ -176,7 +187,7 @@ struct MiniSettingsCard: View {
                 .task {
                     let tracks = await Task.detached { WizardEngine.availableMusic().map(\.name) }.value
                     musicTracks = tracks
-                    if let chosen = settings.musicTrackName, !tracks.contains(chosen) { settings.musicTrack = nil }
+                    if !keptAsGiven, let chosen = settings.musicTrackName, !tracks.contains(chosen) { settings.musicTrack = nil }
                 }
             }
         }
@@ -199,7 +210,8 @@ struct MiniSettingsCard: View {
                     settings.dubLanguage = list.first
                 }), from: $settings.dubLanguagesFrom,
                    spoken: store.runSpokenLanguages(videos: flow.video.map { [$0] } ?? []))
-                dubReviewRow
+                // Reviewing a dub runs on Express's clips: not in the recipe editor.
+                if !keptAsGiven { dubReviewRow }
                 LipSyncToggleRows(isOn: $settings.lipSync)
             }
         }

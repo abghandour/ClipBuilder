@@ -50,6 +50,9 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
     var nameTagStyle: String?
     var nameTagStyleID: String?
     var nameTagPosition: String?
+    /// A recipe's spot for every name tag (`CustomPosition`), ahead of each
+    /// person's own; nil leaves placement to the people.
+    var nameTagPlacement: String?
     var safeAreaOnly = false
     var safeAreaPlatforms: [String]?
     var drawnPauses: Bool?
@@ -67,6 +70,8 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
     var watermarkOverlay: String?
     /// Watermark strength 0...1; nil = the design's default.
     var watermarkOpacity: Double?
+    /// Where a recipe placed the watermark (`CustomPosition`); nil = its corner.
+    var watermarkPosition: String?
     /// A saved overlay template over the finished video: starts at
     /// `overlayStart` seconds, runs `overlayDuration` seconds or to the end.
     var overlay = false
@@ -167,8 +172,8 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         case speakerCaptionStyles, aiModels
         case introVideo, outroVideo, introBumper, outroBumper
         case safeAreaOnly, safeAreaPlatforms
-        case nameTags, nameTagContent, nameTagStyle, nameTagStyleID, nameTagPosition
-        case watermark, watermarkOverlay, watermarkOpacity
+        case nameTags, nameTagContent, nameTagStyle, nameTagStyleID, nameTagPosition, nameTagPlacement
+        case watermark, watermarkOverlay, watermarkOpacity, watermarkPosition
         case removeFillerWords, drawnPauses, strikeHighlightStyle
         case actionOverlays, pauseOnContact, pauseOnContactSeconds, slowIntoContact, slowIntoContactStrength, flashOnContact
         case overlay, overlayTemplate, overlayStart, overlayDuration, overlayTexts, overlayPosition, overlayEdits, overlayAvoidOverlap, textAvoidance, outputMode, transition, look
@@ -200,6 +205,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         try c.encodeIfPresent(nameTagStyle, forKey: .nameTagStyle)
         try c.encodeIfPresent(nameTagStyleID, forKey: .nameTagStyleID)
         try c.encodeIfPresent(nameTagPosition, forKey: .nameTagPosition)
+        try c.encodeIfPresent(nameTagPlacement, forKey: .nameTagPlacement)
         try c.encodeIfPresent(drawnPauses, forKey: .drawnPauses)
         try c.encodeIfPresent(removeFillerWords, forKey: .removeFillerWords)
         try c.encodeIfPresent(strikeHighlightStyle, forKey: .strikeHighlightStyle)
@@ -212,6 +218,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         try c.encodeIfPresent(watermark, forKey: .watermark)
         try c.encodeIfPresent(watermarkOverlay, forKey: .watermarkOverlay)
         try c.encodeIfPresent(watermarkOpacity, forKey: .watermarkOpacity)
+        try c.encodeIfPresent(watermarkPosition, forKey: .watermarkPosition)
         try c.encodeIfPresent(overlay, forKey: .overlay)
         try c.encodeIfPresent(overlayTemplate, forKey: .overlayTemplate)
         try c.encodeIfPresent(overlayStart, forKey: .overlayStart)
@@ -267,6 +274,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         safeAreaOnly = try c.decodeIfPresent(Bool.self, forKey: .safeAreaOnly) ?? false
         safeAreaPlatforms = try c.decodeIfPresent([String].self, forKey: .safeAreaPlatforms)
         nameTagPosition = try c.decodeIfPresent(String.self, forKey: .nameTagPosition)
+        nameTagPlacement = try c.decodeIfPresent(String.self, forKey: .nameTagPlacement)
         drawnPauses = try c.decodeIfPresent(Bool.self, forKey: .drawnPauses)
         removeFillerWords = try c.decodeIfPresent(Bool.self, forKey: .removeFillerWords)
         strikeHighlightStyle = try c.decodeIfPresent(String.self, forKey: .strikeHighlightStyle)
@@ -279,6 +287,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         watermark = try c.decodeIfPresent(Bool.self, forKey: .watermark) ?? base.watermark
         watermarkOverlay = try c.decodeIfPresent(String.self, forKey: .watermarkOverlay)
         watermarkOpacity = try c.decodeIfPresent(Double.self, forKey: .watermarkOpacity)
+        watermarkPosition = try c.decodeIfPresent(String.self, forKey: .watermarkPosition)
         overlay = try c.decodeIfPresent(Bool.self, forKey: .overlay) ?? base.overlay
         overlayTemplate = try c.decodeIfPresent(String.self, forKey: .overlayTemplate)
         overlayStart = try c.decodeIfPresent(Double.self, forKey: .overlayStart) ?? base.overlayStart
@@ -432,6 +441,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         let watermarkName = watermarkOverlay?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         result.watermarkOverlayTemplate = watermark && !watermarkName.isEmpty ? watermarkName : nil
         result.watermarkOpacity = watermark ? watermarkOpacity.map { min(1, max(0, $0)) } : nil
+        result.watermarkPosition = watermark ? watermarkPosition.flatMap { CustomPosition.isCustom($0) ? $0 : nil } : nil
         result.enableTextOverlays = nameTags
         result.nameTagsOnly = true
         result.nameTags = nameTags
@@ -439,6 +449,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         result.nameTagStyle = nameTagStyle
         result.nameTagStyleID = nameTagStyleID
         result.nameTagPosition = nameTagPosition
+        result.nameTagPlacement = nameTagPlacement.flatMap { CustomPosition.isCustom($0) ? $0 : nil }
         result.safeAreaOnly = safeAreaOnly
         let platforms = safeAreaPlatforms?.compactMap(SocialPlatform.init(rawValue:))
         result.safeAreaPlatforms = platforms?.isEmpty == false ? platforms : nil
@@ -489,11 +500,13 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         result.nameTagStyle = other.nameTagStyle
         result.nameTagStyleID = other.nameTagStyleID
         result.nameTagPosition = other.nameTagPosition
+        result.nameTagPlacement = other.nameTagPlacement
         result.safeAreaOnly = other.safeAreaOnly
         result.safeAreaPlatforms = other.safeAreaPlatforms
         result.watermark = other.watermark
         result.watermarkOverlay = other.watermarkOverlay
         result.watermarkOpacity = other.watermarkOpacity
+        result.watermarkPosition = other.watermarkPosition
         result.overlay = other.overlay
         result.overlayTemplate = other.overlayTemplate
         result.overlayStart = other.overlayStart
@@ -614,6 +627,8 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         result.nameTagStyle = defaults.string(forKey: key(.nameTagStyle))
         result.nameTagStyleID = defaults.string(forKey: key(.nameTagStyleID))
         result.nameTagPosition = defaults.string(forKey: key(.nameTagPosition))
+        result.nameTagPlacement = defaults.string(forKey: key(.nameTagPlacement))
+        result.watermarkPosition = defaults.string(forKey: key(.watermarkPosition))
         result.safeAreaPlatforms = defaults.stringArray(forKey: key(.safeAreaPlatforms))
         result.interviewPunchIn = defaults.string(forKey: key(.interviewPunchIn))
         result.cameraFocus = defaults.string(forKey: key(.cameraFocus)) ?? ""
@@ -705,6 +720,8 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         set(nameTagStyle, forKey: key(.nameTagStyle))
         set(nameTagStyleID, forKey: key(.nameTagStyleID))
         set(nameTagPosition, forKey: key(.nameTagPosition))
+        set(nameTagPlacement, forKey: key(.nameTagPlacement))
+        set(watermarkPosition, forKey: key(.watermarkPosition))
         set(safeAreaPlatforms, forKey: key(.safeAreaPlatforms))
         var framing = framing
         framing.focusFrame = nil

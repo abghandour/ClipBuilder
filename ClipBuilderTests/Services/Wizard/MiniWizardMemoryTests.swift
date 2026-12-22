@@ -48,7 +48,7 @@ struct MiniWizardMemoryTests {
             "overlay", "overlayTemplate", "overlayStart", "overlayDuration", "overlayTexts", "overlayPosition", "overlayEdits", "overlayAvoidOverlap", "introBumper", "outroBumper", "watermarkOverlay", "watermarkOpacity", "transition", "look",
                                   "removeFillerWords", "muteSourceAudio", "music", "musicTrack", "settingsTab", "safeAreaOnly", "safeAreaPlatforms",
                                   "dub", "dubLanguage", "dubLanguages", "dubLanguagesFrom", "lipSync", "actionOverlays", "pauseOnContact", "pauseOnContactSeconds", "overlayTextLanguage",
-                                  "speakerCaptionStyles", "aiModels", "textAvoidance"]
+                                  "speakerCaptionStyles", "aiModels", "textAvoidance", "nameTagPlacement", "watermarkPosition"]
         #expect(Set(MiniWizardMemory.Field.allCases.map(\.rawValue)) == names)
         for profile in ["First", "First.Second", "Profile with spaces", "عربي"] {
             let keys = MiniWizardMemory.Field.allCases.map { MiniWizardMemory.key(for: $0, profileName: profile) }
@@ -119,6 +119,8 @@ struct MiniWizardMemoryTests {
         first.overlayDuration = 4
         first.overlayTexts = ["Watch the full fight", ""]
         first.overlayPosition = "custom:0.2000,0.9000"
+        first.nameTagPlacement = "custom:0.3000,0.8000"
+        first.watermarkPosition = "custom:0.9000,0.1000"
         first.overlayEdits.place(.text(0), at: CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.1))
         first.outputMode = .oneReel
         first.transition = "fade"
@@ -139,7 +141,7 @@ struct MiniWizardMemoryTests {
                          forKey: MiniWizardMemory.key(for: .footageKind, profileName: name))
             defaults.set(MiniWizardFlow.Length.fifteen.rawValue,
                          forKey: MiniWizardMemory.key(for: .length, profileName: name))
-            for field in MiniWizardMemory.Field.allCases where ![.removeFillerWords, .cameraFocus, .interviewZoom, .interviewZoomMoves, .interviewCuts, .framing, .broll, .includeBRoll, .interviewPunchIn, .captionPosition, .speakerCaptionPositions, .captionStyleID, .nameTagContent, .nameTagStyle, .nameTagStyleID, .nameTagPosition, .overlayTemplate, .overlayDuration, .overlayPosition, .overlayEdits, .introBumper, .outroBumper, .watermarkOverlay, .watermarkOpacity, .musicTrack, .settingsTab, .safeAreaPlatforms, .dubLanguage, .dubLanguages, .dubLanguagesFrom, .actionOverlays, .pauseOnContact, .pauseOnContactSeconds, .overlayTextLanguage, .speakerCaptionStyles, .aiModels, .textAvoidance].contains(field) {
+            for field in MiniWizardMemory.Field.allCases where ![.removeFillerWords, .cameraFocus, .interviewZoom, .interviewZoomMoves, .interviewCuts, .framing, .broll, .includeBRoll, .interviewPunchIn, .captionPosition, .speakerCaptionPositions, .captionStyleID, .nameTagContent, .nameTagStyle, .nameTagStyleID, .nameTagPosition, .overlayTemplate, .overlayDuration, .overlayPosition, .overlayEdits, .introBumper, .outroBumper, .watermarkOverlay, .watermarkOpacity, .musicTrack, .settingsTab, .safeAreaPlatforms, .dubLanguage, .dubLanguages, .dubLanguagesFrom, .actionOverlays, .pauseOnContact, .pauseOnContactSeconds, .overlayTextLanguage, .speakerCaptionStyles, .aiModels, .textAvoidance, .nameTagPlacement, .watermarkPosition].contains(field) {
                 #expect(defaults.object(forKey: MiniWizardMemory.key(for: field, profileName: name)) != nil)
             }
         }

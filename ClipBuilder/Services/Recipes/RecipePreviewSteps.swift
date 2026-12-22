@@ -204,9 +204,11 @@ nonisolated enum RecipePreviewSteps {
     /// Elements a cutaway covers: the render burns the logo, headline, name
     /// tags and captions into the clip under it; only the fixed overlay and a
     /// template watermark (final overlay blocks) stay on top.
-    static func hiddenUnderBRoll(watermarkIsLogo: Bool) -> Set<Element> {
-        var hidden: Set<Element> = [.headline, .nameTag, .captions]
+    static func hiddenUnderBRoll(watermarkIsLogo: Bool, headlineIsCard: Bool = true) -> Set<Element> {
+        var hidden: Set<Element> = [.nameTag, .captions]
         if watermarkIsLogo { hidden.insert(.watermark) }
+        // A headline design is a final overlay block too, on top of a cutaway.
+        if headlineIsCard { hidden.insert(.headline) }
         return hidden
     }
 
@@ -250,8 +252,18 @@ nonisolated enum RecipePreviewSteps {
             }
         }
         // The headline card is burned onto every clip, when it has words.
+        // A headline design runs over the whole cut from its own start, for its own length.
         if options.includeHeadline, context.hasHeadline {
-            result.append(Window(element: .headline, start: 0, end: length))
+            if WizardFixedOverlay.headlineTemplate(options: options, templates: context.templates) != nil {
+                let start = min(max(0, options.headlineStart ?? 0), overlayLength)
+                let end = options.headlineDuration.flatMap { $0 > 0 ? min(overlayLength, start + $0) : nil } ?? overlayLength
+                // As the render: a window too short for the block draws nothing.
+                if end - start >= WizardFixedOverlay.minimumDuration {
+                    result.append(Window(element: .headline, start: start, end: end))
+                }
+            } else {
+                result.append(Window(element: .headline, start: 0, end: length))
+            }
         }
         // A name tag runs the length of the clip it labels.
         if options.usesNameTags {
@@ -298,8 +310,9 @@ nonisolated enum RecipePreviewSteps {
         let templateWatermark = options.includeWatermark
             && WizardFixedOverlay.watermarkBlock(options: options, templates: context.templates,
                                                  totalDuration: overlayLength(length: length, makesEndCard: context.makesEndCard)) != nil
+        let headlineDesigned = WizardFixedOverlay.headlineTemplate(options: options, templates: context.templates) != nil
         return steps(windows: windows(options: options, length: length, context: context), length: length,
-                     hiddenUnderBRoll: hiddenUnderBRoll(watermarkIsLogo: !templateWatermark))
+                     hiddenUnderBRoll: hiddenUnderBRoll(watermarkIsLogo: !templateWatermark, headlineIsCard: !headlineDesigned))
     }
 
     /// One step per change in what is visible, merged and capped. While

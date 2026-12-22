@@ -6,6 +6,7 @@ import SwiftUI
 /// can be checked with them before they reach the page.
 struct MiniOverlayRows: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.settingsKeptAsGiven) private var keptAsGiven
     @Binding var settings: MiniWizardSettings
     /// The recordings whose speakers the caption and name tag editors list.
     var videoIDs: [Int64]
@@ -73,9 +74,16 @@ struct MiniOverlayRows: View {
                 if !templates.isEmpty {
                     MiniRow("Watermark design") {
                         Picker("Watermark design", selection: Binding(
-                            get: { templates.contains { $0.name == settings.watermarkOverlay } ? settings.watermarkOverlay ?? "" : "" },
+                            get: {
+                                templates.contains { $0.name == settings.watermarkOverlay } || (keptAsGiven && missingWatermark != nil)
+                                    ? settings.watermarkOverlay ?? "" : ""
+                            },
                             set: { settings.watermarkOverlay = $0.isEmpty ? nil : $0 })) {
                             Text("Brand logo").lineLimit(1).fixedSize().tag("")
+                            // The recipe editor keeps a design this Mac lacks: shown, so any other is a change.
+                            if keptAsGiven, let missing = missingWatermark {
+                                Text("\(missing) (not on this Mac)").lineLimit(1).fixedSize().tag(missing)
+                            }
                             ForEach(templates) { template in
                                 Text(template.name).lineLimit(1).fixedSize().tag(template.name)
                             }
@@ -84,7 +92,7 @@ struct MiniOverlayRows: View {
                     }
                     .onAppear {
                         // A design that was renamed or removed: really fall back to the logo.
-                        if let chosen = settings.watermarkOverlay, !templates.contains(where: { $0.name == chosen }) {
+                        if !keptAsGiven, let chosen = settings.watermarkOverlay, !templates.contains(where: { $0.name == chosen }) {
                             settings.watermarkOverlay = nil
                         }
                     }
@@ -166,9 +174,24 @@ struct MiniOverlayRows: View {
         let templates = overlayTemplates
         MiniRow("Overlay") {
             HStack(spacing: Theme.spaceS) {
-                Toggle("Overlay", isOn: $settings.overlay)
+                Toggle("Overlay", isOn: Binding(get: { settings.overlay }, set: { on in
+                    // The recipe editor never picks a design on appear: one
+                    // switched on with none gets the first here, in the same write.
+                    if keptAsGiven, on, (settings.overlayTemplate ?? "").isEmpty || missingOverlay != nil, let first = templates.first {
+                        var next = settings
+                        next.overlay = true
+                        next.overlayTemplate = first.name
+                        next.overlayTexts = []
+                        next.overlayEdits = OverlayEdits()
+                        next.overlayPosition = nil
+                        settings = next
+                    } else {
+                        settings.overlay = on
+                    }
+                }))
                 Spacer(minLength: 0)
-                fillButton
+                // Fills Express's own reel: not in the recipe editor.
+                if !keptAsGiven { fillButton }
             }
         }
         .disabled(templates.isEmpty)
@@ -180,10 +203,13 @@ struct MiniOverlayRows: View {
             MiniDependents {
                 MiniRow("Overlay design") {
                     Picker("Overlay design", selection: Binding(
-                        get: { overlaySelection(in: templates) },
+                        get: { keptAsGiven ? missingOverlay ?? overlaySelection(in: templates) : overlaySelection(in: templates) },
                         set: { selectOverlay($0, in: templates) })) {
                         ForEach(templates) { template in
                             Text(template.name).lineLimit(1).fixedSize().tag(template.name)
+                        }
+                        if keptAsGiven, let missing = missingOverlay {
+                            Text("\(missing) (not on this Mac)").lineLimit(1).fixedSize().tag(missing)
                         }
                     }
                     .pickerStyle(.menu)
@@ -246,6 +272,8 @@ struct MiniOverlayRows: View {
                 avoidRow(.overlays)
             }
             .onAppear {
+                // Kept as given (the recipe editor): never a write on appear.
+                guard !keptAsGiven else { return }
                 // A remembered design that was renamed or removed falls back to the first one.
                 let selected = overlaySelection(in: templates)
                 if selected != settings.overlayTemplate { selectOverlay(selected, in: templates) }
@@ -269,11 +297,16 @@ struct MiniOverlayRows: View {
             MiniRow(texts.count == 1 ? "Text" : "Text \(index + 1)") {
                 HStack(spacing: Theme.spaceS) {
                     NewlineTextField(prompt: original, text: Binding(
-                        get: { settings.overlayTexts[safe: index] ?? original },
+                        get: { settings.overlayTexts[safe: index] ?? (keptAsGiven ? "" : original) },
                         set: { value in
                             var updated = settings.overlayTexts
-                            while updated.count < texts.count { updated.append(texts[updated.count]) }
+                            // The recipe editor: an untouched slot stays blank (filled per
+                            // reel), and all blank is no words of the recipe's own.
+                            while updated.count < texts.count { updated.append(keptAsGiven ? "" : texts[updated.count]) }
                             updated[index] = value
+                            if keptAsGiven, updated.allSatisfy({ $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                                updated = []
+                            }
                             settings.overlayTexts = updated
                         }))
                         .textFieldStyle(.roundedBorder)
@@ -299,7 +332,7 @@ struct MiniOverlayRows: View {
             .overlayFillFlash(form, OverlayFieldCatalog.textKey(index))
         }
         if !texts.isEmpty {
-            if let key = Self.wordsKey(settings: settings, videoIDs: videoIDs, profile: store.activeProfile.profileName) {
+            if !keptAsGiven, let key = Self.wordsKey(settings: settings, videoIDs: videoIDs, profile: store.activeProfile.profileName) {
                 MiniRow("") { OverlayWordsButton(key: key) { settings.overlayTexts = $0 } }
             }
             FormCaption("These words are filled in from the video, and stay as you type them.")
@@ -329,6 +362,19 @@ struct MiniOverlayRows: View {
         }
     }
 
+    /// The recipe's overlay design when this Mac has none by that name.
+    private var missingOverlay: String? {
+        guard let name = settings.overlayTemplate?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+              !overlayTemplates.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else { return nil }
+        return name
+    }
+
+    private var missingWatermark: String? {
+        guard let name = settings.watermarkOverlay, !name.isEmpty,
+              !overlayTemplates.contains(where: { $0.name == name }) else { return nil }
+        return name
+    }
+
     private var overlayTemplates: [OverlayTemplate] {
         OverlayTemplateStore.list().filter { !$0.composition.isEmpty }
     }
@@ -349,10 +395,16 @@ struct MiniOverlayRows: View {
 
     /// Choosing a design resets the text fields to that design's own words
     /// and drops the previous design's alignments and resized boxes.
+    /// One write. Kept as given (the recipe editor), the design's example
+    /// words are not written as the recipe's: they stay per reel.
     private func selectOverlay(_ name: String, in templates: [OverlayTemplate]) {
-        settings.overlayTemplate = name
-        settings.overlayTexts = dynamicTexts(of: name, in: templates)
-        settings.overlayEdits = OverlayEdits()
+        var next = settings
+        // Another design does not inherit the old one's whole-design spot.
+        if name.caseInsensitiveCompare(settings.overlayTemplate ?? "") != .orderedSame { next.overlayPosition = nil }
+        next.overlayTemplate = name
+        next.overlayTexts = keptAsGiven ? [] : dynamicTexts(of: name, in: templates)
+        next.overlayEdits = OverlayEdits()
+        settings = next
     }
 }
 

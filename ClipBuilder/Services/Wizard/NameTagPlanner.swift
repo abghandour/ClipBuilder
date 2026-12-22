@@ -42,6 +42,8 @@ nonisolated enum NameTagPlanner {
         /// Placement for people without their own. The app leaves it nil:
         /// a tag's position is set per person (People list or a drag).
         var position: String? = nil
+        /// A recipe's spot for every tag, ahead of each person's own.
+        var override: String? = nil
         var safeRect: CGRect? = nil
         var captionBand: CGRect? = nil
         var canvas: CGSize = CGSize(width: 1080, height: 1920)
@@ -61,7 +63,7 @@ nonisolated enum NameTagPlanner {
                 guard span.end > span.start, let key = span.personKey, let person = names[key] else { continue }
                 // Each person's own placement: a corner, a point dragged in the
                 // preview (centred there, never moved for the caption), or Auto.
-                let position = person.position ?? settings.position
+                let position = settings.override ?? person.position ?? settings.position
                 let explicitCorner = Corner(rawValue: position ?? "")
                 let customAnchor = CustomPosition(position)
                 // Safe area only shrinks the frame the Auto and corner placements

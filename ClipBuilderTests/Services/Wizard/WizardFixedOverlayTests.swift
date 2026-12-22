@@ -253,4 +253,46 @@ struct WizardFixedOverlayTests {
         settings.remember(profileName: "P", defaults: defaults)
         #expect(MiniWizardSettings.remembered(profile: Fixtures.brand(name: "P"), defaults: defaults).overlayEdits == back)
     }
+
+    /// A headline design: headline into the first replaceable text, the
+    /// brand into the second, at its own start and length; no design or
+    /// no words leaves the built-in card.
+    @Test func headlineDesignTakesTheHeadlineAndBrandAndItsTiming() throws {
+        var title = TextOverlayItem(); title.text = "Sample"; title.isDynamic = true; title.unbounded = true
+        var brand = TextOverlayItem(); brand.text = "Brand"; brand.isDynamic = true; brand.unbounded = true
+        var fixed = TextOverlayItem(); fixed.text = "Watch"; fixed.unbounded = true
+        let designs = [OverlayTemplate(name: "Bold Title", composition: OverlayComposition(texts: [fixed, title, brand]))]
+        var options = WizardOptions()
+        options.includeHeadline = true
+        #expect(WizardFixedOverlay.headlineBlock(options: options, templates: designs, headline: "Big Win",
+                                                 brandName: "PG", totalDuration: 30) == nil, "built-in card")
+        options.headlineOverlayTemplate = "bold title"
+        let block = try #require(WizardFixedOverlay.headlineBlock(options: options, templates: designs, headline: "Big Win",
+                                                                  brandName: "PG", totalDuration: 30))
+        #expect(block.composition.texts.map(\.text) == ["Watch", "Big Win", "PG"])
+        #expect(block.startTime == 0 && block.duration == 30)
+        options.headlineStart = 2
+        options.headlineDuration = 4
+        let timed = try #require(WizardFixedOverlay.headlineBlock(options: options, templates: designs, headline: "Big Win",
+                                                                  brandName: "PG", totalDuration: 30))
+        #expect(timed.startTime == 2 && timed.duration == 4)
+        #expect(WizardFixedOverlay.headlineBlock(options: options, templates: designs, headline: "  ",
+                                                 brandName: "PG", totalDuration: 30) == nil, "no words, no card")
+        options.headlineOverlayTemplate = "Gone"
+        #expect(WizardFixedOverlay.headlineTemplate(options: options, templates: designs) == nil, "a removed design falls back")
+    }
+
+    /// No brand, or a third slot: blank, never the design's example words.
+    @Test func headlineSlotsWithNothingForThemAreBlank() throws {
+        var title = TextOverlayItem(); title.text = "Sample"; title.isDynamic = true
+        var brand = TextOverlayItem(); brand.text = "JANDIROBA"; brand.isDynamic = true
+        var extra = TextOverlayItem(); extra.text = "VIRNA"; extra.isDynamic = true
+        let designs = [OverlayTemplate(name: "Three", composition: OverlayComposition(texts: [title, brand, extra]))]
+        var options = WizardOptions()
+        options.includeHeadline = true
+        options.headlineOverlayTemplate = "Three"
+        let block = try #require(WizardFixedOverlay.headlineBlock(options: options, templates: designs, headline: "Big Win",
+                                                                  brandName: " ", totalDuration: 30))
+        #expect(block.composition.texts.map(\.text) == ["Big Win", "", ""])
+    }
 }

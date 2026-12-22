@@ -7,6 +7,7 @@ struct LipSyncToggleRows: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openSettings) private var openSettings
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.settingsKeptAsGiven) private var keptAsGiven
     @AppStorage("settings.selectedTab") private var settingsTab = "profile"
     @AppStorage(AISettingsPane.storageKey) private var aiPane = AISettingsPane.routing.rawValue
     @Binding var isOn: Bool
@@ -80,7 +81,7 @@ struct LipSyncToggleRows: View {
     }
 
     private func storeOffWithoutKey() {
-        if hasKey == false, isOn { isOn = false }
+        if !keptAsGiven, hasKey == false, isOn { isOn = false }
     }
 
     /// Only the newest read counts, and a keychain that could not be read

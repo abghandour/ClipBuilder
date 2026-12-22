@@ -243,7 +243,7 @@ nonisolated enum OverlayAvoidancePreview {
                                                              totalDuration: cursor) {
             brand = measure.boxes(of: [watermark], within: window)
         } else if options.includeWatermark, options.watermarkOverlayTemplate?.isEmpty != false, let logo = profile.logoURL,
-                  let png = BrandRenderer.watermark(logoURL: logo, to: scratch) {
+                  let png = BrandRenderer.watermark(logoURL: logo, to: scratch, position: options.watermarkPosition) {
             brand = [measure.box(of: png, window: window)].compactMap { $0 }
         }
         guard case .move(let dy) = OverlayAvoidance.resolve(design: design, obstacles: obstacles, brand: brand,

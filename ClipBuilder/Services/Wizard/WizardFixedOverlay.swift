@@ -41,6 +41,29 @@ nonisolated enum WizardFixedOverlay {
                       with: options.fixedOverlayEdits ?? OverlayEdits())
     }
 
+    /// The overlay's hand placements with the whole-design position (and
+    /// `moving`, canvas fractions) built into every text and image, so the
+    /// position can be cleared: each item then sits where it was drawn, and
+    /// dragging one no longer re-centres the rest around the old position.
+    static func bakedEdits(options: WizardOptions, template: OverlayTemplate, moving: CGPoint = .zero) -> OverlayEdits {
+        let design = designComposition(options: options, template: template)
+        var delta = moving
+        if let custom = CustomPosition(options.fixedOverlayPosition) {
+            let shift = shift(of: design, center: custom, canvasAspect: options.renderSettings.aspectRatio)
+            delta.x += shift.x
+            delta.y += shift.y
+        }
+        var edits = options.fixedOverlayEdits ?? OverlayEdits()
+        for (index, text) in design.texts.enumerated() {
+            edits.place(.text(index), at: designBox(of: text).offsetBy(dx: delta.x, dy: delta.y))
+        }
+        for (index, image) in design.images.enumerated() {
+            edits.place(.image(index), at: CGRect(x: image.xFrac + delta.x - image.wFrac / 2, y: image.yFrac + delta.y,
+                                                  width: image.wFrac, height: 0))
+        }
+        return edits
+    }
+
     /// How far `repositioned` moves the design for `center`, as canvas
     /// fractions; zero when nothing moves.
     static func shift(of composition: OverlayComposition, center: CustomPosition, canvasAspect: Double) -> CGPoint {
@@ -93,6 +116,51 @@ nonisolated enum WizardFixedOverlay {
         return result
     }
 
+    /// The chosen headline design, nil when the built-in card applies (no
+    /// design chosen, or it was renamed or removed).
+    static func headlineTemplate(options: WizardOptions, templates: [OverlayTemplate]) -> OverlayTemplate? {
+        guard let name = options.headlineOverlayTemplate?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty,
+              let template = templates.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }),
+              !template.composition.isEmpty else { return nil }
+        return template
+    }
+
+    /// The headline card drawn from a saved design: the design's first
+    /// replaceable text gets the headline, the second the brand name, moved
+    /// to `headlinePosition`, from `headlineStart` for `headlineDuration`
+    /// (to the end when nil). Nil with no design, no words, or no room.
+    static func headlineBlock(options: WizardOptions, templates: [OverlayTemplate], headline: String,
+                              brandName: String, totalDuration: Double) -> OverlayBlockItem? {
+        let words = headline.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard options.includeHeadline, !words.isEmpty,
+              let template = headlineTemplate(options: options, templates: templates),
+              totalDuration.isFinite, totalDuration > 0 else { return nil }
+        let start = min(max(0, options.headlineStart ?? 0), totalDuration)
+        let remaining = totalDuration - start
+        let requested = options.headlineDuration.flatMap { $0 > 0 ? $0 : nil } ?? remaining
+        let duration = min(requested, remaining)
+        guard duration >= minimumDuration else { return nil }
+        var block = OverlayBlockItem()
+        block.name = template.name
+        // The headline, then the brand; a slot with nothing for it (no brand,
+        // a third one) is blanked, never left with the design's example words.
+        var composition = template.composition
+        var slot = 0
+        for position in composition.texts.indices where composition.texts[position].isDynamic {
+            composition.texts[position].text = slot == 0 ? words : slot == 1 ? brandName.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            slot += 1
+        }
+        block.composition = composition
+        if let custom = CustomPosition(options.headlinePosition) {
+            block.composition = repositioned(block.composition, center: custom, canvasAspect: options.renderSettings.aspectRatio)
+        }
+        block.exactPlacement = true
+        block.startTime = (start * 100).rounded() / 100
+        block.duration = (duration * 100).rounded() / 100
+        return block
+    }
+
     /// How much of the design shows through as a watermark by default.
     static let watermarkOpacity = 0.4
 
@@ -115,6 +183,9 @@ nonisolated enum WizardFixedOverlay {
         var block = OverlayBlockItem()
         block.name = template.name
         block.composition = watermarkStyled(template.composition, opacity: effectiveWatermarkOpacity(options: options))
+        if let custom = CustomPosition(options.watermarkPosition) {
+            block.composition = repositioned(block.composition, center: custom, canvasAspect: options.renderSettings.aspectRatio)
+        }
         block.exactPlacement = true
         block.startTime = 0
         block.duration = (totalDuration * 100).rounded() / 100

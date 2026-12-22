@@ -31,11 +31,17 @@ nonisolated struct PreviewKey: Hashable, Sendable {
     /// A recipe step preview's time and elements (`WizardPreviewComposite.StepDraw`);
     /// empty for the ordinary still.
     var step = ""
+    /// The headline card (drawn in the recipe editor) and the recipe's
+    /// headline, logo and name tag spots.
+    var placements = ""
 
     init(options: WizardOptions, scene: SceneRecord, profile: BrandProfile,
          contentRevision: Int, overlayTexts: [String], time: Double? = nil,
          shownSpeakers: Set<String> = [], captionOrdinals: [String: Int]? = nil,
-         chosenSubject: Framing.Subject? = nil, overlayShift: Double = 0) {
+         chosenSubject: Framing.Subject? = nil, overlayShift: Double = 0, drawsHeadline: Bool = false) {
+        placements = [drawsHeadline && options.includeHeadline ? "headline" : "", options.headlinePosition ?? "",
+                      options.watermarkPosition ?? "", options.nameTagPlacement ?? "",
+                      options.headlineOverlayTemplate ?? ""].joined(separator: "|")
         self.chosenSubject = chosenSubject
         self.overlayShift = overlayShift
         var visual = MiniWizardSettings()

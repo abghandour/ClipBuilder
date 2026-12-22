@@ -96,6 +96,12 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
     var fixedOverlayDuration: Double?
     var fixedOverlayTexts: [String]?
     var fixedOverlayPosition: String?
+    var headlinePosition: String?
+    var watermarkPosition: String?
+    var nameTagPlacement: String?
+    var headlineOverlayTemplate: String?
+    var headlineStart: Double?
+    var headlineDuration: Double?
     var framing: Framing?
     var fixedOverlayEdits: OverlayEdits?
     var fixedOverlayAvoidOverlap: Bool?
@@ -176,6 +182,8 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
         case fixedOverlayDuration
         case fixedOverlayTexts
         case fixedOverlayPosition
+        case headlinePosition, watermarkPosition, nameTagPlacement
+        case headlineOverlayTemplate, headlineStart, headlineDuration
         case framing
         case fixedOverlayEdits
         case fixedOverlayAvoidOverlap
@@ -250,6 +258,12 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
         try c.encodeIfPresent(fixedOverlayDuration, forKey: .fixedOverlayDuration)
         try c.encodeIfPresent(fixedOverlayTexts, forKey: .fixedOverlayTexts)
         try c.encodeIfPresent(fixedOverlayPosition, forKey: .fixedOverlayPosition)
+        try c.encodeIfPresent(headlinePosition, forKey: .headlinePosition)
+        try c.encodeIfPresent(headlineOverlayTemplate, forKey: .headlineOverlayTemplate)
+        try c.encodeIfPresent(headlineStart, forKey: .headlineStart)
+        try c.encodeIfPresent(headlineDuration, forKey: .headlineDuration)
+        try c.encodeIfPresent(watermarkPosition, forKey: .watermarkPosition)
+        try c.encodeIfPresent(nameTagPlacement, forKey: .nameTagPlacement)
         try c.encodeIfPresent(framing ?? WizardOptions.merge(step1: WizardStep1Options(), step2: self).requestedFraming, forKey: .framing)
         try c.encodeIfPresent(fixedOverlayEdits, forKey: .fixedOverlayEdits)
         try c.encodeIfPresent(fixedOverlayAvoidOverlap, forKey: .fixedOverlayAvoidOverlap)
@@ -371,6 +385,12 @@ nonisolated extension WizardOptions {
         result.fixedOverlayDuration = fixedOverlayDuration
         result.fixedOverlayTexts = fixedOverlayTexts
         result.fixedOverlayPosition = fixedOverlayPosition
+        result.headlinePosition = headlinePosition
+        result.headlineOverlayTemplate = headlineOverlayTemplate
+        result.headlineStart = headlineStart
+        result.headlineDuration = headlineDuration
+        result.watermarkPosition = watermarkPosition
+        result.nameTagPlacement = nameTagPlacement
         result.framing = framing
         result.fixedOverlayEdits = fixedOverlayEdits
         result.fixedOverlayAvoidOverlap = fixedOverlayAvoidOverlap
@@ -487,6 +507,12 @@ nonisolated extension WizardOptions {
         result.fixedOverlayDuration = step2.fixedOverlayDuration
         result.fixedOverlayTexts = step2.fixedOverlayTexts
         result.fixedOverlayPosition = step2.fixedOverlayPosition
+        result.headlinePosition = step2.headlinePosition
+        result.headlineOverlayTemplate = step2.headlineOverlayTemplate
+        result.headlineStart = step2.headlineStart
+        result.headlineDuration = step2.headlineDuration
+        result.watermarkPosition = step2.watermarkPosition
+        result.nameTagPlacement = step2.nameTagPlacement
         result.framing = step2.framing ?? base.framing
         result.fixedOverlayEdits = step2.fixedOverlayEdits
         result.fixedOverlayAvoidOverlap = step2.fixedOverlayAvoidOverlap

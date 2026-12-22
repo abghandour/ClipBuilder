@@ -5,11 +5,16 @@ enum PreviewElement: Hashable, Sendable {
     case caption(slot: String?)
     /// The tagged person's key; a drag sets that person's own position.
     case nameTag(person: String?)
+    /// The headline card and the logo, placed by a recipe.
+    case headline
+    case logo
 
     var label: String {
         switch self {
         case .caption: "caption"
         case .nameTag: "name tag"
+        case .headline: "headline"
+        case .logo: "logo"
         }
     }
 }
@@ -40,6 +45,11 @@ struct WizardPreviewColumn: View {
     /// "Avoid overlaps": which captions play while the overlay is up.
     var reel: [WizardPreviewClip] = []
     var playhead: Double = 0
+    /// The recipe editor draws the headline card too, so it can be placed.
+    var drawsHeadline = false
+    /// Where every element landed on the still, as each one renders, with
+    /// the speakers' caption order (person key to ordinal).
+    var onLayout: ((WizardPreviewComposite.Layout, [String: Int]) -> Void)? = nil
     /// How far "Avoid overlaps" moves the overlay, as a fraction of the height.
     @State private var overlayShift = 0.0
     @State private var model: WizardPreviewModel
@@ -51,7 +61,10 @@ struct WizardPreviewColumn: View {
          onMove: ((PreviewElement, CustomPosition) -> Void)? = nil,
          onPlaceOverlay: ((OverlayComponent, CGRect) -> Void)? = nil,
          onPlaceFocusFrame: ((FreeCropRect?) -> Void)? = nil,
-         pinned: WizardPreviewMoment, reel: [WizardPreviewClip] = [], playhead: Double = 0) {
+         pinned: WizardPreviewMoment, reel: [WizardPreviewClip] = [], playhead: Double = 0,
+         drawsHeadline: Bool = false, onLayout: ((WizardPreviewComposite.Layout, [String: Int]) -> Void)? = nil) {
+        self.drawsHeadline = drawsHeadline
+        self.onLayout = onLayout
         self.pinned = pinned
         self.reel = reel
         self.playhead = playhead
@@ -152,7 +165,8 @@ struct WizardPreviewColumn: View {
         return PreviewKey(options: shownOptions, scene: record, profile: profile,
                           contentRevision: model.contentRevision, overlayTexts: overlayTexts, time: previewTime,
                           shownSpeakers: shownSpeakers, captionOrdinals: captionOrdinals,
-                          chosenSubject: currentClip?.chosenSubject, overlayShift: avoidsOverlap ? overlayShift : 0)
+                          chosenSubject: currentClip?.chosenSubject, overlayShift: avoidsOverlap ? overlayShift : 0,
+                          drawsHeadline: drawsHeadline)
     }
 
     var body: some View {
@@ -192,6 +206,9 @@ struct WizardPreviewColumn: View {
             .task(id: options.fixedOverlayTexts ?? []) {
                 try? await Task.sleep(for: .milliseconds(400))
                 if !Task.isCancelled { refresh() }
+            }
+            .onChange(of: model.layout) { _, layout in
+                if let layout { onLayout?(layout, resolvedOrdinals) }
             }
             .onDisappear { model.cancel() }
     }
@@ -302,7 +319,7 @@ struct WizardPreviewColumn: View {
         model.update(key: key) {
             .init(scene: scene, options: shownOptions, profile: profile, templates: model.templates,
                   frameData: Data(), shownSpeakers: speakerKeys.isEmpty ? nil : shownSpeakers,
-                  overlayShift: avoidsOverlap ? overlayShift : 0)
+                  overlayShift: avoidsOverlap ? overlayShift : 0, drawsHeadline: drawsHeadline)
         }
     }
 }
@@ -344,6 +361,8 @@ private struct PreviewHandlesLayer: View {
         for (index, rect) in layout.tags.enumerated() { boxes["tag-\(index)"] = viewRect(rect) }
         for (index, caption) in layout.captions.enumerated() { boxes["caption-\(index)"] = viewRect(caption.rect) }
         for (index, box) in layout.overlayComponents.enumerated() { boxes["overlay-\(index)"] = viewRect(box.rect) }
+        if let rect = layout.headline { boxes["headline"] = viewRect(rect) }
+        if let rect = layout.logo { boxes["logo"] = viewRect(rect) }
         return boxes
     }
 
@@ -369,6 +388,14 @@ private struct PreviewHandlesLayer: View {
                 PreviewHandle(element: .caption(slot: slot), rect: viewRect(caption.rect), frame: frame,
                               name: caption.name, isTalking: caption.isTalking, revealMarker: revealMarkers,
                               snapping: snapping("caption-\(index)"), onMove: onMove)
+            }
+            if let rect = layout.headline {
+                PreviewHandle(element: .headline, rect: viewRect(rect), frame: frame,
+                              snapping: snapping("headline"), onMove: onMove)
+            }
+            if let rect = layout.logo {
+                PreviewHandle(element: .logo, rect: viewRect(rect), frame: frame,
+                              snapping: snapping("logo"), onMove: onMove)
             }
             if let onPlaceOverlay {
                 ForEach(Array(layout.overlayComponents.enumerated()), id: \.element.component) { index, box in

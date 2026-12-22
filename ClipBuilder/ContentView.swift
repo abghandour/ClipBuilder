@@ -396,6 +396,9 @@ struct MainWindowView: View {
         .sheet(item: $store.languageEditorProject) { project in
             ProjectLanguagesSheet(project: project)
         }
+        .sheet(item: $store.recipeEditor) { request in
+            RecipeEditorSheet(request: request)
+        }
         .onChange(of: jobReviewBlocked, initial: true) { _, blocked in
             store.jobs.presentationBlocked = blocked
         }
@@ -574,7 +577,7 @@ struct MainWindowView: View {
             || store.showTrainingGuide || store.showResourceExport || store.resourceImportURL != nil
             || store.currentError != nil || store.currentNotice != nil || store.isLoadingProject
             || store.antigravitySignIn != nil || store.providerSignIn != nil
-            || store.teamSync.joinSheetShown
+            || store.teamSync.joinSheetShown || store.recipeEditor != nil
     }
 
     private func checkForCrashesWhenReady() {

@@ -164,6 +164,11 @@ extension AppStore {
                         do {
                             _ = try await transcription.transcribeForVideo(video: video, database: database,
                                                                    languageCode: ProjectLanguageResolver.transcriptionLanguage(for: video, languages: languages), log: relay)
+                            // The podcast analysis below maps its own speakers.
+                            if video.type?.transcriptOnly != true, !(options.analyze && video.type?.usesPodcastPass == true) {
+                                try await mapTranscriptSpeakers(video: video, database: database,
+                                                                holdSeconds: podcastEditingSettings.speakerHoldSeconds, log: relay)
+                            }
                         } catch {
                             // Not marked done: Resume transcribes it again.
                             if Task.isCancelled || error is CancellationError { break }
@@ -533,6 +538,15 @@ extension AppStore {
         var options = WizardOptions.merge(step1: step1, step2: step2, base: base)
         options.readBumperDefaults(defaults)
         WizardExpressExtras.apply(to: &options, defaults: defaults)
+        // Spots and the headline design, as the Full wizard's form reads them.
+        func custom(_ key: String) -> String? { defaults.string(forKey: key).flatMap { CustomPosition.isCustom($0) ? $0 : nil } }
+        options.nameTagPlacement = custom("wizard.nameTagPlacement")
+        options.headlinePosition = custom("wizard.headlinePosition")
+        options.watermarkPosition = custom("wizard.watermarkPosition")
+        options.headlineOverlayTemplate = defaults.string(forKey: "wizard.headlineOverlayTemplate").flatMap { $0.isEmpty ? nil : $0 }
+        options.headlineStart = defaults.object(forKey: "wizard.headlineStart") == nil ? nil : defaults.double(forKey: "wizard.headlineStart")
+        options.headlineDuration = defaults.object(forKey: "wizard.headlineDuration") == nil
+            ? nil : Optional(defaults.double(forKey: "wizard.headlineDuration")).flatMap { $0 > 0 ? $0 : nil }
         // Following the project: its languages now, captured by the caller.
         if let projectLanguages {
             options = LanguageTarget.resolvingProjectDubs(options, project: projectLanguages, spoken: spoken)

@@ -222,8 +222,9 @@ struct RecipeShelf: View {
         .onChange(of: store.activeProfile.profileName) { cancelFill() }
         .onDisappear { cancelFill() }
         .sheet(item: $saveSheet) { mode in
+            // A new recipe is for the type of the footage it was saved from.
             RecipeSaveSheet(mode: mode, express: express, current: current, runVideoIDs: runVideoIDs,
-                            replaceable: active?.id) { saved in
+                            replaceable: active?.id, presetKind: contextType.map(VideoRecipes.kind(for:))) { saved in
                 store.setActiveRecipe(saved, express: express)
             }
         }
@@ -344,6 +345,14 @@ struct RecipeShelf: View {
         .disabled(recipes.isEmpty || store.isWizardRunning)
         .help(recipes.isEmpty ? "No recipes yet: save these settings as the first one"
               : "Pick a recipe, see what it sets, and load it")
+        if let recipe = active {
+            Button { store.openRecipeEditor(recipe, videoID: runVideoIDs.sorted().first, source: express ? .express : .full) } label: {
+                Label("Edit Recipe…", systemImage: "pencil").lineLimit(1).fixedSize()
+            }
+            .controlSize(buttonSize)
+            .disabled(!store.videoRecipesReady || store.isWizardRunning)
+            .help("Change \(recipe.name)'s settings and move its captions, name tags and overlays on a preview")
+        }
         if VideoRecipes.offersTalkingHeadStarter(type: contextType, recipes: recipes) {
             Button(action: addTalkingHeadStarter) {
                 Label("Add Talking Head Recipe", systemImage: "plus.rectangle.on.rectangle").lineLimit(1).fixedSize()

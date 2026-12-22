@@ -134,6 +134,8 @@ nonisolated struct AISettingsEnvelope: Codable, Sendable {
             return [
                 "renderSettings", "pacing", "captionLanguage", "dubLanguage", "dubLanguages", "dubLanguagesFrom", "lipSync", "captionPosition", "speakerCaptionPositions", "captionStyleID", "muteSource",
                 "addCaptions", "enableTextOverlays", "nameTagsOnly", "nameTags", "nameTagContent", "nameTagStyle", "nameTagStyleID", "nameTagPosition",
+                "nameTagPlacement", "headlinePosition", "watermarkPosition",
+                "headlineOverlayTemplate", "headlineStart", "headlineDuration",
                 "safe_area_only", "safe_area_platforms",
                 "strikeStats", "strikeHighlights", "strikeImpactFreeze", "strikeSlowMotion", "strikeFlash", "slowIntoContact", "slowIntoContactStrength", "flashOnContact", "removeFillerWords", "drawnPauses", "strikeHighlightStyle", "pauseOnContact", "pauseOnContactSeconds", "strikeUnits", "strikeSpeedCallouts", "strikeGrapplingCard", "strikeRoundCard",
                 "useMusic", "musicFolder", "useFightResearch",
