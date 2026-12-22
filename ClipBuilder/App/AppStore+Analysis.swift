@@ -514,23 +514,12 @@ extension AppStore {
                                 try? await database.markAnalysisRunTranscribed(id: runID)
                             }
                             guard generation == profileGeneration else { throw CancellationError() }
-                            // Talking footage gets the podcast pass's speaker map
-                            // too: who speaks when, where they sit, so the
-                            // Wizard can frame one person at a time.
-                            if video.type == .interview {
-                                analysisStage = "mapping speakers"
-                                do {
-                                    try await PodcastAnalysisService.mapSpeakers(
-                                        video: video, database: database,
-                                        holdSeconds: podcastEditingSettings.speakerHoldSeconds,
-                                        log: logSink(\.analysisLog))
-                                } catch is CancellationError {
-                                    throw CancellationError()
-                                } catch {
-                                    guard generation == profileGeneration else { throw CancellationError() }
-                                    appendLog(\.analysisLog, ["\(video.filename): speaker map failed — \(error.userMessage)"])
-                                }
-                            }
+                            // Any footage with people and speech gets the podcast
+                            // pass's speaker map too: who speaks when, where they
+                            // sit, so the Wizard can frame one person at a time.
+                            try await mapTranscriptSpeakers(video: video, database: database,
+                                                            holdSeconds: podcastEditingSettings.speakerHoldSeconds,
+                                                            log: logSink(\.analysisLog)) { analysisStage = "mapping speakers" }
                             guard generation == profileGeneration else { throw CancellationError() }
                             await updateAnalysisCheckpoint(videoID: videoID) { $0.transcriptDone = true }
                         } catch is CancellationError {
@@ -1084,7 +1073,9 @@ extension AppStore {
     }
 
     /// An in-place analysis step with the same visible Stop row as a manual map.
-    func nameSpeakers(video: VideoRecord) {
+    /// `findingPeople` runs the People pass first when the video has never had
+    /// one (a new transcript): without people there is nobody to name.
+    func nameSpeakers(video: VideoRecord, findingPeople: Bool = false) {
         guard video.isPresent, !speakerMappingVideoIDs.contains(video.id) else { return }
         speakerMappingVideoIDs.insert(video.id)
         let generation = profileGeneration
@@ -1100,6 +1091,33 @@ extension AppStore {
                 guard generation == profileGeneration else { throw CancellationError() }
             }
             try Task.checkCancellation()
+            if findingPeople, let database {
+                // Another transcript's job may start a pass meanwhile (also
+                // while this one reads): wait for it, then decide on what it
+                // saved, with no wait between the last check and the start.
+                var current: VideoRecord?
+                while true {
+                    while isDetectingPeople {
+                        try await Task.sleep(for: .milliseconds(100))
+                        guard generation == profileGeneration else { throw CancellationError() }
+                    }
+                    current = try await database.video(id: video.id)
+                    if let found = current,
+                       !SpeakerClusterNaming.needsPeople(rosterCount: try await database.fetchVideoPeople(videoID: video.id).count,
+                                                         peopleDetectedAt: found.peopleDetectedAt) {
+                        current = nil
+                    }
+                    guard generation == profileGeneration else { throw CancellationError() }
+                    if !isDetectingPeople { break }
+                }
+                if let current {
+                    log("Looking for the people in this video first…")
+                    // The speakers are mapped right below, once.
+                    _ = await detectPeopleInVideo(current, reportsFailure: false, remapsSpeakers: false)
+                    try Task.checkCancellation()
+                    guard generation == profileGeneration else { throw CancellationError() }
+                }
+            }
             if let verdict = speakerNamingSummaries[video.id]?.verdict, verdict.isSuspicious {
                 log(verdict.reason)
             }
@@ -1108,6 +1126,31 @@ extension AppStore {
             guard generation == profileGeneration else { throw CancellationError() }
             log("Speakers mapped again. The transcript is ready.")
             return nil
+        }
+    }
+
+    /// The speaker map of a transcript a batch just made or kept, on-device,
+    /// when the video has people and its voices have no names yet. The batch
+    /// decides about the People pass itself, so none is started here. Only
+    /// Stop throws: a failed map does not undo the transcript.
+    func mapTranscriptSpeakers(video: VideoRecord, database: Database, holdSeconds: Double,
+                               log: @escaping @Sendable (String) -> Void, onStart: () -> Void = {}) async throws {
+        let generation = profileGeneration
+        do {
+            // An interview is always mapped (its layout and turns too), as
+            // before; other footage when it has people whose voices lack names.
+            if video.type != .interview {
+                guard try await !database.fetchVideoPeople(videoID: video.id).isEmpty,
+                      SpeakerClusterNaming.transcriptNeedsMap(
+                        remade: false, summary: try await database.speakerNamingSummaries()[video.id]) else { return }
+            }
+            guard generation == profileGeneration, self.database === database else { throw CancellationError() }
+            onStart()
+            try await PodcastAnalysisService.mapSpeakers(video: video, database: database, holdSeconds: holdSeconds, log: log)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            log("\(video.filename): speaker map failed — \(error.userMessage)")
         }
     }
 
@@ -1408,7 +1451,9 @@ extension AppStore {
     func detectPeopleInVideo(_ video: VideoRecord,
                              provider: String? = nil,
                              model: String? = nil,
-                             refreshLibrary: Bool = true) async -> [VideoPersonRecord] {
+                             refreshLibrary: Bool = true,
+                             reportsFailure: Bool = true,
+                             remapsSpeakers: Bool = true) async -> [VideoPersonRecord] {
         guard !isDetectingPeople else { return [] }
         isDetectingPeople = true
         let generation = profileGeneration
@@ -1418,11 +1463,14 @@ extension AppStore {
                 continueAnalysisStepBatch()
             }
         }
-        return await runPeopleDetection(video, provider: provider, model: model, refreshLibrary: refreshLibrary)
+        return await runPeopleDetection(video, provider: provider, model: model, refreshLibrary: refreshLibrary,
+                                        reportsFailure: reportsFailure, remapsSpeakers: remapsSpeakers)
     }
 
+    /// `reportsFailure` false: a pass nobody asked for by name only logs.
     private func runPeopleDetection(_ video: VideoRecord, provider: String?, model: String?,
-                                    refreshLibrary: Bool) async -> [VideoPersonRecord] {
+                                    refreshLibrary: Bool, reportsFailure: Bool = true,
+                                    remapsSpeakers: Bool = true) async -> [VideoPersonRecord] {
         guard let database else { return [] }
         detectingPeopleVideoID = video.id
         let generation = profileGeneration
@@ -1437,7 +1485,7 @@ extension AppStore {
                 remapSpeakers: { [self] in
                     guard generation == profileGeneration, self.database === database else { throw CancellationError() }
                     _ = try await mapSpeakersAgain(video: video)
-                }, log: logSink(\.analysisLog))
+                }, remapIfNeeded: remapsSpeakers, log: logSink(\.analysisLog))
             guard generation == profileGeneration, self.database === database else { return [] }
             await refreshPersonRecords(roster: roster, existingPeople: existingPeople)
             guard generation == profileGeneration else { return [] }
@@ -1458,7 +1506,11 @@ extension AppStore {
             return []
         } catch {
             guard generation == profileGeneration, self.database === database else { return [] }
-            presentError("People detection failed", error)
+            if reportsFailure {
+                presentError("People detection failed", error)
+            } else {
+                appendLog(\.analysisLog, ["\(video.filename): people detection failed — \(error.userMessage)"])
+            }
             return (try? await database.fetchVideoPeople(videoID: video.id)) ?? []
         }
     }

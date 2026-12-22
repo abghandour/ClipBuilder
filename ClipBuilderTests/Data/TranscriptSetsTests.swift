@@ -150,6 +150,9 @@ struct TranscriptSetsTests {
         #expect(try await temp.database.fetchEditProposals(videoID: id).isEmpty)
         #expect(try await temp.database.fetchTopicRanges(videoID: id).isEmpty)
         #expect(try await temp.database.fetchVoiceProfiles().isEmpty)
+        // Recognizing the host in another file does not depend on this one's transcript.
+        #expect(try await temp.database.fetchVoiceProfiles(everyTranscript: true).map(\.personKey) == ["host"])
+        #expect(try await temp.database.voiceFingerprintCounts() == ["host": 1])
         #expect(try await temp.database.video(id: id)?.podcastLayout == nil)
         try await temp.database.replaceTranscriptFeatures(videoID: id, transcriptionKey: "new", features: [], proposals: [])
         try await temp.database.replaceTopicRanges(videoID: id, transcriptionKey: "new", topics: [])

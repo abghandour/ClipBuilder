@@ -663,11 +663,14 @@ extension Database {
     }
 
     /// Every stored voice profile, leaving out one video's own so a re-map
-    /// of that video is not seeded with itself.
-    func fetchVoiceProfiles(excludingVideoID excluded: Int64? = nil) throws -> [VoiceProfile] {
+    /// of that video is not seeded with itself. `everyTranscript` includes
+    /// voices learned under a transcript that is no longer the active one:
+    /// a person sounds the same however their words were written down, so
+    /// recognizing them in another file must not depend on it.
+    func fetchVoiceProfiles(excludingVideoID excluded: Int64? = nil, everyTranscript: Bool = false) throws -> [VoiceProfile] {
         try connection.query("""
             SELECT person_key, video_id, vector_json, windows, correction_windows
-            FROM voice_profiles WHERE video_id != ? AND \(Self.activeDerivedPredicate(table: "voice_profiles")) ORDER BY person_key, video_id
+            FROM voice_profiles WHERE video_id != ?\(everyTranscript ? "" : " AND " + Self.activeDerivedPredicate(table: "voice_profiles")) ORDER BY person_key, video_id
             """, [.integer(excluded ?? -1)]).compactMap { row in
                 guard let key = row["person_key"]?.stringValue, let videoID = row["video_id"]?.intValue,
                       let data = row["vector_json"]?.stringValue?.data(using: .utf8),

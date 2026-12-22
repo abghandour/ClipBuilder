@@ -17,7 +17,8 @@ extension AppStore {
             var transcriptKey = request.transcriptKey
             // Talking footage needs the speaker map the full pass makes:
             // exchanges and their camera paths are built from its turns. It
-            // runs once, after the transcript and people passes.
+            // runs once, after the transcript and people passes. Other footage
+            // gets one for a transcript made here, when it has people to name.
             let talking = video.type?.usesPodcastPass == true || video.type == .interview
             var newTranscript = false
             var rosterBefore: Set<String>?
@@ -28,10 +29,11 @@ extension AppStore {
                 if let transcriptKey { try await database.activateUsedTranscription(videoID: video.id, key: transcriptKey) }
             }
             @MainActor func mapSpeakersIfNeeded() async throws {
-                guard talking, !mapped else { return }
+                guard talking || newTranscript, !mapped else { return }
                 mapped = true
                 try await activateTranscriptSet()
                 let rosterAfter = Set(try await database.fetchVideoPeople(videoID: video.id).map(\.key))
+                guard talking || !rosterAfter.isEmpty else { return }
                 let summary = try await database.speakerNamingSummaries()[video.id]
                 guard SpeakerClusterNaming.missingPassesNeedMap(newTranscript: newTranscript, rosterBefore: rosterBefore,
                                                                 rosterAfter: rosterAfter, summary: summary) else { return }

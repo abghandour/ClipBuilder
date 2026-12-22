@@ -120,7 +120,8 @@ actor PodcastAnalysisService {
         let tracked = try await Self.resolveTurns(video: video, audioTurns: turns, visual: visual,
                                                   roster: roster, holdSeconds: holdSeconds,
                                                   corrections: corrections,
-                                                  priors: VoiceProfiles.priors(tiles: visual.tiles, voices: voices), log: log)
+                                                  priors: VoiceProfiles.priors(tiles: visual.tiles, voices: voices),
+                                                  voices: voices, log: log)
         let learned = await Self.learnVoices(video: video, database: database, transcriptionKey: transcriptionKey, visual: visual,
                                              turns: tracked.turns, enrollment: tracked.enrollment, voices: voices, log: log)
         let resolved = Self.cleaned(SpeakerClusterNaming.filling(learned, roster: roster, layout: visual.layout),
@@ -275,7 +276,7 @@ actor PodcastAnalysisService {
     /// The voices the app remembers from other files, one per person.
     static func rememberedVoices(video: VideoRecord, database: Database, tiles: [PodcastTile],
                                  log: @escaping @Sendable (String) -> Void) async -> [String: VoiceProfiles.Voice] {
-        let voices = VoiceProfiles.combined((try? await database.fetchVoiceProfiles(excludingVideoID: video.id)) ?? [])
+        let voices = VoiceProfiles.combined((try? await database.fetchVoiceProfiles(excludingVideoID: video.id, everyTranscript: true)) ?? [])
         let seated = tiles.compactMap(\.personKey).filter { voices[$0] != nil }
         if !seated.isEmpty {
             log("Voices remembered from other files: \(seated.count) of \(tiles.count) tiles seeded (\(seated.joined(separator: ", ")))")
@@ -392,7 +393,7 @@ actor PodcastAnalysisService {
                                              roster: roster, holdSeconds: holdSeconds,
                                              corrections: corrections,
                                              priors: VoiceProfiles.priors(tiles: visual.tiles, voices: voices),
-                                             outcomeSink: outcomeSink, log: log)
+                                             voices: voices, outcomeSink: outcomeSink, log: log)
         let learned = await learnVoices(video: video, database: database, transcriptionKey: transcriptionKey, visual: visual,
                                         turns: tracked.turns, enrollment: tracked.enrollment, voices: voices, log: log)
         // Tiles no portrait matched leave the tracker's turns unnamed; the
@@ -411,18 +412,34 @@ actor PodcastAnalysisService {
 
     /// Who speaks when. With two or more face slots on screen the speaker
     /// tracker decides from voice clusters and mouth motion together, for any
-    /// number of people; a single camera keeps the transcript-window turns
-    /// and the side/portrait resolution.
+    /// number of people; a single camera asks the remembered voices first and
+    /// otherwise keeps the transcript-window turns and the side/portrait
+    /// resolution.
     static func resolveTurns(video: VideoRecord, audioTurns: [SpeakerTurn], visual: PodcastVisualAnalyzer.Result,
                              roster: [VideoPersonRecord], holdSeconds: Double,
                              corrections: [SpeakerTracker.Correction] = [],
                              priors: [SpeakerTracker.Prior] = [],
+                             voices: [String: VoiceProfiles.Voice] = [:],
                              outcomeSink: (@Sendable (SpeakerTracker.Outcome) -> Void)? = nil,
                              log: @escaping @Sendable (String) -> Void) async throws -> Resolution {
         let fallback = Resolution(turns: PodcastSpeakerTimelineResolver.resolve(
             audioTurns: audioTurns, picture: visual.talkers, layout: visual.layout,
             roster: roster, minimumHold: holdSeconds, tiles: visual.tiles), audioTrust: 0)
-        guard visual.tiles.count >= 2, !audioTurns.isEmpty else { return fallback }
+        guard visual.tiles.count >= 2, !audioTurns.isEmpty else {
+            guard visual.layout == .singleCamera,
+                  let known = try await recognizeVoices(video: video, audioTurns: audioTurns, roster: roster,
+                                                        voices: voices, log: log) else { return fallback }
+            // The resolver adds what the picture says about each turn; the
+            // names stay the voices' own, and `filling` names the rest.
+            let placed = PodcastSpeakerTimelineResolver.resolve(
+                audioTurns: known.turns, picture: visual.talkers, layout: visual.layout,
+                roster: roster, minimumHold: holdSeconds, tiles: visual.tiles)
+            return Resolution(turns: zip(placed, known.turns).map { turn, voice in
+                var turn = turn
+                turn.personKey = voice.personKey
+                return turn
+            }, audioTrust: known.voiceTrust)
+        }
         do {
             let outcome = try await trackSpeakers(video: video, speech: audioTurns.map { $0.start...$0.end },
                                                   tiles: visual.tiles, corrections: corrections, priors: priors, log: log)
@@ -460,6 +477,36 @@ actor PodcastAnalysisService {
         } catch {
             log("Speaker tracking unavailable; keeping the side-based turns (\(error))")
             return fallback
+        }
+    }
+
+    /// The remembered voices heard on a recording with no tiles; nil when
+    /// none of its people has one, or none was recognized.
+    @concurrent
+    static func recognizeVoices(video: VideoRecord, audioTurns: [SpeakerTurn], roster: [VideoPersonRecord],
+                                voices: [String: VoiceProfiles.Voice],
+                                log: @escaping @Sendable (String) -> Void) async throws -> SingleCameraVoices.Outcome? {
+        let candidates = SingleCameraVoices.candidates(roster: roster, voices: voices)
+        let speech = SingleCameraVoices.speech(audioTurns)
+        guard !candidates.isEmpty, !speech.isEmpty, SpeakerEmbedder.isAvailable else { return nil }
+        do {
+            let audioURL = try await NormalizedAudioCache.shared.audio(source: video.url)
+            let windows = try SpeakerEmbedder.windows(audioURL: audioURL, speech: speech)
+            guard let outcome = SingleCameraVoices.resolve(windows: windows, speech: speech, candidates: candidates,
+                                                           people: roster.count, videoID: video.id) else {
+                log("Remembered voices (\(candidates.keys.sorted().joined(separator: ", "))): none recognized here")
+                return nil
+            }
+            for match in outcome.matches {
+                log(String(format: "Voice %d is %@: it matches the voice remembered from other files (cosine %.2f)",
+                           match.cluster + 1, match.personKey, match.cosine))
+            }
+            return outcome
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            log("Remembered voices unavailable: \(error.localizedDescription)")
+            return nil
         }
     }
 

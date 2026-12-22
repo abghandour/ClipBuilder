@@ -69,6 +69,21 @@ nonisolated enum SpeakerClusterNaming {
         return summary.verdict.isSuspicious
     }
 
+    /// After a transcription, whatever the video type: a transcript made
+    /// again, one with no map, one whose map names nobody, or a suspicious
+    /// map. A stored transcript whose voices already have names is left alone.
+    static func transcriptNeedsMap(remade: Bool, summary: Summary?) -> Bool {
+        guard !remade, let summary else { return true }
+        return summary.namedClusters == 0 || summary.verdict.isSuspicious
+    }
+
+    /// Whether to look for people before naming voices: nobody is on the
+    /// video and no people pass has run. A pass that found nobody, or a
+    /// roster emptied by hand, is an answer and is not asked again.
+    static func needsPeople(rosterCount: Int, peopleDetectedAt: String?) -> Bool {
+        rosterCount == 0 && peopleDetectedAt == nil
+    }
+
     /// The roster person each frame side shows, by portrait box.
     static func personBySide(roster: [VideoPersonRecord]) -> [PodcastSpeakerSide: String] {
         var personBySide: [PodcastSpeakerSide: String] = [:]

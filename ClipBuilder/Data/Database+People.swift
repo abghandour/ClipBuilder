@@ -345,12 +345,13 @@ extension Database {
     // MARK: - Voice fingerprints (People page)
 
     /// Videos whose speaker map taught this person's voice, newest first.
-    /// Matches what the next map is seeded with (fetchVoiceProfiles).
+    /// Matches what the next map is seeded with (fetchVoiceProfiles with
+    /// `everyTranscript`).
     func voiceFingerprintSources(personKey: String) throws -> [VoiceFingerprintSource] {
         try connection.query("""
             SELECT voice_profiles.video_id, videos.filename, voice_profiles.windows, voice_profiles.correction_windows
             FROM voice_profiles JOIN videos ON videos.id = voice_profiles.video_id
-            WHERE voice_profiles.person_key = ? AND \(Self.activeDerivedPredicate(table: "voice_profiles"))
+            WHERE voice_profiles.person_key = ?
             ORDER BY voice_profiles.updated_at DESC, voice_profiles.video_id DESC
             """, [.text(personKey)]).compactMap { row in
                 guard let videoID = row["video_id"]?.intValue else { return nil }
@@ -364,8 +365,7 @@ extension Database {
     func voiceFingerprintCounts() throws -> [String: Int] {
         var counts: [String: Int] = [:]
         for row in try connection.query("""
-            SELECT person_key, COUNT(*) AS n FROM voice_profiles
-            WHERE \(Self.activeDerivedPredicate(table: "voice_profiles")) GROUP BY person_key
+            SELECT person_key, COUNT(*) AS n FROM voice_profiles GROUP BY person_key
             """) {
             if let key = row["person_key"]?.stringValue { counts[key] = Int(row["n"]?.intValue ?? 0) }
         }

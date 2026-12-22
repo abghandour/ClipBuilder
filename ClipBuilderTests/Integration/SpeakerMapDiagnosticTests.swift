@@ -127,4 +127,45 @@ struct SpeakerMapDiagnosticTests {
         try report.write(toFile: reportPath, atomically: true, encoding: .utf8)
         #expect(!turns.isEmpty)
     }
+
+    /// The recording as if one camera showed everyone: how much of the
+    /// stored map's speech the remembered voices put on the same person.
+    /// Reads only; CLIPBUILDER_SPEAKER_DIAG_SINGLE turns it on.
+    @Test("compare the remembered voices alone with the stored speaker map",
+          .enabled(if: ProcessInfo.processInfo.environment["CLIPBUILDER_SPEAKER_DIAG_SINGLE"] != nil), .timeLimit(.minutes(10)))
+    func singleCamera() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let dbPath = try #require(environment["CLIPBUILDER_SPEAKER_DIAG_DB"])
+        let videoID = Int64(environment["CLIPBUILDER_SPEAKER_DIAG_VIDEO"] ?? "15") ?? 15
+        let database = try Database(path: URL(fileURLWithPath: dbPath))
+        let video = try #require(try await database.fetchVideos().first { $0.id == videoID })
+        let stored = try await database.fetchSpeakerTurns(videoID: videoID)
+        let rows = try await database.fetchTranscripts(videoID: videoID).filter { !$0.isTranslation }
+        let roster = try await database.fetchVideoPeople(videoID: videoID)
+        let voices = VoiceProfiles.combined(try await database.fetchVoiceProfiles(excludingVideoID: videoID, everyTranscript: true))
+        let lines = Mutex<[String]>([])
+        let audio = try await PodcastSpeakerSeparator.separate(video: video, segments: rows.map {
+            TranscriptSegment(start: $0.startTime, end: $0.endTime, text: $0.text, words: $0.words)
+        })
+        let known = try await PodcastAnalysisService.recognizeVoices(
+            video: video, audioTurns: audio, roster: roster, voices: voices, log: { line in lines.withLock { $0.append(line) } })
+        let named = SpeakerClusterNaming.filling(known?.turns ?? [], roster: roster, layout: .singleCamera)
+        var pairs: [String: Double] = [:]
+        var agreed = 0.0, total = 0.0
+        for turn in stored {
+            for other in named {
+                let shared = min(turn.end, other.end) - max(turn.start, other.start)
+                guard shared > 0 else { continue }
+                pairs["stored \(turn.personKey ?? "?") / voice \(other.personKey ?? "?")", default: 0] += shared
+                total += shared
+                if turn.personKey == other.personKey { agreed += shared }
+            }
+        }
+        let report = (["Remembered voices alone — \(video.filename): \(named.count) turns, "
+                       + String(format: "%.1f%% of %.0f s agree with the stored map", total > 0 ? agreed / total * 100 : 0, total)]
+            + lines.withLock { $0 } + pairs.sorted { $0.value > $1.value }.map { "\($0.key): \(Int($0.value)) s" })
+            .joined(separator: "\n  ")
+        try report.write(toFile: (environment["CLIPBUILDER_SPEAKER_DIAG_REPORT"] ?? dbPath + ".report.txt") + ".single.txt",
+                         atomically: true, encoding: .utf8)
+    }
 }
