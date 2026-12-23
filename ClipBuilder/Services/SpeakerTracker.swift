@@ -74,6 +74,10 @@ nonisolated enum SpeakerTracker {
         /// `blindTrust` once distinct voices were placed by memory or
         /// elimination, else 0. The enrollment's trust outranks it.
         var voiceTrust: Double = 0
+        /// The voices whose tile is beyond doubt, by tile index: matched to a
+        /// remembered voice, the last one left, or clearly heard with one
+        /// tile. What a recording without a lit border can still teach.
+        var sureVoices: [Int: [SpeakerFeatures.Window]] = [:]
         /// Mean margin between the chosen slot and the runner-up over speech.
         var margin: Double
         /// Diagnostics: the fused grid and the voice-to-slot affinities.
@@ -164,6 +168,9 @@ nonisolated enum SpeakerTracker {
     /// What distinct voices placed without an enrolled profile are worth
     /// to the turn cleanup: enough that a reply the voice backs stands.
     static let blindTrust = 0.9
+    /// How far beyond chance every voice must prefer its own tile before a
+    /// map with no border and no remembered voice teaches anything.
+    static let sureFloor = 0.1
 
     static func track(_ input: Input, videoID: Int64) -> Outcome {
         let tiles = input.tiles.sorted { $0.index < $1.index }
@@ -280,6 +287,16 @@ nonisolated enum SpeakerTracker {
         // way a trusted profile is: a short reply the voice backs is kept
         // by the turn cleanup instead of being folded into the neighbour.
         let voiceTrust = exclusive || !anchors.isEmpty ? blindTrust : 0
+        let allPlaced = distinct && clusterCount == slots && Set(clusterSlots.values).count == slots
+            && (anchors.count >= slots - 1 || preference.enumerated().allSatisfy { c, row in
+                clusterSlots[c].map { row[$0] >= sureFloor && row[$0] == row.max() } ?? false
+            })
+        var sureVoices: [Int: [SpeakerFeatures.Window]] = [:]
+        if geometry == .cosine {
+            for (c, slot) in clusterSlots where allPlaced || (distinct && anchors[c] != nil) {
+                sureVoices[tiles[slot].index] = input.audioWindows.indices.filter { clustering.labels[$0] == c }.map { input.audioWindows[$0] }
+            }
+        }
         // Voice profiles from the border: where the picture taught enough,
         // each bin's audio is matched against the slots' own voices, and
         // that match replaces the blind cluster preference in proportion to
@@ -401,7 +418,7 @@ nonisolated enum SpeakerTracker {
         }
         let overall = margins.isEmpty ? 0 : margins.reduce(0, +) / Double(margins.count)
         return Outcome(turns: turns, clusterSlots: clusterSlots, clusterCount: clusterCount, anchors: anchors,
-                       voiceTrust: voiceTrust, margin: overall,
+                       voiceTrust: voiceTrust, sureVoices: sureVoices, margin: overall,
                        bins: bins, affinity: affinity, enrollment: enrollment, disagreement: disagreement,
                        enrolledVoices: enrolledVoices, highlight: highlight, path: path)
     }

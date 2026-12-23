@@ -12,13 +12,24 @@ nonisolated enum DubOverlayTranslation {
         options.overlayTextLanguage?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "original"
     }
 
-    static func prompt(texts: [String], language: String) -> String {
+    /// `whole`: every text of the overlay, in order. They are read together,
+    /// and a name can be split over two of them ("DANA" / "WHITE"), which
+    /// alone would be translated as a word.
+    static func prompt(texts: [String], language: String, whole: [String]) -> String {
         let name = Locale(identifier: "en").localizedString(forIdentifier: language) ?? language
         let numbered = texts.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+        let together = shownSlots(originals: whole).map { whole[$0] }
+        let context = together.count < 2 ? "" : """
+
+
+            They are shown together on screen and read as: \(together.joined(separator: " / "))
+            One phrase or one person's name can run over several of them. A name split that way is still a name: \
+            with "DANA" / "WHITE", both stay exactly as they are.
+            """
         return """
         Translate these on-screen video titles into \(name) (\(language)). Keep each one about as short as \
-        the original, keep names and numbers, and keep ALL CAPS where the original uses it. Do not add quotes \
-        or explanations.
+        the original, keep numbers, and keep ALL CAPS where the original uses it. Never translate the name of a \
+        person, team, place or event, even when it is also an ordinary word. Do not add quotes or explanations.\(context)
 
         \(numbered)
 
@@ -84,6 +95,11 @@ nonisolated enum DubOverlayTranslation {
         }
         guard found.allSatisfy({ $0 != nil }) else { return nil }
         return found.compactMap { $0 }
+    }
+
+    /// The slots that say something and have no remembered translation.
+    static func missingSlots(texts: [String], language: String, in stored: [String: String]) -> [Int] {
+        shownSlots(originals: texts).filter { remembered(texts: [texts[$0]], language: language, in: stored) == nil }
     }
 
     static let limit = 5_000
@@ -160,32 +176,35 @@ nonisolated enum DubOverlayTranslation {
         try rememberAll(entries, file: file)
     }
 
-    /// The words for one dub: remembered, else asked once. Blank slots stay
-    /// blank and are never sent. The original words come back when the call
+    /// The words for one dub: remembered, else asked once. Only the slots
+    /// with none remembered are sent, so words the user corrected stay. Blank
+    /// slots stay blank. The original words come back when the call
     /// fails, with a log line saying so. A fresh translation is not remembered
     /// here: it is remembered once Dub Review commits it (AppStore+Dubbing).
     static func translate(_ texts: [String], language: String, database: URL, ai: AIService,
                           log: @escaping @Sendable (String) -> Void) async throws -> [String] {
-        let shownIndices = texts.indices.filter { !texts[$0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard !shownIndices.isEmpty else { return texts }
-        let shown = shownIndices.map { texts[$0] }
-        if let known = remembered(texts: texts, language: language, in: load(file(database: database))) { return known }
+        let stored = load(file(database: database))
+        let missing = missingSlots(texts: texts, language: language, in: stored)
+        // The remembered words in place, the originals where there are none.
+        let resolved = texts.map { remembered(texts: [$0], language: language, in: stored)?.first ?? $0 }
+        guard !missing.isEmpty else { return resolved }
+        let shown = missing.map { texts[$0] }
         let name = DubLanguageChoices.languageName(language)
         log("Overlay text: translating to \(name)…")
         do {
-            let reply = try await ai.call(prompt: prompt(texts: shown, language: language), task: .translate,
+            let reply = try await ai.call(prompt: prompt(texts: shown, language: language, whole: texts), task: .translate,
                                           timeout: 60, maximumAttempts: 2, log: log)
             guard let translated = parse(reply.text, count: shown.count) else {
                 log("Overlay text: the \(name) translation came back unusable — keeping the original words")
-                return texts
+                return resolved
             }
-            return merged(texts, shownIndices: shownIndices, translations: translated)
+            return merged(resolved, shownIndices: missing, translations: translated)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             try Task.checkCancellation()
             log("Overlay text: could not translate to \(name) (\(error.userMessage)) — keeping the original words")
-            return texts
+            return resolved
         }
     }
 

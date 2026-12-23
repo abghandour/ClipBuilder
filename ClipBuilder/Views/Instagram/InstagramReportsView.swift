@@ -535,7 +535,7 @@ struct InstagramReportsView: View {
         return SectionCard(title: "Critic vs Audience",
                            subtitle: "Reels this app generated and published: the critic's score and engagement forecast next to how the audience actually responded") {
             if published.isEmpty {
-                EmptyNote(text: "Publish a generated reel from the Library to start calibrating the critic.")
+                EmptyNote(text: "Publish a generated reel from Exports to start calibrating the critic.")
             } else {
                 if measured.count >= 3 {
                     let error = Double(measured.reduce(0) { $0 + abs($1.forecast - $1.actual) }) / Double(measured.count)

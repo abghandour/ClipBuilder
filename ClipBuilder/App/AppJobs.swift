@@ -16,7 +16,7 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
     case fightStory
     case openInEditor
     case roughCut
-    case voiceClone
+    case voiceClone, learnVoice
     case proofread
     case wordTimingModel
     /// Express voice over: the preview's sound mix and caption translation.
@@ -81,6 +81,7 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
         case .openInEditor: "Open in Editor"
         case .roughCut: "Rough Cut"
         case .voiceClone: "Voice Clone"
+        case .learnVoice: "Learn Voice"
         case .wordTimingModel: "Word Timing Model"
         case .voiceOver: "Voice Over"
         case .talkingHead: "Talking Head"

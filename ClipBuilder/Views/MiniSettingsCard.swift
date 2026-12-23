@@ -168,6 +168,9 @@ struct MiniSettingsCard: View {
                             Text("Random").tag("")
                             if let musicTracks, !musicTracks.isEmpty {
                                 Divider()
+                                if keptAsGiven, let name = settings.musicTrackName, !musicTracks.contains(name) {
+                                    Text("\(name) (not on this Mac)").lineLimit(1).truncationMode(.middle).tag(name)
+                                }
                                 ForEach(musicTracks, id: \.self) { track in
                                     Text(track).lineLimit(1).truncationMode(.middle).tag(track)
                                 }
@@ -278,20 +281,28 @@ struct MiniSettingsCard: View {
     private func bumperToggle(_ title: String, placement: BumperPlacement, value: Binding<Bool>,
                               bumper: Binding<String?>) -> some View {
         let eligible = store.bumpers.filter { $0.placements.contains(placement) }
+        // The recipe editor keeps a bumper this Mac lacks: shown, so Any is a change.
+        let missing = keptAsGiven ? bumper.wrappedValue.flatMap { path in
+            path.isEmpty || eligible.contains { $0.libraryPath == path } ? nil : path
+        } : nil
         MiniRow(title) {
             Toggle(title, isOn: value)
         }
-        .disabled(eligible.isEmpty)
-        if eligible.isEmpty {
+        .disabled(eligible.isEmpty && missing == nil && !(keptAsGiven && value.wrappedValue))
+        if eligible.isEmpty, missing == nil {
             FormCaption("No bumpers allow this placement. Add one in Resources → Bumpers.")
                 .lineLimit(nil)
         } else if value.wrappedValue {
             MiniDependents {
                 MiniRow("\(placement == .intro ? "Intro" : "Outro") bumper") {
                     Picker(title, selection: Binding(
-                        get: { eligible.contains { $0.libraryPath == bumper.wrappedValue } ? bumper.wrappedValue ?? "" : "" },
+                        get: { eligible.contains { $0.libraryPath == bumper.wrappedValue } ? bumper.wrappedValue ?? "" : missing ?? "" },
                         set: { bumper.wrappedValue = $0.isEmpty ? nil : $0 })) {
                         Text("Any").lineLimit(1).fixedSize().tag("")
+                        if let missing {
+                            Text("\(((missing as NSString).lastPathComponent as NSString).deletingPathExtension) (not on this Mac)")
+                                .lineLimit(1).fixedSize().tag(missing)
+                        }
                         ForEach(eligible) { asset in
                             Text(asset.displayName).lineLimit(1).fixedSize().tag(asset.libraryPath)
                         }

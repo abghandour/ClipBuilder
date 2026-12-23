@@ -496,6 +496,15 @@ extension Database {
         createdDatesBackfilled = true
     }
 
+    /// Which video a file is, whatever project it is in and even when it was
+    /// removed from Sources: its transcript is still here.
+    func videoIDsByPath() throws -> [String: Int64] {
+        Dictionary(try connection.query("SELECT id, path FROM videos WHERE path IS NOT NULL ORDER BY hidden, id DESC").compactMap { row in
+            guard let id = row["id"]?.intValue, let path = row["path"]?.stringValue else { return nil }
+            return (path, id)
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
     func fetchVideos(projectID: Int64? = nil) async throws -> [VideoRecord] {
         try await backfillCreatedDates()
         let projectID = try scopedProjectID(projectID)
@@ -662,6 +671,74 @@ extension Database {
         }
     }
 
+    /// What a speaker map taught, added to what the video already remembers:
+    /// a map that learned nothing about someone it still names (`people`, the
+    /// video's roster and named speakers) leaves their voice alone, and a
+    /// voice the user's own answers taught is not replaced by a guessed one.
+    func rememberVoices(videoID: Int64, transcriptionKey: String?, profiles: [VoiceProfile], people: Set<String>,
+                        authoritative: Bool = false) throws {
+        let stored = try fetchVoiceProfiles(everyTranscript: true).filter { $0.videoID == videoID }
+        try replaceVoiceProfiles(videoID: videoID, transcriptionKey: transcriptionKey,
+                                 profiles: VoiceProfiles.remembering(profiles, over: stored, people: people,
+                                                                            authoritative: authoritative))
+    }
+
+    /// Keep the voice of someone the user named, beside the video's others.
+    /// False when the voices called that are no longer the ones it was
+    /// learned from.
+    func learnNamedVoice(_ profile: VoiceProfile, transcriptionKey: String, clusters: Set<Int>) throws -> Bool {
+        let now = try connection.query("""
+            SELECT DISTINCT cluster FROM speaker_turns
+            WHERE video_id = ? AND transcription_key = ? AND person_key = ? AND tile IS NULL
+            """, [.integer(profile.videoID), .text(transcriptionKey), .text(profile.personKey)]).compactMap { $0["cluster"]?.intValue.map(Int.init) }
+        guard !clusters.isEmpty, Set(now) == clusters else { return false }
+        let others = try fetchVoiceProfiles(everyTranscript: true).filter { $0.videoID == profile.videoID && $0.personKey != profile.personKey }
+        try replaceVoiceProfiles(videoID: profile.videoID, transcriptionKey: transcriptionKey, profiles: others + [profile])
+        return true
+    }
+
+    /// Say who an unseen voice of this video is (nil takes the name back):
+    /// every turn of the cluster, whoever it was before. Someone on the
+    /// video's roster is an ordinary speaker, on the side they were already
+    /// seen; anyone else is off camera, and so is everyone over a fight.
+    /// Returns who has to be learned (again): the new name, and whoever the
+    /// voice was taken from while they still have another one here.
+    @discardableResult
+    func nameVoice(videoID: Int64, transcriptionKey: String, cluster: Int, person: PersonRecord?) throws -> [String] {
+        try connection.transaction {
+            let before = try connection.query("""
+                SELECT DISTINCT person_key FROM speaker_turns
+                WHERE video_id = ? AND transcription_key = ? AND cluster = ? AND tile IS NULL AND person_key IS NOT NULL
+                """, [.integer(videoID), .text(transcriptionKey), .integer(Int64(cluster))]).compactMap { $0["person_key"]?.stringValue }
+            let type = try connection.query("SELECT video_type FROM videos WHERE id = ?", [.integer(videoID)]).first?["video_type"]?.stringValue
+            let commentary = type.flatMap(VideoType.init(rawValue:))?.voicesAreCommentary == true
+            let onScreen = try !commentary && person.map {
+                try !connection.query("SELECT 1 AS found FROM video_people WHERE video_id = ? AND person_id = ?",
+                                      [.integer(videoID), .integer($0.id)]).isEmpty
+            } ?? false
+            let off = "'\(PodcastSpeakerSide.offCamera.rawValue)'", unknown = "'\(PodcastSpeakerSide.unknown.rawValue)'"
+            // Taking a name back says nothing about where the voice was seen.
+            let side = person == nil ? "resolved_side"
+                : onScreen ? "CASE WHEN resolved_side = \(off) THEN \(unknown) ELSE resolved_side END" : off
+            try connection.execute("""
+                UPDATE speaker_turns SET person_key = ?, resolved_side = \(side)
+                WHERE video_id = ? AND transcription_key = ? AND cluster = ? AND tile IS NULL
+                """, [person.map { .text($0.key) } ?? .null, .integer(videoID), .text(transcriptionKey), .integer(Int64(cluster))])
+            // What the video remembers of whoever the cluster was called before
+            // includes this voice; it goes, and their other voice is learned anew.
+            var learn = person.map { [$0.key] } ?? []
+            for key in before where key != person?.key {
+                try deleteVoiceProfiles(where: "video_id = ? AND person_key = ?", [.integer(videoID), .text(key)])
+                let stillHeard = try connection.query("""
+                    SELECT 1 AS found FROM speaker_turns
+                    WHERE video_id = ? AND transcription_key = ? AND person_key = ? AND tile IS NULL LIMIT 1
+                    """, [.integer(videoID), .text(transcriptionKey), .text(key)])
+                if !stillHeard.isEmpty { learn.append(key) }
+            }
+            return learn
+        }
+    }
+
     /// Every stored voice profile, leaving out one video's own so a re-map
     /// of that video is not seeded with itself. `everyTranscript` includes
     /// voices learned under a transcript that is no longer the active one:
@@ -694,8 +771,15 @@ extension Database {
     func fetchSpeakerTurns(videoID: Int64, transcriptionKey: String? = nil) throws -> [SpeakerTurn] {
         let key = try transcriptionKey ?? activeTranscription(videoID: videoID).key
         return try connection.query("""
-            SELECT * FROM speaker_turns WHERE video_id = ? AND transcription_key IS ? ORDER BY start_time, id
+            SELECT st.*, p.name AS person_name FROM speaker_turns st LEFT JOIN people p ON p.key = st.person_key
+            WHERE st.video_id = ? AND st.transcription_key IS ? ORDER BY st.start_time, st.id
             """, [.integer(videoID), key.map(SQLValue.text) ?? .null]).map { row in
+                let side = PodcastSpeakerSide(rawValue: row["resolved_side"]?.stringValue ?? "") ?? .unknown
+                let personKey = row["person_key"]?.stringValue
+                let personName = side == .offCamera ? personKey.map { key in
+                    PersonRecord(id: 0, key: key, name: row["person_name"]?.stringValue ?? "", descriptor: "").displayName
+                } : nil
+                return
                 SpeakerTurn(id: row["id"]?.intValue ?? 0,
                             videoID: videoID,
                             start: row["start_time"]?.doubleValue ?? 0,
@@ -704,9 +788,10 @@ extension Database {
                             confidence: row["confidence"]?.doubleValue ?? 0,
                             pictureSide: PodcastSpeakerSide(rawValue: row["picture_side"]?.stringValue ?? "") ?? .unknown,
                             pictureConfidence: row["picture_confidence"]?.doubleValue ?? 0,
-                            resolvedSide: PodcastSpeakerSide(rawValue: row["resolved_side"]?.stringValue ?? "") ?? .unknown,
-                            personKey: row["person_key"]?.stringValue,
-                            tile: row["tile"]?.intValue.map { Int($0) })
+                            resolvedSide: side,
+                            personKey: personKey,
+                            tile: row["tile"]?.intValue.map { Int($0) },
+                            personName: personName)
             }
     }
 
@@ -738,10 +823,11 @@ extension Database {
     /// contribute, including legacy NULL keys when that is the active set.
     func speakerNamingSummaries() throws -> [Int64: SpeakerClusterNaming.Summary] {
         let rows = try connection.query("""
-            SELECT video.id AS video_id, video.podcast_layout,
+            SELECT video.id AS video_id, video.podcast_layout, video.video_type,
                    COUNT(DISTINCT st.cluster) AS clusters,
                    COUNT(DISTINCT CASE WHEN st.person_key IS NOT NULL THEN st.cluster END) AS named_clusters,
                    json_group_array(DISTINCT st.person_key) AS named_keys,
+                   json_group_array(DISTINCT CASE WHEN st.resolved_side = 'off_camera' THEN st.person_key END) AS off_camera_keys,
                    json_group_array(DISTINCT p.key) AS roster_keys
             FROM videos video
             JOIN speaker_turns st ON st.video_id = video.id
@@ -761,7 +847,9 @@ extension Database {
                 namedClusters: Int(row["named_clusters"]?.intValue ?? 0),
                 namedKeys: try keys(row["named_keys"]?.stringValue),
                 rosterKeys: try keys(row["roster_keys"]?.stringValue),
-                layout: row["podcast_layout"]?.stringValue.flatMap(PodcastLayout.init(rawValue:))))
+                layout: row["podcast_layout"]?.stringValue.flatMap(PodcastLayout.init(rawValue:)),
+                offCameraKeys: try keys(row["off_camera_keys"]?.stringValue),
+                commentary: row["video_type"]?.stringValue.flatMap(VideoType.init(rawValue:))?.voicesAreCommentary == true))
         })
     }
 }

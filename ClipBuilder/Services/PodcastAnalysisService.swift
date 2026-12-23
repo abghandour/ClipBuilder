@@ -123,8 +123,8 @@ actor PodcastAnalysisService {
                                                   priors: VoiceProfiles.priors(tiles: visual.tiles, voices: voices),
                                                   voices: voices, log: log)
         let learned = await Self.learnVoices(video: video, database: database, transcriptionKey: transcriptionKey, visual: visual,
-                                             turns: tracked.turns, enrollment: tracked.enrollment, voices: voices, log: log)
-        let resolved = Self.cleaned(SpeakerClusterNaming.filling(learned, roster: roster, layout: visual.layout),
+                                             resolution: tracked, roster: roster, voices: voices, log: log)
+        let resolved = Self.cleaned(learned,
                                     words: segments.flatMap { $0.words ?? [] },
                                     audioTrust: tracked.audioTrust, log: log)
         try await database.replaceSpeakerTurns(videoID: video.id, transcriptionKey: transcriptionKey, turns: resolved)
@@ -271,12 +271,20 @@ actor PodcastAnalysisService {
         var turns: [SpeakerTurn]
         var audioTrust: Double
         var enrollment: SpeakerTracker.Enrollment? = nil
+        /// Voices whose tile is beyond doubt (`SpeakerTracker.Outcome.sureVoices`).
+        var sureVoices: [Int: [SpeakerFeatures.Window]] = [:]
+        /// One camera: each voice's windows, and which ones were recognized.
+        var clusterWindows: [Int: [SpeakerFeatures.Window]] = [:]
+        var matches: [SingleCameraVoices.Match] = []
     }
 
     /// The voices the app remembers from other files, one per person.
     static func rememberedVoices(video: VideoRecord, database: Database, tiles: [PodcastTile],
                                  log: @escaping @Sendable (String) -> Void) async -> [String: VoiceProfiles.Voice] {
-        let voices = VoiceProfiles.combined((try? await database.fetchVoiceProfiles(excludingVideoID: video.id, everyTranscript: true)) ?? [])
+        // A video does not teach itself, except what the user said: a voice
+        // named by hand stays named when the speakers are mapped again.
+        let voices = VoiceProfiles.combined(((try? await database.fetchVoiceProfiles(everyTranscript: true)) ?? [])
+            .filter { $0.videoID != video.id || ((tiles.count < 2 || video.type?.voicesAreCommentary == true) && $0.correctionWindows > 0) })
         let seated = tiles.compactMap(\.personKey).filter { voices[$0] != nil }
         if !seated.isEmpty {
             log("Voices remembered from other files: \(seated.count) of \(tiles.count) tiles seeded (\(seated.joined(separator: ", ")))")
@@ -287,13 +295,15 @@ actor PodcastAnalysisService {
     /// After the map: tiles the face pass left unnamed take the name of the
     /// remembered voice that matches what this file taught about them (the
     /// stored layout and the turns follow), and what this file taught
-    /// about each named person's voice is remembered for the next file.
+    /// about each named person's voice is remembered for the next file. The
+    /// turns still unnamed then get the cluster rules (`filling`).
     static func learnVoices(video: VideoRecord, database: Database, transcriptionKey: String, visual: PodcastVisualAnalyzer.Result,
-                            turns: [SpeakerTurn], enrollment: SpeakerTracker.Enrollment?,
+                            resolution: Resolution, roster: [VideoPersonRecord],
                             voices: [String: VoiceProfiles.Voice],
                             log: @escaping @Sendable (String) -> Void) async -> [SpeakerTurn] {
         var tiles = visual.tiles
-        var turns = turns
+        var turns = resolution.turns
+        let enrollment = resolution.enrollment
         let naming = VoiceProfiles.named(tiles: tiles, enrollment: enrollment, voices: voices)
         if !naming.namings.isEmpty {
             tiles = naming.tiles
@@ -311,9 +321,33 @@ actor PodcastAnalysisService {
                 log("Could not store the tiles named by voice: \(error.localizedDescription)")
             }
         }
-        let profiles = VoiceProfiles.learned(videoID: video.id, tiles: tiles, enrollment: enrollment)
+        // Tiles no portrait matched leave the tracker's turns unnamed; the
+        // cluster rules name them from speech time and visibility.
+        turns = SpeakerClusterNaming.filling(turns, roster: roster, layout: visual.layout)
+        var profiles = VoiceProfiles.learned(videoID: video.id, tiles: tiles, enrollment: enrollment)
+        // Learned with every correction of this video in hand: the last word on it.
+        let authoritative = !profiles.isEmpty
+        if profiles.isEmpty {
+            profiles = tiles.compactMap { tile in
+                guard let key = tile.personKey, let windows = resolution.sureVoices[tile.index] else { return nil }
+                return VoiceProfiles.profile(personKey: key, videoID: video.id, windows: windows, byHand: false,
+                                             minimum: VoiceProfiles.blindWindows)
+            } + sureSingleCameraVoices(resolution: resolution, turns: turns, roster: roster, duration: video.duration)
+                .compactMap { key, windows in
+                    VoiceProfiles.profile(personKey: key, videoID: video.id, windows: windows, byHand: false,
+                                          minimum: VoiceProfiles.blindWindows)
+                }
+        }
+        var people = Set(roster.map(\.key)).union(turns.compactMap(\.personKey))
         do {
-            try await database.replaceVoiceProfiles(videoID: video.id, transcriptionKey: transcriptionKey, profiles: profiles)
+            // No voice was listened to (no model, unreadable sound): a voice
+            // named by hand is not gone because of that.
+            if enrollment?.featureKind != .embedding, resolution.clusterWindows.isEmpty {
+                people.formUnion(try await database.fetchVoiceProfiles(everyTranscript: true)
+                    .filter { $0.videoID == video.id && $0.correctionWindows > 0 }.map(\.personKey))
+            }
+            try await database.rememberVoices(videoID: video.id, transcriptionKey: transcriptionKey, profiles: profiles,
+                                              people: people, authoritative: authoritative)
             // Every speaker map ends here, from whichever screen it started:
             // the People page hears this and reloads its voice fingerprints.
             NotificationCenter.default.post(name: VoiceProfiles.didChange, object: nil)
@@ -328,6 +362,48 @@ actor PodcastAnalysisService {
             log("Could not remember the voices: \(error.localizedDescription)")
         }
         return turns
+    }
+
+    /// One camera: the voices whose owner is beyond doubt. A close match to a
+    /// remembered voice; the other of two people once one is matched; or the
+    /// only voice of a video whose only person is on screen most of the time.
+    static func sureSingleCameraVoices(resolution: Resolution, turns: [SpeakerTurn], roster: [VideoPersonRecord],
+                                       duration: Double) -> [(key: String, windows: [SpeakerFeatures.Window])] {
+        let windows = resolution.clusterWindows
+        guard !windows.isEmpty, windows.count == 1 || resolution.audioTrust > 0 else { return [] }
+        let sure = resolution.matches.filter { $0.cosine >= VoiceProfiles.sureCosine }
+        // One person heard as two voices is learned from both.
+        var result = Dictionary(grouping: sure, by: \.personKey).sorted { $0.key < $1.key }
+            .map { key, matches in (key: key, windows: matches.flatMap { windows[$0.cluster] ?? [] }) }
+            .filter { !$0.windows.isEmpty }
+        if result.isEmpty, windows.count == 1, let lone = windows.values.first {
+            guard roster.count == 1, duration > 0, Set(turns.compactMap(\.personKey)) == [roster[0].key],
+                  !turns.contains(where: { $0.resolvedSide == .offCamera }),
+                  SpeakerClusterNaming.merged(roster[0].ranges).reduce(0, { $0 + $1.upperBound - $1.lowerBound }) >= duration / 2
+            else { return [] }
+            return [(roster[0].key, lone)]
+        }
+        let commentary = turns.allSatisfy { $0.resolvedSide == .offCamera }
+        let rest = windows.keys.filter { cluster in !resolution.matches.contains { $0.cluster == cluster } }
+        guard !commentary, rest.count == 1, let cluster = rest.first,
+              let key = turns.first(where: { $0.cluster == cluster })?.personKey else { return result }
+        let byElimination = windows.count == 2 && sure.count == 1 && roster.count == 2 && !sure[0].offCamera
+            && key != sure[0].personKey
+        if byElimination, let heard = windows[cluster] { result.append((key, heard)) }
+        return result
+    }
+
+    /// The voice of a cluster the user just named, remembered for this video
+    /// (so mapping again keeps the name) and for the next ones.
+    @concurrent
+    static func learnNamedVoice(video: VideoRecord, turns: [SpeakerTurn], personKey: String) async throws -> VoiceProfile? {
+        guard SpeakerEmbedder.isAvailable, !turns.isEmpty else { return nil }
+        // A video kept on Drive is fetched, and stays until its sound is read.
+        let lease = try await DriveMediaResolver.shared.acquire(video.url)
+        defer { withExtendedLifetime(lease) {} }
+        let audioURL = try await NormalizedAudioCache.shared.audio(source: video.url)
+        let windows = try SpeakerEmbedder.windows(audioURL: audioURL, speech: turns.filter { $0.end > $0.start }.map { $0.start...$0.end })
+        return VoiceProfiles.profile(personKey: personKey, videoID: video.id, windows: windows, byHand: true)
     }
 
     /// Measures the sound for voice cloning (noise, music, crowd) once per
@@ -395,10 +471,8 @@ actor PodcastAnalysisService {
                                              priors: VoiceProfiles.priors(tiles: visual.tiles, voices: voices),
                                              voices: voices, outcomeSink: outcomeSink, log: log)
         let learned = await learnVoices(video: video, database: database, transcriptionKey: transcriptionKey, visual: visual,
-                                        turns: tracked.turns, enrollment: tracked.enrollment, voices: voices, log: log)
-        // Tiles no portrait matched leave the tracker's turns unnamed; the
-        // cluster rules name them from speech time and visibility.
-        let resolved = cleaned(SpeakerClusterNaming.filling(learned, roster: roster, layout: visual.layout),
+                                        resolution: tracked, roster: roster, voices: voices, log: log)
+        let resolved = cleaned(learned,
                                words: segments.flatMap { $0.words ?? [] },
                                audioTrust: tracked.audioTrust, log: log)
         try await database.replaceSpeakerTurns(videoID: video.id, transcriptionKey: transcriptionKey, turns: resolved)
@@ -422,6 +496,19 @@ actor PodcastAnalysisService {
                              voices: [String: VoiceProfiles.Voice] = [:],
                              outcomeSink: (@Sendable (SpeakerTracker.Outcome) -> Void)? = nil,
                              log: @escaping @Sendable (String) -> Void) async throws -> Resolution {
+        if video.type?.voicesAreCommentary == true {
+            let known = try await recognizeVoices(video: video, audioTurns: audioTurns, roster: [], voices: voices,
+                                                  commentary: true, log: log)
+            // Without the voice model the turns stand, every voice unnamed.
+            let turns = known?.turns ?? audioTurns.map { turn in
+                var turn = turn
+                turn.personKey = nil
+                turn.resolvedSide = .offCamera
+                return turn
+            }
+            return Resolution(turns: turns, audioTrust: known?.voiceTrust ?? 0,
+                              clusterWindows: known?.windows ?? [:], matches: known?.matches ?? [])
+        }
         let fallback = Resolution(turns: PodcastSpeakerTimelineResolver.resolve(
             audioTurns: audioTurns, picture: visual.talkers, layout: visual.layout,
             roster: roster, minimumHold: holdSeconds, tiles: visual.tiles), audioTrust: 0)
@@ -429,6 +516,11 @@ actor PodcastAnalysisService {
             guard visual.layout == .singleCamera,
                   let known = try await recognizeVoices(video: video, audioTurns: audioTurns, roster: roster,
                                                         voices: voices, log: log) else { return fallback }
+            guard !known.turns.isEmpty else {
+                var resolution = fallback
+                resolution.clusterWindows = known.windows
+                return resolution
+            }
             // The resolver adds what the picture says about each turn; the
             // names stay the voices' own, and `filling` names the rest.
             let placed = PodcastSpeakerTimelineResolver.resolve(
@@ -437,8 +529,9 @@ actor PodcastAnalysisService {
             return Resolution(turns: zip(placed, known.turns).map { turn, voice in
                 var turn = turn
                 turn.personKey = voice.personKey
+                if voice.resolvedSide == .offCamera { turn.resolvedSide = .offCamera }
                 return turn
-            }, audioTrust: known.voiceTrust)
+            }, audioTrust: known.voiceTrust, clusterWindows: known.windows, matches: known.matches)
         }
         do {
             let outcome = try await trackSpeakers(video: video, speech: audioTurns.map { $0.start...$0.end },
@@ -471,7 +564,7 @@ actor PodcastAnalysisService {
                 log("Voices learned from the border: none — no tile was lit alone long enough, so the audio keeps its blind clustering")
             }
             return Resolution(turns: outcome.turns, audioTrust: outcome.enrollment?.trust ?? outcome.voiceTrust,
-                              enrollment: outcome.enrollment)
+                              enrollment: outcome.enrollment, sureVoices: outcome.sureVoices)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -481,25 +574,32 @@ actor PodcastAnalysisService {
     }
 
     /// The remembered voices heard on a recording with no tiles; nil when
-    /// none of its people has one, or none was recognized.
+    /// none was recognized. Commentary always answers: its voices are told
+    /// apart, and named only when the app knows them.
     @concurrent
     static func recognizeVoices(video: VideoRecord, audioTurns: [SpeakerTurn], roster: [VideoPersonRecord],
-                                voices: [String: VoiceProfiles.Voice],
+                                voices: [String: VoiceProfiles.Voice], commentary: Bool = false,
                                 log: @escaping @Sendable (String) -> Void) async throws -> SingleCameraVoices.Outcome? {
         let candidates = SingleCameraVoices.candidates(roster: roster, voices: voices)
         let speech = SingleCameraVoices.speech(audioTurns)
-        guard !candidates.isEmpty, !speech.isEmpty, SpeakerEmbedder.isAvailable else { return nil }
+        let alone = !commentary && roster.count == 1
+        guard commentary || alone || !voices.isEmpty, !speech.isEmpty, SpeakerEmbedder.isAvailable else { return nil }
         do {
             let audioURL = try await NormalizedAudioCache.shared.audio(source: video.url)
             let windows = try SpeakerEmbedder.windows(audioURL: audioURL, speech: speech)
-            guard let outcome = SingleCameraVoices.resolve(windows: windows, speech: speech, candidates: candidates,
-                                                           people: roster.count, videoID: video.id) else {
-                log("Remembered voices (\(candidates.keys.sorted().joined(separator: ", "))): none recognized here")
-                return nil
+            guard let outcome = SingleCameraVoices.resolve(windows: windows, speech: speech, candidates: candidates, library: voices,
+                                                           people: roster.count, commentary: commentary, videoID: video.id) else {
+                log("Remembered voices: none recognized here")
+                // No turns: the caller keeps its own, and only learns from these.
+                guard alone, let lone = SingleCameraVoices.loneVoice(windows) else { return nil }
+                return SingleCameraVoices.Outcome(turns: [], matches: [], voiceTrust: 0, windows: [0: lone])
             }
             for match in outcome.matches {
-                log(String(format: "Voice %d is %@: it matches the voice remembered from other files (cosine %.2f)",
-                           match.cluster + 1, match.personKey, match.cosine))
+                log(String(format: "Voice %d is %@%@: it matches the voice remembered from other files (cosine %.2f)",
+                           match.cluster + 1, match.personKey, match.offCamera ? ", off camera" : "", match.cosine))
+            }
+            if commentary {
+                log("Commentary: \(outcome.windows.count) voice\(outcome.windows.count == 1 ? "" : "s"), \(outcome.matches.count) recognized")
             }
             return outcome
         } catch is CancellationError {

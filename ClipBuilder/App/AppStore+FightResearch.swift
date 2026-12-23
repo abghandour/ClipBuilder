@@ -235,6 +235,17 @@ extension AppStore {
     /// format — those get a best-effort conversion (clips, transitions,
     /// music; their burned-in overlays were never recorded).
     func openInBuilder(_ video: GeneratedVideoRecord, fixWithWizard: Bool = false) {
+        guard let document = timelineDocument(of: video) else {
+            presentError("This video's timeline couldn't be read, so it can't be edited in the Builder.")
+            return
+        }
+        createTimeline(named: video.url.deletingPathExtension().lastPathComponent,
+                       document: document, isWizardPlan: true, fixWithWizard: fixWithWizard,
+                       reviewFlags: video.reviewFlags)
+    }
+
+    /// The timeline a finished reel was rendered from; nil when unreadable.
+    func timelineDocument(of video: GeneratedVideoRecord) -> TimelineDocument? {
         var document = video.timelineJSON.data(using: .utf8)
             .flatMap { try? JSONDecoder().decode(TimelineDocument.self, from: $0) }
         if document?.videoTrack.isEmpty != false {
@@ -242,12 +253,6 @@ extension AppStore {
             document = WizardEngine.legacyTimelineDocument(fromFlat: video.timelineJSON,
                                                            scenes: sceneMap)
         }
-        guard let document, !document.videoTrack.isEmpty else {
-            presentError("This video's timeline couldn't be read, so it can't be edited in the Builder.")
-            return
-        }
-        createTimeline(named: video.url.deletingPathExtension().lastPathComponent,
-                       document: document, isWizardPlan: true, fixWithWizard: fixWithWizard,
-                       reviewFlags: video.reviewFlags)
+        return document?.videoTrack.isEmpty == false ? document : nil
     }
 }

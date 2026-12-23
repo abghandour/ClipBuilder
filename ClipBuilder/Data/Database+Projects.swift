@@ -56,25 +56,26 @@ extension Database {
         return try rows.map { row in
             let id = row["id"]?.intValue ?? 0
             let isHome = row["is_home"]?.boolValue ?? false
-            let paths = try connection.query(
+            let videos = try connection.query(
                 isHome
                     ? """
-                        SELECT v.path FROM videos v
+                        SELECT v.path, v.filename FROM videos v
                         ORDER BY CASE WHEN v.id = ? THEN 0 ELSE 1 END, v.id
-                        LIMIT 3
                         """
                     : """
-                        SELECT v.path FROM project_videos pv
+                        SELECT v.path, v.filename FROM project_videos pv
                         JOIN videos v ON v.id = pv.video_id
                         WHERE pv.project_id = ?
                         ORDER BY CASE WHEN v.id = ? THEN 0 ELSE 1 END, v.id
-                        LIMIT 3
                         """,
                 isHome
                     ? [row["thumbnail_video_id"] ?? .null]
                     : [.integer(id), row["thumbnail_video_id"] ?? .null]
             )
-                .compactMap { $0["path"]?.stringValue }
+            // Only files on this Mac can be drawn; the checks stop at three.
+            let paths = Array(videos.lazy.compactMap { $0["path"]?.stringValue }
+                .filter { FootageAvailability.isDownloaded(path: $0) }
+                .prefix(3))
             return ProjectRecord(
                 id: id,
                 profileName: row["profile_name"]?.stringValue ?? "",
@@ -89,6 +90,7 @@ extension Database {
                 timelineCount: Int(row["timeline_count"]?.intValue ?? 0),
                 outputCount: Int(row["output_count"]?.intValue ?? 0),
                 thumbnailPaths: paths,
+                sourceNames: isHome ? [] : videos.prefix(1).compactMap { $0["filename"]?.stringValue },
                 languages: AISettingsJSON.decode(ProjectLanguages.self, row["languages_json"]?.stringValue)
             )
         }

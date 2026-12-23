@@ -97,6 +97,7 @@ struct TimelineView: View {
                 Divider()
                 scrollbar(contentWidth: contentWidth)
             }
+            .background { PlaybackFollower(width: viewportRect.width) { horizontalScrollPosition.scrollTo(x: $0) } }
             .onAppear(perform: restoreScrollPosition)
             .onChange(of: store.openTimelineID) { restoreScrollPosition() }
             .onChange(of: store.activeProjectID) { restoreScrollPosition() }
@@ -489,6 +490,48 @@ struct PlayheadLine: View {
             .frame(maxHeight: height == nil ? .infinity : nil)
             .offset(x: CGFloat(model.playhead) * model.pointsPerSecond)
             .allowsHitTesting(false)
+    }
+}
+
+/// A clip's Split at Playhead menu item. A leaf view: read in the block's own
+/// menu, the playhead would re-evaluate every block on each tick.
+private struct SplitAtPlayheadItem: View {
+    @Environment(AppStore.self) private var store
+    let clip: TimelineClip
+
+    var body: some View {
+        Button("Split at Playhead") {
+            store.builder.selection = .clip(clip.uid)
+            if case .failure(let failure) = store.builder.splitAtPlayhead() {
+                store.presentError("This clip can't be split here. \(failure.reason)")
+            }
+        }
+        .disabled(!store.builder.canSplitAtPlayhead(clip))
+    }
+}
+
+/// Scrolls the timeline along with playback. A leaf view, like the playhead
+/// line: the lanes must not re-evaluate on each tick.
+private struct PlaybackFollower: View {
+    @Environment(AppStore.self) private var store
+    let width: CGFloat
+    let scroll: (Double) -> Void
+
+    private var playing: Bool { store.builderPreview != nil || store.builder.livePreview.player != nil }
+
+    var body: some View {
+        let model = store.builder
+        Color.clear
+            .onChange(of: model.playhead) { old, new in
+                guard playing, let x = PlayheadFollow.offset(from: old, to: new, scale: Double(model.pointsPerSecond),
+                                                             visible: store.timelineScrollX, width: Double(width)) else { return }
+                scroll(x)
+            }
+            .onChange(of: playing) { _, playing in
+                guard playing, let x = PlayheadFollow.start(at: model.playhead, scale: Double(model.pointsPerSecond),
+                                                            visible: store.timelineScrollX, width: Double(width)) else { return }
+                scroll(x)
+            }
     }
 }
 
@@ -930,6 +973,7 @@ struct TimelineClipBlock: View {
         .contextMenu {
             Button("Play") { onPlay(clip) }
             Button("Duplicate") { model.duplicateClip(clip.uid) }
+            SplitAtPlayheadItem(clip: clip)
             if !clip.bumper {
                 Divider()
                 if clip.isCutaway {

@@ -3,14 +3,18 @@ import Foundation
 /// Remembered voices on a recording with no tiles to seat people in (one
 /// camera, or a guest and an off-camera host): the voices are told apart
 /// with the neural embeddings, and a voice that matches one the app knows
-/// from another file takes that person's name. Only people on the video's
-/// roster are candidates, and a file where nobody is recognized keeps the
-/// turns and the visibility rules it had.
+/// from another file takes that person's name. People on the video's roster
+/// are the first candidates; anyone else the app knows may still be heard off
+/// camera, on a closer match. A file where nobody is recognized keeps the
+/// turns and the visibility rules it had, unless its talking is commentary:
+/// then every voice is off camera and an unrecognized one stays unnamed.
 nonisolated enum SingleCameraVoices {
     struct Match: Sendable, Equatable {
         var cluster: Int
         var personKey: String
         var cosine: Double
+        /// Nobody on the roster: someone heard and not seen.
+        var offCamera = false
     }
 
     struct Outcome: Sendable, Equatable {
@@ -20,7 +24,13 @@ nonisolated enum SingleCameraVoices {
         /// `SpeakerTracker.blindTrust` when the voices are clearly different
         /// people, else 0: what the turn cleanup may believe.
         var voiceTrust: Double
+        /// The speech windows of each voice, for remembering it.
+        var windows: [Int: [SpeakerFeatures.Window]] = [:]
     }
+
+    /// Voices looked for when nobody on screen bounds the number: a booth
+    /// of three and a ring announcer.
+    static let commentaryVoices = 4
 
     /// Turns of either voice this close together are one stretch of speech:
     /// the embedding needs seconds of it, not one turn's worth.
@@ -45,23 +55,59 @@ nonisolated enum SingleCameraVoices {
         return result
     }
 
+    /// The voices nobody on screen claimed, matched against everyone else the
+    /// app remembers: close (`sureCosine`) and clearly ahead of the next
+    /// person. Two voices may be one person: the clustering splits a voice
+    /// that shouts, and the user can give both halves the same name.
+    static func offCameraMatches(centroids: [[Double]], taken: Set<Int>, voices: [String: VoiceProfiles.Voice],
+                                 excluding keys: Set<String>) -> [Match] {
+        var pairs: [Match] = []
+        for cluster in centroids.indices where !taken.contains(cluster) {
+            let ranked = voices.filter { $0.value.vector.count == centroids[cluster].count }
+                .map { (key: $0.key, cosine: SpeakerClustering.cosine(centroids[cluster], $0.value.vector)) }
+                .sorted { $0.cosine != $1.cosine ? $0.cosine > $1.cosine : $0.key < $1.key }
+            guard let best = ranked.first, !keys.contains(best.key), best.cosine >= VoiceProfiles.sureCosine,
+                  best.cosine - (ranked.dropFirst().first?.cosine ?? -1) >= VoiceProfiles.nameMargin else { continue }
+            pairs.append(Match(cluster: cluster, personKey: best.key, cosine: best.cosine, offCamera: true))
+        }
+        return pairs
+    }
+
+    /// A recording with one voice in it: all of its windows. Nil when two
+    /// people talk.
+    static func loneVoice(_ windows: [SpeakerFeatures.Window]) -> [SpeakerFeatures.Window]? {
+        guard !windows.isEmpty else { return nil }
+        let clustering = SpeakerClustering.cluster(windows.map(\.vector), maximum: 2, geometry: .cosine)
+        guard clustering.centroids.count < 2 || !SpeakerTracker.distinctVoices(clustering.centroids, geometry: .cosine) else { return nil }
+        return windows
+    }
+
     /// Nil when no voice matched: nothing here is better than what the
-    /// caller already has. `people` is how many are on the roster.
+    /// caller already has. `people` is how many are on the roster, `library`
+    /// everyone the app remembers. Commentary matches on the library alone
+    /// and always answers.
     static func resolve(windows: [SpeakerFeatures.Window], speech: [ClosedRange<Double>],
-                        candidates: [String: VoiceProfiles.Voice], people: Int, videoID: Int64) -> Outcome? {
-        guard !windows.isEmpty, !candidates.isEmpty else { return nil }
-        let clustering = SpeakerClustering.cluster(windows.map(\.vector), maximum: max(2, people), geometry: .cosine)
+                        candidates: [String: VoiceProfiles.Voice], library: [String: VoiceProfiles.Voice] = [:],
+                        people: Int, commentary: Bool = false, videoID: Int64) -> Outcome? {
+        guard !windows.isEmpty, commentary || !candidates.isEmpty || !library.isEmpty else { return nil }
+        let candidates = commentary ? [:] : candidates
+        let clustering = SpeakerClustering.cluster(windows.map(\.vector), maximum: commentary ? commentaryVoices : max(2, people),
+                                                   geometry: .cosine)
         let keys = candidates.keys.sorted()
         let priors = keys.enumerated().map { index, key in
             SpeakerTracker.Prior(slot: index, vector: candidates[key]!.vector, windows: candidates[key]!.windows)
         }
         let anchors = SpeakerTracker.anchoredClusters(centroids: clustering.centroids, priors: priors,
                                                       slots: keys.count, geometry: .cosine)
-        guard !anchors.isEmpty else { return nil }
-        let matches = anchors.map { cluster, slot in
+        let onScreen = anchors.map { cluster, slot in
             Match(cluster: cluster, personKey: keys[slot],
                   cosine: SpeakerClustering.cosine(clustering.centroids[cluster], priors[slot].vector))
-        }.sorted { $0.cluster < $1.cluster }
+        }
+        let unseen = offCameraMatches(centroids: clustering.centroids, taken: Set(anchors.keys), voices: library,
+                                      excluding: Set(candidates.keys))
+        let matches = (onScreen + unseen).sorted { $0.cluster < $1.cluster }
+        guard commentary || !matches.isEmpty else { return nil }
+        let offCamera = Set(unseen.map(\.cluster))
         let names = Dictionary(uniqueKeysWithValues: matches.map { ($0.cluster, $0.personKey) })
 
         let posteriors = clustering.vectors.map {
@@ -94,6 +140,7 @@ nonisolated enum SingleCameraVoices {
                                        end: bin == count ? range.upperBound : range.lowerBound + Double(bin) * step,
                                        cluster: cluster, confidence: confidence)
                 turn.personKey = names[cluster]
+                if commentary || offCamera.contains(cluster) { turn.resolvedSide = .offCamera }
                 turns.append(turn)
                 first = bin
             }
@@ -101,7 +148,8 @@ nonisolated enum SingleCameraVoices {
         guard !turns.isEmpty else { return nil }
         let distinct = SpeakerTracker.distinctVoices(clustering.centroids, geometry: .cosine)
         return Outcome(turns: filled(turns, speech: speech), matches: matches,
-                       voiceTrust: distinct ? SpeakerTracker.blindTrust : 0)
+                       voiceTrust: distinct ? SpeakerTracker.blindTrust : 0,
+                       windows: Dictionary(grouping: windows.indices, by: { clustering.labels[$0] }).mapValues { $0.map { windows[$0] } })
     }
 
     /// Speech too short for the embedding ("yes", "right") goes to the voice

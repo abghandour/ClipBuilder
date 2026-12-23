@@ -55,4 +55,20 @@ struct PersonPickerTests {
         let person = PersonRecord(id: 1, key: "person-1", name: "", descriptor: "")
         #expect(PersonPickerPopover.filtered([person], query: "unnamed") == [person])
     }
+
+    @Test("the face finder leads with who is in the video, and also finds people by description or role")
+    func finder() {
+        var ana = PersonRecord(id: 1, key: "a", name: "Ana", descriptor: "woman in red shorts")
+        ana.category = .fighter
+        let people = [PersonRecord(id: 3, key: "c", name: "", descriptor: "man with a beard"),
+                      PersonRecord(id: 2, key: "b", name: "Bruno", descriptor: ""), ana,
+                      PersonRecord(id: 4, key: "z", name: "Zoe", descriptor: "")]
+        func ids(_ query: String = "", _ category: PersonCategory? = nil) -> [Int64] {
+            PersonFinder.results(people, query: query, category: category, inVideo: ["z"]).map(\.id)
+        }
+        #expect(ids() == [4, 1, 2, 3])
+        #expect(ids("bruno") == [2])
+        #expect(ids("red shorts") == [1])
+        #expect(ids("", .fighter) == [1] && ids("bruno", .fighter).isEmpty)
+    }
 }

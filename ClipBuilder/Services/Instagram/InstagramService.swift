@@ -320,7 +320,7 @@ actor InstagramService {
     /// Publish a rendered video to the connected account as a Reel. Graph
     /// API only — needs Settings → Instagram connected with a token carrying
     /// instagram_content_publish.
-    func publishReel(file: URL, caption: String, shareToFeed: Bool,
+    func publishReel(file: URL, caption: String, shareToFeed: Bool, coverTime: Double? = nil,
                      account username: String, settings: InstagramSettings,
                      log: @escaping @Sendable (String) -> Void) async throws -> GraphAPIProvider.PublishedReel {
         guard settings.connection(for: username) != nil else {
@@ -334,7 +334,7 @@ actor InstagramService {
         defer { withExtendedLifetime(mediaLease) {} }
         return try await provider.publishReel(username: username,
                                               file: file, caption: caption,
-                                              shareToFeed: shareToFeed, log: log)
+                                              shareToFeed: shareToFeed, coverTime: coverTime, log: log)
     }
 
     /// Download the reel video if missing; write-through to the

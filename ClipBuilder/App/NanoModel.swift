@@ -138,6 +138,8 @@ final class NanoModel {
     var skippedLanguages: [Int64: Set<String>] = [:]
     /// Dub languages whose title is being translated now.
     var translatingTitle: Set<String> = []
+    /// Of those, the ones whose title changed meanwhile: translated again after.
+    @ObservationIgnored var retranslateTitle: Set<String> = []
     /// Playing reel words that span passages: the task stepping through them.
     @ObservationIgnored var reelPlayTask: Task<Void, Never>?
     /// Typed title translations not yet written (debounced), with the file
@@ -198,6 +200,7 @@ final class NanoModel {
         writingTitle = []
         titleProblem = nil
         translatingTitle = []
+        retranslateTitle = []
         titleTranslations = [:]
         skippedLanguages = [:]
         roughCut = nil

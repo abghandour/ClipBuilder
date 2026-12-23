@@ -1257,7 +1257,7 @@ actor Analyzer {
         log("People: \(entries.count) found in \(video.filename)")
         let roster = try await database.fetchVideoPeople(videoID: video.id)
         if remapIfNeeded, video.isPresent, let summary = try await database.speakerNamingSummaries()[video.id],
-           SpeakerClusterNaming.needsRemap(namedKeys: summary.namedKeys, rosterBefore: rosterBefore,
+           SpeakerClusterNaming.needsRemap(namedKeys: summary.seenKeys, rosterBefore: rosterBefore,
                                             rosterAfter: Set(roster.map(\.key)), verdict: summary.verdict) {
             try Task.checkCancellation()
             log("\(video.filename): naming speakers after the People pass — "

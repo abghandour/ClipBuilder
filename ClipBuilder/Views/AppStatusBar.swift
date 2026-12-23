@@ -18,8 +18,8 @@ struct AppStatusBar: View {
         VStack(spacing: 0) {
             Divider()
             // One always-visible toolbar: provider lights, the running
-            // activity (or the latest log line), and the log controls.
-            // Double-click opens the drawer with every activity and the log.
+            // activity (or the latest log line), and Show Log. Double-click
+            // opens the drawer with every activity, the log and its tools.
             header
             if store.wizardFailureMessage != nil {
                 GenerationFailureNotice().padding(Theme.spaceS)
@@ -46,6 +46,7 @@ struct AppStatusBar: View {
                     .frame(height: min(CGFloat(activities.count) * 32 + 8, 136))
                 }
                 Divider()
+                logControls
                 AppLogDrawer(lines: lines).frame(height: 200)
             }
         }
@@ -138,20 +139,6 @@ struct AppStatusBar: View {
                 }
             }
             .help(teamChipHelp)
-            Picker("App Log section", selection: $channelFilter) {
-                Text("All sections").tag("")
-                ForEach(AppLogChannels.available(in: store.unifiedLog, selection: channelFilter), id: \.self) { channel in
-                    Text(AppLogChannels.title(channel)).tag(channel)
-                }
-            }
-            .labelsHidden()
-            .frame(width: 150)
-            .help("Filter log messages by section")
-            Text("\(lines.count) lines").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            Toggle("Verbose", isOn: $verboseLog)
-                .toggleStyle(.checkbox)
-                .help("Include the full AI prompt in logs")
-            LogActions(lines: lines.map(AppLogDrawer.render)) { store.clearUnifiedLog(channel: channelFilter) }
             Button(logExpanded ? "Hide Log" : "Show Log",
                    systemImage: logExpanded ? "chevron.down" : "chevron.up", action: toggleLog)
                 .help("Expand or collapse the App Log and every running activity. You can also double-click this bar.")
@@ -167,6 +154,30 @@ struct AppStatusBar: View {
         .contentShape(Rectangle())
         .onTapGesture(count: 2, perform: toggleLog)
         .accessibilityElement(children: .contain)
+    }
+
+    /// The log's own tools, shown with the log they act on.
+    private var logControls: some View {
+        HStack(spacing: Theme.spaceS) {
+            Picker("App Log section", selection: $channelFilter) {
+                Text("All sections").tag("")
+                ForEach(AppLogChannels.available(in: store.unifiedLog, selection: channelFilter), id: \.self) { channel in
+                    Text(AppLogChannels.title(channel)).tag(channel)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 150)
+            .help("Filter log messages by section")
+            Text("\(lines.count) lines").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Spacer(minLength: Theme.spaceS)
+            Toggle("Verbose", isOn: $verboseLog)
+                .toggleStyle(.checkbox)
+                .help("Include the full AI prompt in logs")
+            LogActions(lines: lines.map(AppLogDrawer.render)) { store.clearUnifiedLog(channel: channelFilter) }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, Theme.spaceM)
+        .frame(height: 28)
     }
 
     private func toggleLog() {
@@ -448,7 +459,7 @@ private struct AppLogDrawer: View {
                 if let url = store.generatedVideoURL(named: String(name)) { NSWorkspace.shared.open(url) }
             }
             .buttonStyle(.plain)
-            .help("Open generated video")
+            .help("Open this export")
         } else {
             Text(line.text)
                 .foregroundStyle(line.channel == "error" || line.text.hasPrefix("DONE:error") ? Color.red : .primary)

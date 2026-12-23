@@ -160,6 +160,10 @@ nonisolated enum VideoType: String, CaseIterable, Sendable {
     /// showing an actual bout — a recap still does.
     var supportsFightFeatures: Bool { self == .fight || self == .recap }
 
+    /// The talking is commentary over the picture: the people on screen are
+    /// not assumed to be the ones speaking.
+    var voicesAreCommentary: Bool { self == .fight || self == .recap }
+
     /// Transcript-first analysis with speaker turns and Q&A exchanges.
     var usesPodcastPass: Bool { self == .podcast || self == .interview }
 }

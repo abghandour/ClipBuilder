@@ -12,7 +12,7 @@ nonisolated struct LearnedOnboarding: Equatable, Sendable {
             switch self {
             case .houseStyle: "Write a house style"
             case .tasteRubric: "Write a taste rubric"
-            case .reviews: "Review reels in the Library"
+            case .reviews: "Review reels in Exports"
             case .rules: "Distill or add rules"
             case .insights: "Import Instagram insights"
             case .people: "Register people"

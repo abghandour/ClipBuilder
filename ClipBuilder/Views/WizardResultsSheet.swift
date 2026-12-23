@@ -16,7 +16,6 @@ struct WizardResultsSheet: View {
     @State private var fillerCuts: [Int64: [FillerCutRules.Marker]] = [:]
     @State private var verdicts: [Int64: Int] = [:]
     @State private var reviewTarget: GeneratedVideoRecord?
-    @State private var builderTarget: GeneratedVideoRecord?
     @State private var feedbackDrafts: [Int64: String] = [:]
     @State private var postTextNotes: [Int64: String] = [:]
 
@@ -63,7 +62,7 @@ struct WizardResultsSheet: View {
                     }
                 }
                 Text(visibleVideos.count > 1 && !bestCritiquedIDs.isEmpty
-                     ? "The critic’s highest-rated output in each batch is marked. Watch and rate; every rating trains the wizard."
+                     ? "The critic’s highest-rated reel in each batch is marked. Watch and rate; every rating trains the wizard."
                      : results.source == .express
                         ? "Watch and rate — every rating trains the wizard. Not what you wanted? Go back to change the picks or settings."
                         : "Watch and rate — every rating trains the wizard. Not what you wanted? Retry runs the same settings again.")
@@ -176,23 +175,6 @@ struct WizardResultsSheet: View {
         }
         .sheet(item: $reviewTarget) { video in
             ReviewSheet(video: video)
-        }
-        // Mirrors the Library: opening in the Builder replaces its timeline,
-        // so confirm when clips are already there.
-        .confirmationDialog(
-            "Replace the current timeline?",
-            isPresented: Binding(get: { builderTarget != nil }, set: { if !$0 { builderTarget = nil } })
-        ) {
-            Button("Replace Timeline") {
-                if let builderTarget {
-                    dismiss()
-                    store.openInBuilder(builderTarget)
-                }
-                builderTarget = nil
-            }
-            Button("Cancel", role: .cancel) { builderTarget = nil }
-        } message: {
-            Text("The Builder already has clips on its timeline. Opening \(builderTarget?.filename ?? "this video") replaces them. You can undo this with ⌘Z.")
         }
     }
 
@@ -312,14 +294,10 @@ struct WizardResultsSheet: View {
             // What next.
             HStack(spacing: Theme.spaceS) {
                 Button("Edit in Builder") {
-                    if store.builder.document.videoTrack.isEmpty {
-                        dismiss()
-                        store.openInBuilder(video)
-                    } else {
-                        builderTarget = video
-                    }
+                    dismiss()
+                    store.openInBuilder(video)
                 }
-                .help("Open this video's timeline in the Builder to tweak clips, overlays, and music")
+                .help("Open this video as a new timeline in the Builder to tweak clips, overlays, and music")
                 Button("Fix with Wizard…") {
                     store.openInBuilder(video, fixWithWizard: true)
                     dismiss()

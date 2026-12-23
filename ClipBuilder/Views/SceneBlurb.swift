@@ -86,6 +86,7 @@ nonisolated enum TranscriptSpeakers {
     /// The name a named turn shows: the roster person, a leftover "Speaker N", a feed or a cluster.
     static func turnLabel(_ turn: SpeakerTurn, roster: [VideoPersonRecord]) -> String {
         if let key = turn.personKey, let person = roster.first(where: { $0.key == key }) { return person.displayName }
+        if let name = turn.personName { return name }
         if let key = turn.personKey { return key.hasPrefix("speaker-") ? DubPlanning.speakerLabel(key) : key }
         if let tile = turn.tile { return "Feed \(tile + 1)" }
         return "Speaker \(turn.cluster + 1)"

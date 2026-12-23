@@ -270,7 +270,15 @@ struct RecipeEditorEditsTests {
         var back = longer
         back.pauseOnContactSeconds = 0.3
         let reverted = RecipeEditorEdits.applying(back, over: longer, to: changed)
-        #expect(RecipeEditorEdits.changedKeys(from: fields, to: reverted).subtracting(["pauseOnContactSeconds"]).isEmpty)
+        #expect(RecipeEditorEdits.changedKeys(from: fields, to: reverted).isEmpty)
+        #expect(RecipeEditorEdits.changedKeys(from: fields, to: changed) == ["strikeImpactFreeze"])
         #expect(reverted["pauseOnContact"] == nil)
+        // Off and on again, too.
+        var off = start
+        off.pauseOnContact = false
+        let toggled = RecipeEditorEdits.applying(start, over: off, to: RecipeEditorEdits.applying(off, over: start, to: fields))
+        #expect(RecipeEditorEdits.changedKeys(from: fields, to: toggled).isEmpty)
+        // An Express recipe's copies read as the one change they are.
+        #expect(RecipeEditorEdits.shownChanges(["strikeImpactFreeze", "pauseOnContactSeconds", "dub"]) == ["strikeImpactFreeze", "dub"])
     }
 }

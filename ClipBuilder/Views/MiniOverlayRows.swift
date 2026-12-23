@@ -71,12 +71,11 @@ struct MiniOverlayRows: View {
         if settings.watermark {
             let templates = overlayTemplates
             MiniDependents {
-                if !templates.isEmpty {
+                if !templates.isEmpty || (keptAsGiven && missingWatermark != nil) {
                     MiniRow("Watermark design") {
                         Picker("Watermark design", selection: Binding(
                             get: {
-                                templates.contains { $0.name == settings.watermarkOverlay } || (keptAsGiven && missingWatermark != nil)
-                                    ? settings.watermarkOverlay ?? "" : ""
+                                watermarkTemplate(in: templates)?.name ?? (keptAsGiven ? missingWatermark : nil) ?? ""
                             },
                             set: { settings.watermarkOverlay = $0.isEmpty ? nil : $0 })) {
                             Text("Brand logo").lineLimit(1).fixedSize().tag("")
@@ -92,7 +91,7 @@ struct MiniOverlayRows: View {
                     }
                     .onAppear {
                         // A design that was renamed or removed: really fall back to the logo.
-                        if !keptAsGiven, let chosen = settings.watermarkOverlay, !templates.contains(where: { $0.name == chosen }) {
+                        if !keptAsGiven, missingWatermark != nil {
                             settings.watermarkOverlay = nil
                         }
                     }
@@ -194,9 +193,10 @@ struct MiniOverlayRows: View {
                 if !keptAsGiven { fillButton }
             }
         }
-        .disabled(templates.isEmpty)
+        // The recipe editor shows, and can switch off, an overlay this Mac has no design for.
+        .disabled(templates.isEmpty && !(keptAsGiven && (settings.overlay || missingOverlay != nil)))
         .overlayFillFlash(form, OverlayFieldCatalog.enabledKey)
-        if templates.isEmpty {
+        if templates.isEmpty, !(keptAsGiven && settings.overlay && missingOverlay != nil) {
             FormCaption("No overlays yet. Add one in Resources → Overlays.")
                 .lineLimit(nil)
         } else if settings.overlay {
@@ -215,7 +215,13 @@ struct MiniOverlayRows: View {
                     .pickerStyle(.menu)
                 }
                 .overlayFillFlash(form, OverlayFieldCatalog.templateKey)
-                overlayTextRows(in: templates)
+                if keptAsGiven, missingOverlay != nil {
+                    // Its texts are unknown here; another design's must not be written over them.
+                    FormCaption("This design is not on this Mac, so its texts can't be edited here. They stay as the recipe has them.")
+                        .lineLimit(nil)
+                } else {
+                    overlayTextRows(in: templates)
+                }
                 MiniRow("Layout") {
                     HStack(spacing: Theme.spaceS) {
                         let edited = !settings.overlayEdits.isEmpty || CustomPosition.isCustom(settings.overlayPosition)
@@ -370,9 +376,15 @@ struct MiniOverlayRows: View {
     }
 
     private var missingWatermark: String? {
-        guard let name = settings.watermarkOverlay, !name.isEmpty,
-              !overlayTemplates.contains(where: { $0.name == name }) else { return nil }
+        guard let name = settings.watermarkOverlay?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+              watermarkTemplate(in: overlayTemplates) == nil else { return nil }
         return name
+    }
+
+    /// The chosen watermark design, matched the way the renderer matches it.
+    private func watermarkTemplate(in templates: [OverlayTemplate]) -> OverlayTemplate? {
+        guard let name = settings.watermarkOverlay?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+        return templates.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
     }
 
     private var overlayTemplates: [OverlayTemplate] {

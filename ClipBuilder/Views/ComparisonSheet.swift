@@ -19,8 +19,8 @@ struct ComparisonSheet: View {
                 Text(isHookComparison ? "Which opening is best?" : "Which variation is best?")
                     .font(.headline)
                 Text(isHookComparison
-                     ? "Only the first seconds differ. Your pick teaches the wizard which hook wins — the others stay in the Library."
-                     : "Your pick teaches the wizard which creative approach wins — the others stay in the Library.")
+                     ? "Only the first seconds differ. Your pick teaches the wizard which hook wins — the others stay in Exports."
+                     : "Your pick teaches the wizard which creative approach wins — the others stay in Exports.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

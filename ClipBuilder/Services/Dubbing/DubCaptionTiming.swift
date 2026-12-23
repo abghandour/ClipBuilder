@@ -163,6 +163,30 @@ nonisolated struct DubCaptions: Sendable {
                                     sourceEnd: sourceEnd, speed: speed, words: clocks, includingStarted: true)
     }
 
+    /// Every line's words once, and when each line is being said, in the
+    /// finished file: placed as the renderer mixes them, so a line plays on
+    /// unbroken over joins and past its own clip, and waits for freezes.
+    func assembled(document: TimelineDocument, clock: RenderClock) -> (words: [TranscriptWord], spoken: [Range<Double>]) {
+        let freezes = DubFreezes.intervals(in: document, clock: clock)
+        var words: [TranscriptWord] = []
+        var spoken: [Range<Double>] = []
+        for line in clock.map(entries.map(\.line)) {
+            let layout = DubPauseRules.layout(line, freezes: freezes)
+            spoken.append(line.start..<max(line.start, layout.end))
+            func time(_ audio: Double, end: Bool) -> Double {
+                guard let segment = layout.segments.last(where: { end ? $0.audioStart < audio : $0.audioStart <= audio })
+                    ?? layout.segments.first else { return line.start + audio }
+                return segment.start + max(0, audio - segment.audioStart)
+            }
+            let said = clocks[line.id] ?? ReelSubtitles.words([.init(start: 0, end: line.duration, text: line.text, words: nil)])
+            words += said.map { word in
+                let start = time(word.start, end: false)
+                return TranscriptWord(word: word.word, start: start, end: max(start, time(word.end, end: true)))
+            }
+        }
+        return (words, spoken)
+    }
+
     func speaks(file: String?, timeline: Range<Double>) -> Bool { !heard(file: file, timeline: timeline).isEmpty }
 
     private func heard(file: String?, timeline: Range<Double>) -> [DubLine] {

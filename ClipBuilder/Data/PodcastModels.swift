@@ -63,6 +63,10 @@ nonisolated enum PodcastSpeakerSide: String, Codable, Sendable, CaseIterable {
     case right
     case full
     case unknown
+    /// A voice nobody on screen owns: a commentator, or a host behind the
+    /// camera. Never guessed from who is visible; only a remembered voice or
+    /// the user names it.
+    case offCamera = "off_camera"
 }
 
 /// A diarized stretch of speech. Audio owns the initial cluster and
@@ -81,6 +85,9 @@ nonisolated struct SpeakerTurn: Identifiable, Codable, Sendable, Hashable {
     var personKey: String? = nil
     /// Grid layouts: the tile the speaker was seen talking in.
     var tile: Int? = nil
+    /// What an off-camera person is called: they are not on the video's
+    /// roster, where every other name comes from. Read with the turn, never stored.
+    var personName: String? = nil
 }
 
 nonisolated struct PictureTalkerSignal: Sendable, Hashable {

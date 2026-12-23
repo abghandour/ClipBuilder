@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import Synchronization
 import Testing
 @testable import Clip_Builder
 
@@ -45,6 +46,27 @@ struct ProviderStatusModelTests {
         await model.refresh(binaries: ["claude": "/custom/claude"])
         #expect(model.items.map { $0.id } == ["claude", "antigravity", "codex", "kimi"])
         #expect(model.items.map { $0.state } == [.signedIn, .unknown, .signedOut, .unknown])
+    }
+
+    @Test("A refresh asked for during a scan runs right after it")
+    func refreshDuringScan() async {
+        let signedIn = Mutex(false)
+        let (started, start) = AsyncStream.makeStream(of: Void.self)
+        let (release, finish) = AsyncStream.makeStream(of: Void.self)
+        let model = ProviderStatusModel(locate: { ["claude", "/new/claude"].contains($0) ? URL(fileURLWithPath: $0) : nil }, status: { _, binary in
+            if signedIn.withLock({ $0 }) { return binary.path == "/new/claude" ? .signedIn : .unknown }
+            start.yield()
+            for await _ in release { break }
+            return .signedOut
+        })
+        let first = Task { await model.refresh(binaries: ["claude": "claude"], force: true) }
+        for await _ in started { break }
+        signedIn.withLock { $0 = true }
+        // The tool's path changed meanwhile: the new one is scanned.
+        await model.refresh(binaries: ["claude": "/new/claude"], force: true)
+        finish.yield()
+        await first.value
+        #expect(model.items.map(\.state) == [.signedIn])
     }
 
     @Test("No installed providers produces an empty row")

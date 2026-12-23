@@ -106,13 +106,15 @@ nonisolated enum DubPlanning {
         for turn in unnamed { talk[turn.cluster, default: 0] += max(0, turn.end - turn.start) }
         let clusters = talk.keys.sorted { (talk[$0] ?? 0, $1) > (talk[$1] ?? 0, $0) }
         let taken = Set(turns.compactMap(\.personKey))
+        let offCamera = Set(unnamed.filter { $0.resolvedSide == .offCamera }.map(\.cluster))
         let people = roster.filter { !$0.key.isEmpty && !taken.contains($0.key) }
             .enumerated().sorted { ($0.element.isVIP ? 0 : 1, $0.offset) < ($1.element.isVIP ? 0 : 1, $1.offset) }
             .map(\.element.key)
         var keys: [Int: String] = [:]
-        for (index, cluster) in clusters.enumerated() {
+        for (index, cluster) in clusters.filter({ !offCamera.contains($0) }).enumerated() {
             keys[cluster] = index < people.count ? people[index] : "speaker-\(cluster + 1)"
         }
+        for cluster in offCamera { keys[cluster] = "speaker-\(cluster + 1)" }
         return turns.map { turn in
             var named = turn
             if named.personKey == nil { named.personKey = keys[turn.cluster] }

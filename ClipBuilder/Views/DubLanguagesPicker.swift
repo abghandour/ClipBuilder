@@ -68,6 +68,9 @@ struct DubLanguagesPicker: View {
             if followsProject, selected.isEmpty {
                 NoProjectDubLanguagesNotice()
                     .padding(.leading, controlColumn)
+            } else if keptAsGiven {
+                // Which voices this Mac has is not the recipe's business.
+                EmptyView()
             } else if installed == nil, elevenLabs == nil, connectionError == nil {
                 Text("Loading \(store.dubEngine.title.lowercased())…").font(.caption).foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -127,13 +130,16 @@ struct DubLanguagesPicker: View {
                 // The last language stays: Dub off is the switch's job.
                 .disabled(!followsProject && selected.count == 1 && LanguageTarget.sameCode(selected[0], code))
             }
-            Divider()
-            if store.activeProject != nil, !store.isHomeProject {
-                Button("Edit project languages…") { store.languageEditorProject = store.activeProject }
-            } else {
-                Button("Edit profile dub languages…") {
-                    settingsTab = "profile"
-                    openSettings()
+            // Not from the recipe editor: a second sheet cannot open over it.
+            if !keptAsGiven {
+                Divider()
+                if store.activeProject != nil, !store.isHomeProject {
+                    Button("Edit project languages…") { store.languageEditorProject = store.activeProject }
+                } else {
+                    Button("Edit profile dub languages…") {
+                        settingsTab = "profile"
+                        openSettings()
+                    }
                 }
             }
         } label: {
@@ -306,12 +312,13 @@ struct DubLanguagesPicker: View {
 /// languages, or the profile's for the home project.
 struct NoProjectDubLanguagesNotice: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.settingsKeptAsGiven) private var keptAsGiven
     @Environment(\.openSettings) private var openSettings
     @AppStorage("settings.selectedTab") private var settingsTab = "profile"
 
     var body: some View {
         // Stacked, not ViewThatFits: the notice sits in pages that stay alive while hidden.
-        VStack(alignment: .leading, spacing: Theme.spaceXS) { message; button }
+        VStack(alignment: .leading, spacing: Theme.spaceXS) { message; if !keptAsGiven { button } }
     }
 
     private var message: some View {

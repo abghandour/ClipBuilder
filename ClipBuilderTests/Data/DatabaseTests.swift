@@ -71,6 +71,79 @@ struct DatabaseTests {
         #expect(try await database.videoIDsWithOriginalTranscripts().isEmpty)
     }
 
+    @Test("a new speaker map keeps the voices it learned nothing about, and never replaces one taught by hand")
+    func rememberedVoicesSurviveARemap() async throws {
+        let temp = try await TempDatabase()
+        let id = try await temp.seedVideo()
+        func voice(_ key: String, _ vector: [Double], byHand: Int = 0) -> VoiceProfile {
+            VoiceProfile(personKey: key, videoID: id, vector: vector, windows: 12, correctionWindows: byHand)
+        }
+        try await temp.database.replaceVoiceProfiles(videoID: id, transcriptionKey: nil, profiles: [
+            voice("alice", [1, 0]), voice("bob", [0, 1], byHand: 4), voice("gone", [0.6, 0.8]),
+        ])
+        try await temp.database.rememberVoices(videoID: id, transcriptionKey: nil,
+                                               profiles: [voice("bob", [1, 0])], people: ["alice", "bob"])
+        let kept = try await temp.database.fetchVoiceProfiles(everyTranscript: true)
+        #expect(kept.map(\.personKey).sorted() == ["alice", "bob"], "someone no longer in the video is forgotten")
+        #expect(kept.first { $0.personKey == "bob" }?.vector == [0, 1])
+        try await temp.database.rememberVoices(videoID: id, transcriptionKey: nil,
+                                               profiles: [voice("bob", [1, 0], byHand: 2)], people: ["alice", "bob"])
+        #expect(try await temp.database.fetchVoiceProfiles(everyTranscript: true).first { $0.personKey == "bob" }?.vector == [1, 0])
+        // A map that heard every correction replaces a voice taught by mistake.
+        try await temp.database.rememberVoices(videoID: id, transcriptionKey: nil, profiles: [voice("bob", [0, 1])],
+                                               people: ["alice", "bob"], authoritative: true)
+        #expect(try await temp.database.fetchVoiceProfiles(everyTranscript: true).first { $0.personKey == "bob" }?.vector == [0, 1])
+    }
+
+    @Test("naming an off-camera voice renames its turns only, and taking the name back forgets the voice")
+    func nameVoice() async throws {
+        let temp = try await TempDatabase()
+        let database = temp.database
+        let id = try await temp.seedVideo()
+        let rows = [TranscriptSegment(start: 0, end: 4, text: "What a kick"), TranscriptSegment(start: 4, end: 8, text: "Huge")]
+        try await database.replaceTranscripts(videoID: id, transcriptionKey: "t", language: "en", isTranslation: false,
+                                              segments: rows, provider: "test", model: "test")
+        let turns = [0, 1].map { cluster in
+            var turn = SpeakerTurn(videoID: id, start: Double(cluster * 4), end: Double(cluster * 4 + 4), cluster: cluster, confidence: 1)
+            turn.resolvedSide = .offCamera
+            return turn
+        }
+        try await database.replaceSpeakerTurns(videoID: id, transcriptionKey: "t", turns: turns)
+        let joe = try await database.createPerson(name: "Joe")
+        try await database.nameVoice(videoID: id, transcriptionKey: "t", cluster: 0, person: joe)
+        let named = try await database.fetchSpeakerTurns(videoID: id, transcriptionKey: "t")
+        #expect(named.map(\.personKey) == [joe.key, nil] && named.first?.personName == "Joe")
+        #expect(named.allSatisfy { $0.resolvedSide == .offCamera })
+        let profile = VoiceProfile(personKey: joe.key, videoID: id, vector: [1, 0], windows: 5, correctionWindows: 5)
+        #expect(try await database.learnNamedVoice(profile, transcriptionKey: "t", clusters: [0]))
+        #expect(try await !database.learnNamedVoice(profile, transcriptionKey: "t", clusters: [0, 1]), "learned from a voice no longer called that")
+        try await database.nameVoice(videoID: id, transcriptionKey: "t", cluster: 0, person: nil)
+        #expect(try await database.fetchSpeakerTurns(videoID: id, transcriptionKey: "t").allSatisfy { $0.personKey == nil })
+        #expect(try await database.fetchVoiceProfiles(everyTranscript: true).isEmpty)
+
+        // Two voices given to Joe, one taken back: what both taught goes, and he is learned again from the other.
+        try await database.nameVoice(videoID: id, transcriptionKey: "t", cluster: 0, person: joe)
+        #expect(try await database.nameVoice(videoID: id, transcriptionKey: "t", cluster: 1, person: joe) == [joe.key])
+        #expect(try await database.learnNamedVoice(profile, transcriptionKey: "t", clusters: [0, 1]))
+        #expect(try await database.nameVoice(videoID: id, transcriptionKey: "t", cluster: 0, person: nil) == [joe.key])
+        #expect(try await database.fetchVoiceProfiles(everyTranscript: true).isEmpty)
+        #expect(try await !database.learnNamedVoice(profile, transcriptionKey: "t", clusters: [0, 1]))
+
+        // Someone on the roster keeps the side they were seen on; over a fight nobody is on screen.
+        try await database.replaceVideoPeople(videoID: id, entries: [(joe.id, 0, nil, nil)])
+        var seen = turns
+        seen[0].resolvedSide = .left
+        try await database.replaceSpeakerTurns(videoID: id, transcriptionKey: "t", turns: seen)
+        try await database.nameVoice(videoID: id, transcriptionKey: "t", cluster: 0, person: joe)
+        try await database.nameVoice(videoID: id, transcriptionKey: "t", cluster: 1, person: joe)
+        #expect(try await database.fetchSpeakerTurns(videoID: id, transcriptionKey: "t").map(\.resolvedSide) == [.left, .unknown])
+        try await database.nameVoice(videoID: id, transcriptionKey: "t", cluster: 0, person: nil)
+        #expect(try await database.fetchSpeakerTurns(videoID: id, transcriptionKey: "t").first?.resolvedSide == .left)
+        try await database.setVideoType(id: id, type: VideoType.fight.rawValue)
+        try await database.nameVoice(videoID: id, transcriptionKey: "t", cluster: 0, person: joe)
+        #expect(try await database.fetchSpeakerTurns(videoID: id, transcriptionKey: "t").first?.resolvedSide == .offCamera)
+    }
+
     @Test("voice profiles round-trip per video, leave the video being mapped out, and follow person merges and deletes")
     func voiceProfilesRoundTrip() async throws {
         let temp = try await TempDatabase()
@@ -998,6 +1071,40 @@ struct DatabaseTests {
         #expect(try await temp.database.fetchScenes(projectID: migrated.id).count == 2)
         projects = try await temp.database.fetchProjects()
         #expect(projects.first(where: { $0.id == secondProjectID })?.sourceCount == 1)
+    }
+
+    @Test("project cards draw only videos on this Mac and name the first source")
+    func projectCardMedia() async throws {
+        let temp = try await TempDatabase()
+        try await temp.database.ensureDefaultProject(profileName: "Fixture", legacyTimelineJSON: nil)
+        let raw = try SQLiteConnection(path: temp.path.path)
+        let folder = temp.path.deletingLastPathComponent()
+        // The first video never reached this Mac, the second was deleted.
+        try raw.execute("INSERT INTO videos (hash, filename, path) VALUES ('elsewhere', 'elsewhere.mov', '')")
+        let elsewhere = raw.lastInsertRowID
+        try raw.execute("INSERT INTO videos (hash, filename, path) VALUES ('gone', 'gone.mov', ?)",
+                        [.text(folder.appendingPathComponent("gone.mov").path)])
+        let gone = raw.lastInsertRowID
+        let present = folder.appendingPathComponent("here.mov")
+        try Data([0]).write(to: present)
+        try raw.execute("INSERT INTO videos (hash, filename, path) VALUES ('here', 'here.mov', ?)", [.text(present.path)])
+        let here = raw.lastInsertRowID
+        let mixed = try await temp.database.createProject(
+            profileName: "Fixture", name: "Same", videoIDs: [elsewhere, gone, here])
+        let remote = try await temp.database.createProject(
+            profileName: "Fixture", name: "Same", videoIDs: [elsewhere])
+        let empty = try await temp.database.createProject(profileName: "Fixture", name: "Empty")
+
+        let projects = try await temp.database.fetchProjects()
+        let cards = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
+        #expect(cards[mixed]?.thumbnailPaths == [present.path])
+        #expect(cards[mixed]?.sourceSummary == "elsewhere.mov + 2 more")
+        #expect(cards[remote]?.thumbnailPaths == [])
+        #expect(cards[remote]?.sourceSummary == "elsewhere.mov")
+        #expect(cards[empty]?.sourceSummary == "No videos yet")
+        let home = try #require(projects.first { $0.isHome })
+        #expect(home.thumbnailPaths == [present.path])
+        #expect(home.sourceNames.isEmpty)
     }
 
     @Test("deleting a project preserves media and outputs and can move its timelines to Home")

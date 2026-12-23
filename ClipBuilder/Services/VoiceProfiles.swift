@@ -38,6 +38,11 @@ nonisolated enum VoiceProfiles {
     /// of the runner-up.
     static let nameCosine = 0.45
     static let nameMargin = 0.1
+    /// Naming someone nobody saw in the video, and learning from a match,
+    /// both ask for a closer voice: there is no face to back it up.
+    static let sureCosine = 0.6
+    /// Windows a guessed (not border-taught) voice needs to be remembered.
+    static let blindWindows = 10
 
     struct Voice: Sendable, Equatable {
         var vector: [Double]
@@ -82,6 +87,33 @@ nonisolated enum VoiceProfiles {
                                 windows: enrollment.windowsPerSlot[tile.index] ?? 0,
                                 correctionWindows: enrollment.correctionWindowsPerSlot[tile.index] ?? 0)
         }
+    }
+
+    /// The new map's profiles over the ones the video already had: see
+    /// `Database.rememberVoices`. `authoritative`: learned from the picture
+    /// and every correction (`learned`), so it also replaces a voice taught by
+    /// hand, which may have been a mistake taken back since.
+    static func remembering(_ learned: [VoiceProfile], over stored: [VoiceProfile], people: Set<String>,
+                            authoritative: Bool = false) -> [VoiceProfile] {
+        let taught = stored.filter { $0.correctionWindows > 0 && people.contains($0.personKey) }
+        let fresh = learned.filter { profile in
+            authoritative || profile.correctionWindows > 0 || !taught.contains { $0.personKey == profile.personKey }
+        }
+        let kept = stored.filter { profile in
+            people.contains(profile.personKey) && !fresh.contains { $0.personKey == profile.personKey }
+        }
+        return fresh + kept
+    }
+
+    /// One voice's profile from its own windows; nil when too short to say
+    /// anything about it.
+    static func profile(personKey: String, videoID: Int64, windows: [SpeakerFeatures.Window], byHand: Bool,
+                        minimum: Int = 3) -> VoiceProfile? {
+        guard windows.count >= minimum, let first = windows.first else { return nil }
+        let vectors = windows.map { SpeakerClustering.normalized($0.vector) }
+        let mean = first.vector.indices.map { i in vectors.reduce(0) { $0 + $1[i] } / Double(vectors.count) }
+        return VoiceProfile(personKey: personKey, videoID: videoID, vector: SpeakerClustering.normalized(mean),
+                            windows: windows.count, correctionWindows: byHand ? windows.count : 0)
     }
 
     struct Naming: Sendable, Equatable {

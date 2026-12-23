@@ -93,6 +93,31 @@ struct TimelineSplitTests {
         #expect(split.at == 2.5)
     }
 
+    @Test("Split at the playhead cuts the selected clip, else the main clip there, exactly where playback stopped")
+    func splitAtPlayhead() throws {
+        let first = Fixtures.timelineClip(), second = Fixtures.timelineClip(startTime: 4)
+        let other = Fixtures.timelineClip(duration: 8, track: 1)
+        let model = ScriptFixtures.model(clips: [first, second, other])
+        #expect(model.playheadSplitTarget == nil)
+        model.playhead = 4
+        #expect(model.playheadSplitTarget?.uid == other.uid)
+        model.playhead = 5.5
+        #expect(model.playheadSplitTarget?.uid == second.uid)
+        model.focusedTrack = 1
+        #expect(model.playheadSplitTarget?.uid == other.uid)
+        // A selected clip the playhead is not in is left alone.
+        model.selection = .clip(first.uid)
+        #expect(model.playheadSplitTarget?.uid == other.uid)
+        model.selection = .clip(second.uid)
+        let grid = try model.splitAtPlayhead().get()
+        #expect(grid.head == second.uid && grid.at == 5.5 && model.selection == .clip(grid.tail))
+        #expect(model.clip(grid.head)?.precision == .ordinary)
+        model.playhead = 6.237
+        let exact = try model.splitAtPlayhead().get()
+        #expect(exact.head == grid.tail && abs(exact.at - 6.237) < 1e-9)
+        #expect(abs(model.totalDuration - 8) < 1e-9)
+    }
+
     @Test("Speech minimum is screen time through speed; rounded bounds are validated")
     func speedAndBounds() {
         let clip = Fixtures.timelineClip(speed: 2)

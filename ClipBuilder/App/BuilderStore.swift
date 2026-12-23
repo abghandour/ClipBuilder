@@ -2125,6 +2125,41 @@ final class BuilderTimelineModel {
                                        sourceStart: sourceStart, sourceCut: cut, sourceEnd: end))
     }
 
+    /// The clip a split at the playhead cuts: the selected one when the
+    /// playhead is inside it, else the main clip there, the track last
+    /// clicked first. Nil when nothing there can be cut.
+    var playheadSplitTarget: TimelineClip? {
+        let under = document.videoTrack.filter(canSplitAtPlayhead)
+        if case .clip(let uid) = selection, let selected = under.first(where: { $0.uid == uid }) { return selected }
+        return under.min { a, b in
+            func rank(_ clip: TimelineClip) -> (Int, Int, Int) {
+                (clip.isCutaway ? 1 : 0, clip.track == focusedTrack ? 0 : 1, clip.track)
+            }
+            return rank(a) < rank(b)
+        }
+    }
+
+    func canSplitAtPlayhead(_ clip: TimelineClip) -> Bool {
+        let minimum = TimelinePrecision.speech.minimumDuration
+        return !clip.bumper && clip.hold != true
+            && playhead - clip.startTime >= minimum && clip.startTime + clip.duration - playhead >= minimum
+    }
+
+    /// Cut the clip under the playhead in two and select the second half. The
+    /// cut lands on the playhead itself: playback stops between the ruler's
+    /// half seconds, and rounding there would cut away from the frame shown.
+    @discardableResult
+    func splitAtPlayhead() -> Result<ClipSplitResult, ClipEditFailure> {
+        guard let target = playheadSplitTarget else { return .failure(.notFound) }
+        let ordinary = TimelinePrecision.ordinary
+        let onGrid = target.precision == .ordinary && abs(ordinary.rounded(playhead) - playhead) < 1e-6
+            && playhead - target.startTime >= ordinary.minimumDuration
+            && target.startTime + target.duration - playhead >= ordinary.minimumDuration
+        let result = splitClip(target.uid, at: playhead, precision: onGrid ? .ordinary : .speech)
+        if case .success(let split) = result { selection = .clip(split.tail) }
+        return result
+    }
+
     /// A clip's video and resolved source start for cleanup cuts: a scene
     /// clip through its scene (an untrimmed one starts where the scene
     /// does), a file clip through `videoIDsByPath` (Library paths).

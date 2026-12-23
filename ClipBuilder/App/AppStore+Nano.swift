@@ -491,6 +491,7 @@ extension AppStore {
                       nano.videoID == video.id, nanoOverlayKey(videoID: video.id) == key else { return }
                 // Now remembered for this video: the step applies them.
                 nanoFillOverlayWords()
+                nanoTranslateTitle()
             }
         }
     }
@@ -736,29 +737,40 @@ extension AppStore {
     }
 
     /// Translates the title into each dub language that has none for these
-    /// words yet (`languages` nil: every dub of the reel). `force` asks again
-    /// even when remembered. Short calls, one per language; not an AppJob.
+    /// words yet (`languages` nil: every dub of the reel). Only the texts
+    /// without one are asked for, so corrected words stay; `force` asks for
+    /// all again. Short calls, one per language; not an AppJob.
     func nanoTranslateTitle(languages: [String]? = nil, force: Bool = false) {
         guard let video = nano.video, let file = nanoTitleTranslationsFile, nanoTranslatesTitle else { return }
         guard nanoFlushTitleTranslations() else { return }
         let originals = nanoTitleOriginals
-        let shownIndices = originals.indices.filter { !originals[$0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard !shownIndices.isEmpty else { return }
-        let shown = shownIndices.map { originals[$0] }
+        guard !DubOverlayTranslation.shownSlots(originals: originals).isEmpty else { return }
         nanoLoadTitleTranslations()
         let wanted = languages ?? nanoDubLanguages(nanoOptions(nano.settings, video: video), video: video)
         let generation = profileGeneration
         let ai = ai
-        for language in wanted where !nano.translatingTitle.contains(language) {
-            let known = DubOverlayTranslation.remembered(texts: originals, language: language, in: nano.titleTranslations) != nil
-            guard force || !known else { continue }
+        for language in wanted {
+            let slots = force ? DubOverlayTranslation.shownSlots(originals: originals)
+                : DubOverlayTranslation.missingSlots(texts: originals, language: language, in: nano.titleTranslations)
+            guard !slots.isEmpty else { continue }
+            // Still translating the words before these: these follow.
+            guard !nano.translatingTitle.contains(language) else {
+                nano.retranslateTitle.insert(language)
+                continue
+            }
+            let shown = slots.map { originals[$0] }
             let name = DubLanguageChoices.languageName(language)
             nano.translatingTitle.insert(language)
             nanoLog("Title: translating into \(name)…")
             Task {
-                defer { if generation == profileGeneration { nano.translatingTitle.remove(language) } }
+                defer {
+                    if generation == profileGeneration {
+                        nano.translatingTitle.remove(language)
+                        if nano.retranslateTitle.remove(language) != nil { nanoTranslateTitle() }
+                    }
+                }
                 do {
-                    let reply = try await ai.call(prompt: DubOverlayTranslation.prompt(texts: shown, language: language),
+                    let reply = try await ai.call(prompt: DubOverlayTranslation.prompt(texts: shown, language: language, whole: originals),
                                                   task: .translate, timeout: 60, maximumAttempts: 2,
                                                   log: { line in Task { @MainActor in self.nanoLog("Translate AI: \(line)") } })
                     guard let translated = DubOverlayTranslation.parse(reply.text, count: shown.count) else {

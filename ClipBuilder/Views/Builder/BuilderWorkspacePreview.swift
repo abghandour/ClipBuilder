@@ -75,12 +75,25 @@ struct BuilderPreviewControls: View {
     @AppStorage(PlaybackSpeed.key) private var speed = 1.0
     /// Narrow timeline pane: the Preview and Replay buttons show icons only.
     var compact = false
+    /// Narrower still: the monitor's own effects note stands in for the badge.
+    var tight = false
 
     var body: some View {
         let model = store.builder
         let seconds = Int(AppStore.exactPreviewWindow)
         let renderingForUser = store.isBuilderPreviewRendering && store.builderPreview == nil && store.builderPreviewWindow != nil
+        let live = model.livePreview.player != nil || model.livePreview.preparing
         HStack(spacing: Theme.spaceS) {
+            // The final preview brings its own Stop.
+            if !renderingForUser, store.builderPreview == nil {
+                Button(live ? "Stop" : "Play", systemImage: live ? "stop.fill" : "play.fill",
+                       action: store.toggleBuilderPlayback)
+                    .labelStyle(TimelineControlLabelStyle(compact: compact))
+                    .fixedSize()
+                    .disabled(model.document.videoTrack.isEmpty)
+                    .help(live ? "Stop (Space)"
+                          : "Play the timeline from the playhead without rendering: a fast approximation of the final video (Space)")
+            }
             if renderingForUser {
                 Label("Rendering \(seconds) s…", systemImage: "hourglass")
                     .font(.caption.weight(.semibold))
@@ -95,7 +108,7 @@ struct BuilderPreviewControls: View {
                     .lineLimit(1)
                 Button("Stop", systemImage: "stop.fill") { store.stopBuilderPreview() }
             } else {
-                if model.document.hasAnyEffect {
+                if model.document.hasAnyEffect, !tight {
                     LooksPreviewBadge(inline: true)
                 }
                 if store.builderPreviewLastPlayed != nil {
@@ -103,28 +116,17 @@ struct BuilderPreviewControls: View {
                         .labelStyle(TimelineControlLabelStyle(compact: compact))
                         .help("Play the last preview run again from where it started")
                 }
-                Button("Preview \(seconds) s", systemImage: "play.fill") { store.startBuilderPreview() }
+                Button("Preview \(seconds) s", systemImage: "play.rectangle.fill") { store.startBuilderPreview() }
                     .labelStyle(TimelineControlLabelStyle(compact: compact))
                     .buttonStyle(.borderedProminent)
                     .disabled(store.isBuilderRendering || model.document.videoTrack.isEmpty)
                     .help(store.isBuilderRendering
                           ? "Wait for the render to Exports to finish."
-                          : "Render \(seconds) seconds of the final video from the playhead and play it in the monitor. Cached slices play at once. Nothing is added to the Library.")
+                          : "Render \(seconds) seconds of the final video from the playhead and play it in the monitor. Cached slices play at once. Nothing is added to Exports.")
             }
             PlaybackSpeedControl(rate: $speed)
             if model.document.dubLines?.isEmpty == false {
                 BuilderDubToggle()
-                if model.livePreview.player != nil || model.livePreview.preparing {
-                    Button("Stop live", systemImage: "stop.fill") { model.livePreview.stop() }
-                        .lineLimit(1).fixedSize()
-                } else {
-                    Button("Live", systemImage: "play.fill") {
-                        model.livePreview.start(store: store)
-                    }
-                    .lineLimit(1).fixedSize()
-                    .disabled(model.document.videoTrack.isEmpty)
-                    .help("Play the fast approximation, including the dub, without rendering")
-                }
             }
         }
         .onChange(of: speed) { _, speed in model.livePreview.player?.setReviewSpeed(speed) }

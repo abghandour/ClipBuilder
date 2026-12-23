@@ -46,7 +46,7 @@ nonisolated struct SpeakerSpotlight: Equatable, Sendable {
             switch side {
             case .left: return SpeakerSpotlight(x: 0, y: 0, w: seam, h: 1, label: label)
             case .right: return SpeakerSpotlight(x: seam, y: 0, w: 1 - seam, h: 1, label: label)
-            case .full, .unknown: return nil
+            case .full, .unknown, .offCamera: return nil
             }
         }
         return nil

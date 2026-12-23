@@ -31,6 +31,13 @@ nonisolated enum DubRenderWindow {
     static func clock(document: TimelineDocument, window: TimelineDocument,
                       scenes: [SceneRecord], camera: String, lower: Double) -> RenderClock {
         guard document.dubLines?.isEmpty == false else { return .identity }
+        return assemblyClock(document: document, window: window, scenes: scenes, camera: camera, lower: lower)
+    }
+
+    /// Timeline seconds to seconds of the finished file, predicted from the
+    /// document alone: joins overlap their neighbours.
+    static func assemblyClock(document: TimelineDocument, window: TimelineDocument,
+                              scenes: [SceneRecord], camera: String, lower: Double) -> RenderClock {
         // A window can remove every hold (or even the bumper). Its full-clock
         // prediction must still use the original document's assembly policy.
         let frameBounded = MultitrackRenderer.usesFrameBoundedBumpers(document, transitions: [])

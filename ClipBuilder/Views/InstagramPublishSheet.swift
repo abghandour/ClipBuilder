@@ -87,12 +87,18 @@ struct InstagramPublishSheet: View {
             Divider()
 
             HStack(alignment: .top, spacing: 16) {
-                VideoThumbnail(url: video.url, time: min(0.5, video.duration / 2))
-                    .aspectRatio(9 / 16, contentMode: .fit)
-                    .frame(width: 160)
-                    .overlay(alignment: .bottomTrailing) {
-                        DurationBadge(seconds: video.duration)
-                    }
+                VStack(alignment: .leading, spacing: 6) {
+                    VideoThumbnail(url: video.url, time: video.coverTime ?? 0)
+                        .aspectRatio(9 / 16, contentMode: .fit)
+                        .frame(width: 160)
+                        .overlay(alignment: .bottomTrailing) {
+                            DurationBadge(seconds: video.duration)
+                        }
+                    Text(video.coverTime == nil ? "Cover: the first frame. Choose one with Pick Cover Frame on the export."
+                         : "Cover: the frame you chose.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .frame(width: 160, alignment: .leading)
+                }
 
                 VStack(alignment: .leading, spacing: 10) {
                     if !connected, store.settings.instagram.isGraphConnected {

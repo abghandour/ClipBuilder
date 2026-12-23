@@ -26,6 +26,11 @@ struct ProjectsHomeView: View {
         }
     }
 
+    private var projectTally: String {
+        let archived = store.projects.count(where: \.archived)
+        return "\(store.projects.count - archived) active" + (archived > 0 ? ", \(archived) archived" : "")
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Theme.spaceXL) {
@@ -75,7 +80,12 @@ struct ProjectsHomeView: View {
             }
             .padding(Theme.spaceL)
         }
-        .screenTitle("Projects", subtitle: "\(store.projects.count(where: { !$0.archived })) active, \(store.projects.count(where: \.archived)) archived")
+        .overlay {
+            if !searchText.isEmpty, activeProjects.isEmpty, archivedProjects.isEmpty {
+                ContentUnavailableView.search(text: searchText)
+            }
+        }
+        .screenTitle("Projects", subtitle: projectTally)
         .askAI(ProjectsAssistant())
         .onAssistantCommand("projects.") { command in
             switch command.actionID {
@@ -88,10 +98,13 @@ struct ProjectsHomeView: View {
         }
         .searchable(text: $searchText, prompt: "Search projects")
         .toolbar {
+            // Its own bubble: next to Ask AI the two read as one control.
+            ToolbarSpacer(.fixed, placement: .primaryAction)
             ToolbarItem(placement: .primaryAction) {
                 Button(action: beginNewProject) {
                     ToolbarBubbleLabel(text: "New Project", systemImage: "plus")
                 }
+                .buttonStyle(.borderedProminent)
                 .help("Create a project for a set of source videos")
             }
         }
@@ -154,11 +167,11 @@ struct ProjectsHomeView: View {
     private var deleteMessage: String {
         let count = deleteTarget?.timelineCount ?? 0
         if count == 0 {
-            return "Source files, scenes, analysis, and outputs stay in Home."
+            return "Source files, scenes, analysis, and exports stay in Home."
         }
         let timelineLabel = count == 1 ? "timeline" : "timelines"
         return "Deleting this project deletes \(count) \(timelineLabel). "
-            + "Source files, scenes, analysis, and outputs stay in Home."
+            + "Source files, scenes, analysis, and exports stay in Home."
     }
 
     private func performDelete(moveTimelinesToHome: Bool) {

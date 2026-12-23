@@ -23,7 +23,7 @@ extension WizardView {
             }
             .formDependent()
             .lineLimit(1).fixedSize(horizontal: false, vertical: true)
-            FormCaption("The critic can request a better version until it approves or the attempt limit is reached. Every version is kept in the Library.")
+            FormCaption("The critic can request a better version until it approves or the attempt limit is reached. Every version is kept in Exports.")
                 .formDependent()
         }
         if WizardFormPlan.showsCriticBriefControls(outcome: workflow) { CriticBriefControls() }

@@ -35,7 +35,7 @@ struct HookVariantReadout: View {
                 .foregroundStyle(.secondary)
 
             if rows.isEmpty {
-                Text("These renders are no longer in the Library.")
+                Text("These renders are no longer in Exports.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {

@@ -661,6 +661,20 @@ extension AppStore {
         }
     }
 
+    /// Space and the Play button: stops whatever the monitor is playing or
+    /// preparing, else plays the timeline live from the playhead, or from the
+    /// start when the playhead is at the end.
+    func toggleBuilderPlayback() {
+        if builderPreview != nil || builderPreviewWindow != nil {
+            stopBuilderPreview()
+        } else if builder.livePreview.player != nil || builder.livePreview.preparing {
+            builder.livePreview.stop()
+        } else if !builder.document.videoTrack.isEmpty {
+            if builder.playhead >= builder.totalDuration - 0.05 { builder.playhead = 0 }
+            builder.livePreview.start(store: self)
+        }
+    }
+
     /// Plays the last run again from where it started (cached, so instant).
     func replayBuilderPreview() {
         guard let range = builderPreviewLastPlayed else { return }

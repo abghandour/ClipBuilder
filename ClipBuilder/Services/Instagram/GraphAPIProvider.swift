@@ -457,8 +457,9 @@ nonisolated struct GraphAPIProvider: InstagramProvider {
     /// publishing API's resumable upload — no public hosting needed:
     /// create a REELS container, POST the bytes to rupload.facebook.com,
     /// poll the container until Instagram finishes processing, then publish.
-    /// Requires the token to carry instagram_content_publish.
-    func publishReel(username: String?, file: URL, caption: String, shareToFeed: Bool,
+    /// Requires the token to carry instagram_content_publish. `coverTime` is
+    /// the frame shown as the cover, in seconds; nil leaves Instagram's own.
+    func publishReel(username: String?, file: URL, caption: String, shareToFeed: Bool, coverTime: Double? = nil,
                      log: @escaping @Sendable (String) -> Void) async throws -> PublishedReel {
         let userID: String
         if let igUserID, !igUserID.isEmpty {
@@ -474,12 +475,15 @@ nonisolated struct GraphAPIProvider: InstagramProvider {
 
         // PLAN-VERIFY: Instagram Login supports this same resumable container/upload/publish sequence.
         log("Creating the reel container…")
-        let container = try await postJSON("\(userID)/media", form: [
+        var form = [
             "media_type": "REELS",
             "upload_type": "resumable",
             "caption": caption,
             "share_to_feed": shareToFeed ? "true" : "false",
-        ])
+        ]
+        // Milliseconds into the reel.
+        if let coverTime, coverTime.isFinite, coverTime >= 0 { form["thumb_offset"] = String(Int((coverTime * 1000).rounded())) }
+        let container = try await postJSON("\(userID)/media", form: form)
         guard let containerID = container["id"] as? String else {
             throw InstagramError.parseFailed("The media container response had no id")
         }

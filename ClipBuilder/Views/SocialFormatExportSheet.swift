@@ -1,31 +1,55 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Every way a finished reel leaves the app besides publishing: other
+/// shapes, its subtitles, and stills. What is ticked goes to one folder in
+/// one background run.
 struct SocialFormatExportSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let video: GeneratedVideoRecord
 
+    @State private var shapes: Set<SocialExportPlan.Shape> = Set(SocialExportPlan.Shape.allCases)
+    @State private var subtitles: Set<ReelSubtitles.Format> = []
+    @State private var stills = false
+
+    private var count: Int { shapes.count + subtitles.count + (stills ? 1 : 0) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Export Instagram Formats").font(.headline)
-            Text(video.filename).foregroundStyle(.secondary)
+            Text("Export Other Formats").font(.headline)
+            Text(video.filename).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             GroupBox("Video") {
-                VStack(alignment: .leading, spacing: 10) {
-                    Button("Story · 9:16", action: { exportVideo(.portrait1080, suffix: "story") })
-                    Button("Feed Post · 1:1", action: { exportVideo(.square1080, suffix: "feed-square") })
-                    Button("Feed Post · 4:5", action: { exportVideo(.feedPortrait1080, suffix: "feed-portrait") })
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(SocialExportPlan.Shape.allCases) { shape in
+                        Toggle(shape.label, isOn: membership(shape, in: $shapes))
+                    }
+                    Text("The finished picture is scaled and cropped to fill each shape.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            GroupBox("Subtitles") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("SRT, for YouTube, Facebook and editors", isOn: membership(.srt, in: $subtitles))
+                    Toggle("WebVTT, for websites", isOn: membership(.vtt, in: $subtitles))
+                    Text("What is said in this reel, timed to its cuts, in the words the transcript has now.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             GroupBox("Carousel") {
-                Button(
-                    "Export 5 Best-frame Stills…", systemImage: "rectangle.stack",
-                    action: exportCarousel)
+                Toggle("5 stills, square", isOn: $stills)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
                 Spacer()
-                Button("Done", action: dismiss.callAsFunction)
+                Button("Cancel", role: .cancel, action: dismiss.callAsFunction)
+                    .keyboardShortcut(.cancelAction)
+                Button(count <= 1 ? "Export…" : "Export \(count) Formats…", action: export)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(count == 0)
+                    .help(count == 0 ? "Tick at least one format" : "Choose a folder; the export runs in the background")
             }
         }
         .padding(Theme.spaceL)
@@ -34,43 +58,20 @@ struct SocialFormatExportSheet: View {
         .appJobSetupPresentation()
     }
 
-    private func exportVideo(_ preset: RenderPreset, suffix: String) {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.mpeg4Movie]
-        panel.nameFieldStringValue = "\(video.url.deletingPathExtension().lastPathComponent)-\(suffix).mp4"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let store = store
-        let video = video
-        var settings = store.activeProfile.defaultRenderSettings
-        settings.preset = preset
-        let renderSettings = settings
-        store.jobs.start(.socialExport, title: "Export \(preset.label)",
-                         project: store.activeProject, profileGeneration: store.profileGeneration) { log in
-            log("Exporting \(video.filename)…")
-            try await SocialFormatExporter().exportVideo(source: video.url, settings: renderSettings, destination: url)
-            return .socialExport(urls: [url])
-        }
-        dismiss()
+    private func membership<Value: Hashable>(_ value: Value, in set: Binding<Set<Value>>) -> Binding<Bool> {
+        Binding(get: { set.wrappedValue.contains(value) },
+                set: { if $0 { set.wrappedValue.insert(value) } else { set.wrappedValue.remove(value) } })
     }
 
-    private func exportCarousel() {
+    private func export() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "Export Here"
-        guard panel.runModal() == .OK, let root = panel.url else { return }
-        let folder = root.appending(
-            path: "\(video.url.deletingPathExtension().lastPathComponent)-carousel",
-            directoryHint: .isDirectory)
-        let store = store
-        let video = video
-        store.jobs.start(.socialExport, title: "Export Carousel — \(video.filename)",
-                         project: store.activeProject, profileGeneration: store.profileGeneration) { log in
-            log("Extracting carousel frames…")
-            let files = try await SocialFormatExporter().exportCarousel(source: video.url, duration: video.duration, directory: folder)
-            return .socialExport(urls: files)
-        }
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        store.exportFormats(of: video, shapes: SocialExportPlan.Shape.allCases.filter(shapes.contains),
+                            subtitles: ReelSubtitles.Format.allCases.filter(subtitles.contains), stills: stills, to: folder)
         dismiss()
     }
 }

@@ -15,6 +15,15 @@ nonisolated enum WizardMode: String, CaseIterable, Sendable {
         }
     }
 
+    /// When to pick this one, in a line.
+    var summary: String {
+        switch self {
+        case .nano: "One video, step by step: pick the lines you want and get that reel."
+        case .express: "One video and a few choices; AI picks the moments."
+        case .full: "Many videos and every setting, for batches and recipes."
+        }
+    }
+
     var systemImage: String {
         switch self {
         case .nano: "sparkles"

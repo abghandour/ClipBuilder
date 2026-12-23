@@ -33,7 +33,16 @@ nonisolated final class InstagramTestTransport: @unchecked Sendable {
     }
 
     func respond(to request: URLRequest) throws -> Data {
-        recorded.withLock { $0.append(request) }
+        // URLSession hands a protocol the body as a stream; keep it readable.
+        var request = request
+        if request.httpBody == nil, let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var body = Data(), buffer = [UInt8](repeating: 0, count: 4096)
+            while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 { body.append(contentsOf: buffer[..<count]) }
+            request.httpBody = body
+        }
+        recorded.withLock { [request] in $0.append(request) }
         let rawPath = request.url?.path ?? ""
         let path = rawPath.hasPrefix("/v23.0/")
             ? String(rawPath.dropFirst("/v23.0/".count))

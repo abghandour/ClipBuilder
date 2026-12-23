@@ -142,7 +142,7 @@ extension WizardView {
             await store.refreshWizardSelections()
         }
         .onChange(of: store.wizardLookRevision) { _, _ in open(.settings) }
-        .confirmationDialog("Delete this selection and its takes? Rendered outputs are kept.",
+        .confirmationDialog("Delete this selection and its takes? Exports are kept.",
             isPresented: Binding(get: { deletingSelection != nil }, set: { if !$0 { deletingSelection = nil } })) {
             Button("Delete Selection", role: .destructive) {
                 if let selection = deletingSelection { store.deleteWizardSelection(selection.id) }

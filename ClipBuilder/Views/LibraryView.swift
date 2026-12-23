@@ -19,7 +19,6 @@ struct LibraryView: View {
     @State private var playing: GeneratedVideoRecord?
     @State private var deleting: GeneratedVideoRecord?
     @State private var reviewTarget: GeneratedVideoRecord?
-    @State private var builderTarget: GeneratedVideoRecord?
     @State private var publishTarget: GeneratedVideoRecord?
     @State private var coverTarget: GeneratedVideoRecord?
     @State private var formatExportTarget: GeneratedVideoRecord?
@@ -65,7 +64,7 @@ struct LibraryView: View {
                 ToolbarItem {
                     DriveMediaMenu(media: sorted.filter { driveSelection.contains($0.id) }.map(\.driveMedia))
                         .disabled(driveSelection.isEmpty)
-                        .help("Select outputs using More or the context menu, then upload the selection")
+                        .help("Select exports using More or the context menu, then upload the selection")
                 }
                 ToolbarItem {
                     // A named menu instead of a bare Picker — the toolbar showed
@@ -88,7 +87,7 @@ struct LibraryView: View {
                         ToolbarBubbleLabel(text: "Sort: \((SortOrder(rawValue: store.outputsSort) ?? .newest).rawValue)",
                                            systemImage: "arrow.up.arrow.down")
                     }
-                    .help("Order the library's videos")
+                    .help("Order the exports")
                 }
             }
         }
@@ -144,16 +143,16 @@ struct LibraryView: View {
                     for version in versions { store.deleteGeneratedVideo(version, removeFile: true) }
                     self.deleting = nil
                 }
-                Button("Remove \(name) from Library Only") {
+                Button("Remove \(name) from Exports Only") {
                     store.deleteGeneratedVideo(deleting, removeFile: false)
                     self.deleting = nil
                 }
             } else {
-                Button("Remove from Library and Delete File", role: .destructive) {
+                Button("Remove from Exports and Delete File", role: .destructive) {
                     if let deleting { store.deleteGeneratedVideo(deleting, removeFile: true) }
                     deleting = nil
                 }
-                Button("Remove from Library Only") {
+                Button("Remove from Exports Only") {
                     if let deleting { store.deleteGeneratedVideo(deleting, removeFile: false) }
                     deleting = nil
                 }
@@ -164,18 +163,6 @@ struct LibraryView: View {
             if versions.count > 1 {
                 Text("This reel has \(versions.count) language versions (\(versions.map(OutputLanguageGroups.chip).joined(separator: " · "))). Delete only the one shown on the card, or all of them with their files.")
             }
-        }
-        .confirmationDialog(
-            "Replace the current timeline?",
-            isPresented: Binding(get: { builderTarget != nil }, set: { if !$0 { builderTarget = nil } })
-        ) {
-            Button("Replace Timeline") {
-                if let builderTarget { store.openInBuilder(builderTarget) }
-                builderTarget = nil
-            }
-            Button("Cancel", role: .cancel) { builderTarget = nil }
-        } message: {
-            Text("The Builder already has clips on its timeline. Opening \(builderTarget?.filename ?? "this video") replaces them. You can undo this with ⌘Z.")
         }
     }
 
@@ -248,8 +235,8 @@ struct LibraryView: View {
         case "exports.cover":
             coverTarget = video(targets.cover, "Every video in \(folderName) has a cover frame.") ?? coverTarget
         case "exports.review": reviewTarget = video(targets.review, empty) ?? reviewTarget
-        case "exports.flags": if let video = video(targets.flagged, "No video in \(folderName) has review flags.") { openInBuilder(video) }
-        case "exports.builder": if let video = video(targets.newest, empty) { openInBuilder(video) }
+        case "exports.flags": if let video = video(targets.flagged, "No video in \(folderName) has review flags.") { store.openInBuilder(video) }
+        case "exports.builder": if let video = video(targets.newest, empty) { store.openInBuilder(video) }
         case "exports.hooks.compare":
             hookTarget = video(targets.hooks, "No video in \(folderName) has a hook comparison.") ?? hookTarget
         case "exports.text":
@@ -297,11 +284,11 @@ struct LibraryView: View {
 
     @ViewBuilder private var outputGrid: some View {
         if store.generatedVideos.isEmpty {
-            ContentUnavailableView("No Generated Videos", systemImage: "film.stack",
+            ContentUnavailableView("No Exports Yet", systemImage: "film.stack",
                 description: Text("Finished videos from the AI Wizard and Builder will appear here."))
         } else if sorted.isEmpty {
             ContentUnavailableView("No videos in this folder", systemImage: "folder",
-                description: Text(selectedFolder == "favorites" ? "Use the heart on a video to add it to Favorites." : "Choose another folder to browse your outputs."))
+                description: Text(selectedFolder == "favorites" ? "Use the heart on a video to add it to Favorites." : "Choose another folder to browse your exports."))
         } else {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: Theme.spaceM, alignment: .top)], spacing: Theme.spaceM) {
@@ -332,19 +319,11 @@ struct LibraryView: View {
         }
     }
 
-    private func openInBuilder(_ video: GeneratedVideoRecord) {
-        if store.builder.document.videoTrack.isEmpty {
-            store.openInBuilder(video)
-        } else {
-            builderTarget = video
-        }
-    }
-
     /// "N to review": opens the video in the Builder, whose inspector lists
     /// the flagged moments with Jump buttons.
     private func reviewBadge(_ video: GeneratedVideoRecord, count: Int) -> some View {
         Button {
-            openInBuilder(video)
+            store.openInBuilder(video)
         } label: {
             Label("\(count) to review", systemImage: "flag.fill")
                 .font(.caption)
@@ -514,8 +493,8 @@ struct LibraryView: View {
                           : "The file is not on this Mac — download it from the Drive menu to share it")
                 Menu("More", systemImage: "ellipsis") {
                     driveSelectionAction(video)
-                    Button("Open in Builder", systemImage: "timeline.selection") {
-                        openInBuilder(video)
+                    Button("Open in Builder", systemImage: "hammer") {
+                        store.openInBuilder(video)
                     }
                     Button("Pick Cover Frame…", systemImage: "rectangle.on.rectangle") {
                         coverTarget = video
@@ -526,7 +505,7 @@ struct LibraryView: View {
                     Button("Publish to Instagram…", systemImage: "paperplane") {
                         publishTarget = video
                     }
-                    Button("Export Story, Feed or Carousel…", systemImage: "rectangle.stack") {
+                    Button("Export Other Formats or Subtitles…", systemImage: "rectangle.stack") {
                         formatExportTarget = video
                     }
                     if !video.caption.isEmpty {
@@ -572,7 +551,7 @@ struct LibraryView: View {
             driveSelectionAction(video)
             if video.driveFileID != nil { DriveMediaMenu(media: [video.driveMedia]) }
             Button("Open in Builder") {
-                openInBuilder(video)
+                store.openInBuilder(video)
             }
             Button("Pick Cover Frame…") {
                 coverTarget = video
@@ -580,7 +559,7 @@ struct LibraryView: View {
             Button("Publish to Instagram…") {
                 publishTarget = video
             }
-            Button("Export Story, Feed or Carousel…") {
+            Button("Export Other Formats or Subtitles…") {
                 formatExportTarget = video
             }
             Button("Show in Finder") {

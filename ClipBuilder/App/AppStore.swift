@@ -720,6 +720,19 @@ final class AppStore {
     var analysisStepBatch: AnalysisStepBatch?
     /// Presents the Training Guide sheet from the main window (Help menu).
     var showTrainingGuide = false
+    /// First-run setup (docs/First-Run-Setup-Plan.md), and the AI tool it asked to sign in to.
+    var showSetup = false
+    var setupSignIn: String?
+    /// Setup closed for a sign-in sheet and opens again once that is gone.
+    var setupReturns = false
+
+    /// After a sign-in sheet has closed: a sheet asked for while another is
+    /// still closing may never appear.
+    func returnToSetup() {
+        guard setupReturns, antigravitySignIn == nil, providerSignIn == nil else { return }
+        setupReturns = false
+        showSetup = true
+    }
     /// File ▸ Export Resources… / Import Resources… sheets.
     var showResourceExport = false
     var resourceImportURL: URL?
@@ -2524,6 +2537,7 @@ final class AppStore {
         let username = account.username
         let result = try await instagram.publishReel(file: video.url, caption: caption,
                                                      shareToFeed: shareToFeed,
+                                                     coverTime: video.coverTime.map { min($0, max(0, video.duration - 0.1)) },
                                                      account: username, settings: settings.instagram, log: log)
         if let database {
             try? await database.markGeneratedVideoPublished(id: video.id,

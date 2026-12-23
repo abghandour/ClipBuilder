@@ -1140,7 +1140,7 @@ extension AppStore {
             // An interview is always mapped (its layout and turns too), as
             // before; other footage when it has people whose voices lack names.
             if video.type != .interview {
-                guard try await !database.fetchVideoPeople(videoID: video.id).isEmpty,
+                guard try await video.type?.voicesAreCommentary == true || !database.fetchVideoPeople(videoID: video.id).isEmpty,
                       SpeakerClusterNaming.transcriptNeedsMap(
                         remade: false, summary: try await database.speakerNamingSummaries()[video.id]) else { return }
             }

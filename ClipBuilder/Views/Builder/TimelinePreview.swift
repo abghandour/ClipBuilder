@@ -711,7 +711,7 @@ struct TimelinePreviewSheet: View {
                     LooksPreviewBadge()
                 }
                 Text(mode == .exact
-                     ? "\(Int(AppStore.exactPreviewWindow)) seconds of the final render from \(renderedWindow.lowerBound.timecode): framing, captions, transitions, music, and overlays. Nothing is added to the Library."
+                     ? "\(Int(AppStore.exactPreviewWindow)) seconds of the final render from \(renderedWindow.lowerBound.timecode): framing, captions, transitions, music, and overlays. Nothing is added to Exports."
                      : store.isBuilderPreviewRendering
                         ? "Rendering \(Int(AppStore.exactPreviewWindow)) s of final footage from \(renderedWindow.lowerBound.timecode)… Fast Preview plays meanwhile."
                         : "Fast Preview skips framing, captions, text, transitions, and overlay templates.")
@@ -744,7 +744,7 @@ struct TimelinePreviewSheet: View {
                 .disabled(store.isBuilderPreviewRendering || store.isBuilderRendering)
                 .help(store.isBuilderRendering
                       ? "Wait for the render to Exports to finish."
-                      : "Render \(Int(AppStore.exactPreviewWindow)) seconds of the final video from the playhead into a temporary file. Nothing is added to the Library.")
+                      : "Render \(Int(AppStore.exactPreviewWindow)) seconds of the final video from the playhead into a temporary file. Nothing is added to Exports.")
                 Button("Done") { dismiss() }
                     .controlSize(.small)
                     .keyboardShortcut(.defaultAction)

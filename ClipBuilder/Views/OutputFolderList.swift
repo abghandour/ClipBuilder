@@ -37,7 +37,7 @@ struct OutputFolderList: View {
             .lineLimit(1)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .help("Show the smart folders, or the outputs grouped by date, source or batch")
+            .help("Show the smart folders, or the exports grouped by date, source or batch")
             Divider()
             List(selection: $selection) {
                 ForEach(folders.filter { $0.section == section }) { folder in
@@ -52,7 +52,7 @@ struct OutputFolderList: View {
                 }
             }
             .listStyle(.sidebar)
-            .accessibilityLabel("\(section.rawValue) output folders")
+            .accessibilityLabel("\(section.rawValue) export folders")
         }
         .onChange(of: folders.map(\.id), initial: true) { revealSelectedFolder() }
     }

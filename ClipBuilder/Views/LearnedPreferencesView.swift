@@ -342,7 +342,7 @@ struct LearnedPreferencesView: View {
         switch step {
         case .houseStyle: ("Write", { fieldEdit = .houseStyle })
         case .tasteRubric: ("Write", { fieldEdit = .rubric })
-        case .reviews: ("Open Library", { if store.activeProjectID != nil { store.selectedSection = .library } })
+        case .reviews: ("Open Exports", { if store.activeProjectID != nil { store.selectedSection = .library } })
         case .rules: ("Show Lessons", { expanded.insert(.lessons) })
         case .insights: ("Open Instagram settings", { openSettingsTab("instagram") })
         case .people: ("Open People", { if store.activeProjectID != nil { store.selectedSection = .people } })

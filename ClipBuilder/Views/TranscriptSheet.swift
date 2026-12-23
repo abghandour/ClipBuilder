@@ -120,6 +120,8 @@ struct TranscriptSheet: View {
         var label: String
         /// The line whose ▶ started it (nil for a tag's scene).
         var rowID: Int64?
+        /// The unnamed voice whose sample this is.
+        var voice: Int?
     }
     /// One player for the whole sheet, shown in the right panel: a line's
     /// play button (or a tag chip) seeks it to the range and a boundary
@@ -141,6 +143,17 @@ struct TranscriptSheet: View {
     @State private var hasRecut = false
     /// What the last Re-cut did, shown briefly under the header.
     @State private var recutNote: String?
+    /// The lines waiting for a person from the face finder, opened at a line's speaker.
+    @State private var findingSpeaker: SpeakerSearch?
+
+    private struct SpeakerSearch: Equatable {
+        var rowID: Int64
+        var lines: [Int64]
+        var title: String
+    }
+    /// Voices nobody on screen owns, with or without a name.
+    @State private var unseenVoices: [UnseenVoices.Voice] = []
+    /// The voice whose sample is playing.
     private var mappingJob: AppJob? { store.jobs.latest(.mapSpeakers, subjectID: String(video.id)) }
     /// True until the job's task has really ended: Stop marks the job
     /// cancelled at once, while its last writes may still be landing.
@@ -1463,6 +1476,7 @@ struct TranscriptSheet: View {
         VStack(alignment: .leading, spacing: 6) {
             coverageControls
             statusStrip
+            voicesStrip
             proofreadStrip
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1633,6 +1647,44 @@ struct TranscriptSheet: View {
         }
     }
 
+    @ViewBuilder
+    private var voicesStrip: some View {
+        if !unseenVoices.isEmpty, !isMappingSpeakers, let key = editedSetKey {
+            UnseenVoicesStrip(voices: unseenVoices, people: store.people.filter { !$0.hidden && !$0.name.isEmpty } + store.people.filter { !$0.hidden && $0.name.isEmpty },
+                              playing: playing?.voice,
+                              onPlay: { voice in Task { await playVoice(voice) } },
+                              onPick: { voice, person in nameVoice(voice, person, key: key) },
+                              onNewPerson: { voice, name in
+                                  Task {
+                                      guard let person = await store.createPerson(named: name) else { return }
+                                      nameVoice(voice, person, key: key)
+                                  }
+                              })
+                .disabled(hasChanges || editMode || isSaving)
+                .help(hasChanges || editMode ? "Apply or discard your edits first" : "")
+        }
+    }
+
+    private func nameVoice(_ voice: UnseenVoices.Voice, _ person: PersonRecord?, key: String) {
+        Task {
+            guard await store.nameVoice(video: video, transcriptionKey: key, cluster: voice.cluster, person: person) else { return }
+            recutNote = person.map { "\(voice.label) is \($0.displayName). The voice is being learned for other videos." }
+                ?? "\(voice.label) has no name again."
+            await load()
+        }
+    }
+
+    private func playVoice(_ voice: UnseenVoices.Voice) async {
+        if playing?.voice == voice.cluster {
+            stopPlayback(releasePlayer: false)
+            return
+        }
+        guard !playbackUnavailable else { return }
+        // The row under it keeps the panel and the list in step.
+        let row = rows.first { !$0.isTranslation && $0.endTime > voice.sample.lowerBound && $0.startTime < voice.sample.upperBound }
+        await play(start: voice.sample.lowerBound, end: voice.sample.upperBound, label: voice.label, rowID: row?.id ?? -1, voice: voice.cluster)
+    }
+
     /// One line: play, then who / when / tags and the line's state, then
     /// the text column, which holds text only (the spoken line and its
     /// translations, each behind its language code).
@@ -1677,12 +1729,18 @@ struct TranscriptSheet: View {
                 if !continuation {
                     speakerMenu(row, quiet: repeatedSpeaker && !grouped)
                         .disabled(isSaving || isMappingSpeakers)
-                    Text("\(row.startTime.timecode)–\(end.timecode)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
                 }
-                if showTags, let tags = lineTags[row.id], !tags.isEmpty {
-                    tagLine(row, tags: tags)
+                let tags = showTags ? lineTags[row.id] ?? [] : []
+                if !continuation || !tags.isEmpty {
+                    HStack(spacing: 8) {
+                        if !continuation {
+                            Text("\(row.startTime.timecode)–\(end.timecode)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        if !tags.isEmpty { tagsLink(row, tags: tags) }
+                    }
+                    .lineLimit(1).fixedSize()
                 }
                 if changed {
                     Text("Changed, not applied")
@@ -2258,7 +2316,7 @@ struct TranscriptSheet: View {
             case .left: return CGRect(x: 0, y: 0, width: seam, height: 1)
             case .right: return CGRect(x: seam, y: 0, width: 1 - seam, height: 1)
             case .full: return CGRect(x: 0, y: 0, width: 1, height: 1)
-            case .unknown: return nil
+            case .unknown, .offCamera: return nil
             }
         case .grid:
             return nil
@@ -2276,27 +2334,24 @@ struct TranscriptSheet: View {
         return CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2, width: width, height: height)
     }
 
-    /// The scene tags under a line, each a button that plays the scene
-    /// carrying the tag. Whole chips wrap onto new rows; an HStack squeezed
-    /// every chip until its label broke letter by letter.
-    private func tagLine(_ row: TranscriptRow, tags: [String]) -> some View {
-        FlowLayout(spacing: 4) {
-            ForEach(tags, id: \.self) { tag in
-                let scene = lineScenes[row.id]?.first { $0.tags.contains(tag) }
-                Button {
-                    guard let scene else { return }
-                    Task {
-                        await play(start: scene.startTime, end: scene.endTime,
-                                   label: "Scene tagged \(TagChip.label(tag))", rowID: nil)
-                    }
-                } label: {
-                    TagChip(tag: tag, plays: scene != nil).lineLimit(1).truncationMode(.tail)
-                        .frame(maxWidth: 146, alignment: .leading)
+    /// The scene tags of a line, behind a link: each a button that plays
+    /// the scene carrying the tag.
+    private func tagsLink(_ row: TranscriptRow, tags: [String]) -> some View {
+        TranscriptTagsLink(tags: tags) { tag in
+            let scene = lineScenes[row.id]?.first { $0.tags.contains(tag) }
+            Button {
+                guard let scene else { return }
+                Task {
+                    await play(start: scene.startTime, end: scene.endTime,
+                               label: "Scene tagged \(TagChip.label(tag))", rowID: nil)
                 }
-                .buttonStyle(.plain)
-                .disabled(scene == nil)
-                .help(scene.map { "Watch the scene tagged \(TagChip.label(tag)) (\($0.startTime.timecode)–\($0.endTime.timecode)) in the panel" } ?? tag)
+            } label: {
+                TagChip(tag: tag, plays: scene != nil).lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: 146, alignment: .leading)
             }
+            .buttonStyle(.plain)
+            .disabled(scene == nil)
+            .help(scene.map { "Watch the scene tagged \(TagChip.label(tag)) (\($0.startTime.timecode)–\($0.endTime.timecode)) in the panel" } ?? tag)
         }
     }
 
@@ -2469,7 +2524,7 @@ struct TranscriptSheet: View {
 
     /// Seek the panel's player to a range and play it; a boundary observer
     /// stops it at `end` (nil plays on to the end of the file).
-    private func play(start: Double, end: Double?, label: String, rowID: Int64?) async {
+    private func play(start: Double, end: Double?, label: String, rowID: Int64?, voice: Int? = nil) async {
         playToken &+= 1
         let token = playToken
         // Playing shows the panel, so its Stop is in sight.
@@ -2496,7 +2551,7 @@ struct TranscriptSheet: View {
             forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { time in
             Task { @MainActor in playbackTime = time.seconds }
         }
-        playing = PlayingRange(start: start, end: end, label: label, rowID: rowID)
+        playing = PlayingRange(start: start, end: end, label: label, rowID: rowID, voice: voice)
         playbackTime = start
         player.play()
     }
@@ -2577,13 +2632,17 @@ struct TranscriptSheet: View {
         let pending = speakerDrafts[row.id] != nil && speakerDrafts[row.id] != row.speaker
         let group = sameSpeakerRows(as: row)
         return Menu {
-            speakerChoices(current: attribution, label: label) { speaker in
+            speakerChoices(current: attribution, label: label, find: {
+                findingSpeaker = SpeakerSearch(rowID: row.id, lines: [row.id], title: "Who says this line?")
+            }) { speaker in
                 attribute([row], speaker)
             }
             if group.count > 1, let label {
                 Divider()
                 Menu("All \(group.count) Lines by \(label)") {
-                    speakerChoices(current: nil, label: nil) { speaker in
+                    speakerChoices(current: nil, label: nil, find: {
+                        findingSpeaker = SpeakerSearch(rowID: row.id, lines: group.map(\.id), title: "Who says all \(group.count) lines by \(label)?")
+                    }) { speaker in
                         attribute(group, speaker)
                     }
                 }
@@ -2630,10 +2689,20 @@ struct TranscriptSheet: View {
               : overridden ? "You set who says this line — click to change it or go back to automatic"
               : "Who the speaker detection says is talking — click to correct it")
         .accessibilityLabel("Speaker: \(label ?? "not known")")
+        .popover(isPresented: Binding(get: { findingSpeaker?.rowID == row.id }, set: { if !$0 { findingSpeaker = nil } }),
+                 arrowEdge: .trailing) {
+            if let search = findingSpeaker {
+                PersonFinderPopover(title: search.title, inVideo: Set(roster.map(\.key))) { person in
+                    findingSpeaker = nil
+                    let ids = Set(search.lines)
+                    attribute(rows.filter { ids.contains($0.id) }, .person(key: person.key))
+                }
+            }
+        }
     }
 
     @ViewBuilder
-    private func speakerChoices(current: TranscriptRow.SpeakerAttribution?, label: String?,
+    private func speakerChoices(current: TranscriptRow.SpeakerAttribution?, label: String?, find: @escaping () -> Void,
                                 pick: @escaping (TranscriptRow.SpeakerAttribution) -> Void) -> some View {
         ForEach(roster) { entry in
             choice(entry.displayName, .person(key: entry.key), current: current, pick: pick)
@@ -2645,6 +2714,7 @@ struct TranscriptSheet: View {
                 }
             }
         }
+        Button("Find Person…", systemImage: "person.crop.rectangle.stack", action: find)
         choice(TranscriptSpeakers.unknownLabel, .unknown, current: current, pick: pick)
         if let current, current != .automatic {
             Divider()
@@ -2726,6 +2796,7 @@ struct TranscriptSheet: View {
         let people = store.people
         // Labels read the roster-named turns; the correction logic below keeps the raw map.
         let namedTurns = TranscriptSpeakers.named(turns, roster: roster)
+        unseenVoices = rows.isEmpty ? [] : UnseenVoices.list(turns: namedTurns, roster: roster)
         speakerLabels = rows.reduce(into: [:]) { labels, row in
             labels[row.id] = TranscriptSpeakers.label(for: row, turns: namedTurns, roster: roster, people: people)
         }
@@ -2910,5 +2981,25 @@ private struct CompactLabel: ViewModifier {
         } else {
             content.labelStyle(.titleAndIcon)
         }
+    }
+}
+
+/// A line's tags behind one link, so they never make its row taller.
+private struct TranscriptTagsLink<Chip: View>: View {
+    let tags: [String]
+    @ViewBuilder let chip: (String) -> Chip
+    @State private var isOpen = false
+
+    var body: some View {
+        Button("Tags") { isOpen = true }
+            .buttonStyle(.link).font(.caption)
+            .help("Show this line's \(tags.count) scene tag\(tags.count == 1 ? "" : "s")")
+            .popover(isPresented: $isOpen, arrowEdge: .bottom) {
+                FlowLayout(spacing: 6) {
+                    ForEach(tags, id: \.self) { chip($0) }
+                }
+                .padding(12)
+                .frame(width: 300, alignment: .leading)
+            }
     }
 }

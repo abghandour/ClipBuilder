@@ -13,8 +13,8 @@ struct ProjectSidebarView: View {
             // project reads as the parent of those rows, not as a section
             // caption.
             Label {
-                Text(store.isShowingProjectsHome || store.activeProject == nil
-                     ? "Choose a project…" : store.activeProject?.name ?? "Home")
+                // Named on the Projects page too: the rows below open it.
+                Text(store.activeProject?.name ?? "Choose a project…")
                     .bold()
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)

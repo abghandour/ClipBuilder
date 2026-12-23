@@ -263,7 +263,9 @@ struct GraphAPIProviderTests {
         try Data([0, 1, 2, 3]).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         let result = try await graph.publishReel(username: "peacegrappler", file: file, caption: "Test + & caption",
-                                                  shareToFeed: true, log: { _ in })
+                                                  shareToFeed: true, coverTime: 2.345, log: { _ in })
+        let body = transport.requests.first.flatMap { $0.httpBody }.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        #expect(body.contains("thumb_offset=2345"))
         #expect(result.mediaID == "published-1")
         #expect(result.permalink == "https://www.instagram.com/reel/published/")
         let graphRequests = transport.requests.filter { $0.url?.host != "rupload.facebook.com" }

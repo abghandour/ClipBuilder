@@ -6,16 +6,12 @@ import UniformTypeIdentifiers
 /// batch AI tagging, and a live progress log.
 struct AnalyzeView: View {
     @State private var showingDriveBrowser = false
-    @State private var confirmingDriveUpload = false
     /// Videos queued for "Remove from Project"; non-empty shows the confirmation.
     @State private var pendingRemoval: Set<Int64> = []
     /// Sources awaiting the footer's remove confirmation.
     @State private var pendingSourceRemoval: [VideoRecord] = []
     /// Videos whose analyze batches are queued for removal; non-empty shows the confirmation.
     @State private var pendingBatchRemoval: Set<Int64> = []
-    @State private var showingDriveUpload = false
-    @State private var pendingDriveUploads: [DriveMedia] = []
-    @State private var skippedDriveUploads = 0
     @State private var sortOrder: [KeyPathComparator<SourceRow>] = []
     /// The sort and the column order/visibility the user chose, kept on
     /// this Mac only (user defaults, not the profile).
@@ -255,7 +251,6 @@ struct AnalyzeView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(isPresented: $showingDriveBrowser) { GoogleDriveBrowserSheet() }
-        .sheet(isPresented: $showingDriveUpload) { GoogleDriveBrowserSheet(uploadMedia: pendingDriveUploads) }
         // Make Talking Head's transcript warning, at the top level (never inside a split child).
         .unreviewedTranscriptAlert([.sources])
         .confirmationDialog(
@@ -277,11 +272,6 @@ struct AnalyzeView: View {
             Button("Cancel", role: .cancel) {}
         } message: { prompt in
             Text(resumeMessage(prompt))
-        }
-        .confirmationDialog("Upload selected videos to Google Drive?", isPresented: $confirmingDriveUpload) {
-            Button("Choose Folder…") { showingDriveUpload = true }
-        } message: {
-            Text("\(pendingDriveUploads.count) videos will upload. \(skippedDriveUploads) skipped (already in Drive). Uploads continue in the background.")
         }
         .confirmationDialog(
             "Remove the analyze batches of \(pendingBatchRemoval.count == 1 ? "this video" : "\(pendingBatchRemoval.count) videos")?",
@@ -341,12 +331,17 @@ struct AnalyzeView: View {
             if pageVisible {
                 ToolbarItemGroup {
                     if store.isHomeProject {
-                        Button {
-                            showingImporter = true
+                        Menu {
+                            Button("From Finder…") { showingImporter = true }
+                                .lineLimit(1).fixedSize()
+                            Button("From Google Drive…") { showingDriveBrowser = true }
+                                .lineLimit(1).fixedSize()
                         } label: {
                             ToolbarBubbleLabel(text: "Add Videos", systemImage: "plus")
+                        } primaryAction: {
+                            showingImporter = true
                         }
-                        .help("Add source videos to this project")
+                        .help("Add source videos from Finder, or open the menu for Google Drive")
                     } else {
                         Menu {
                             Button(store.homeVideosNotInProjectCount > 0
@@ -375,19 +370,10 @@ struct AnalyzeView: View {
                               ? "Add videos from Home, or open the menu to add new files from Finder or Google Drive"
                               : "Add new videos from Finder, or open the menu for Google Drive")
                     }
-                    Button { showingDriveBrowser = true } label: { ToolbarBubbleLabel(text: "Add from Google Drive…", systemImage: "icloud.and.arrow.down") }
-                        .help("Pick videos from Google Drive and add them to this project")
-                    Button {
-                        pendingDriveUploads = GoogleDriveTransfers.uploadCandidates(selectedVideos.map(\.driveMedia))
-                        skippedDriveUploads = selectedVideos.count - pendingDriveUploads.count
-                        confirmingDriveUpload = true
-                    } label: {
-                        ToolbarBubbleLabel(text: "Upload to Google Drive…", systemImage: "icloud.and.arrow.up")
-                    }
-                    .disabled(GoogleDriveTransfers.uploadCandidates(selectedVideos.map(\.driveMedia)).isEmpty)
-                    .help("Upload the selected videos to Google Drive")
-                    DriveMediaMenu(media: selectedVideos.filter { $0.driveFileID != nil }.map(\.driveMedia))
-                        .disabled(!selectedVideos.contains { $0.driveFileID != nil })
+                    // Upload, download and remove the local copy, for the selection.
+                    DriveMediaMenu(media: selectedVideos.map(\.driveMedia))
+                        .disabled(selectedVideos.isEmpty)
+                        .help("Upload the selected videos to Google Drive, or manage their local copies")
                     // Last so they overflow first on a narrow window; the banner
                     // under the toolbar explains what they are for.
                     LanguageReadinessControls()
@@ -731,31 +717,21 @@ struct AnalyzeView: View {
                 .disabled(busy || store.isAnalyzing || !video.isPresent)
                 if busy { ProgressView().controlSize(.small) }
             }
+            // Analyzing everything again is Redo All, in the Analysis section above.
             if single {
-                iconButton(videos.first.map { store.duplicateAnalysis(for: $0) != nil ? "Analyze again" : "Analyze" } ?? "Analyze",
-                           systemImage: "sparkles",
-                           help: absent ? VideoRecord.notPresentReason
-                               : videos.first.map { store.analysisRequestHelp(for: $0) } ?? "Select a video to analyze.") {
-                    if !videos.isEmpty { startAnalysis(of: videos) }
+                Menu {
+                    Button("Generate with AI Wizard", systemImage: "wand.and.stars") { store.openWizard(with: videos) }
+                    Button("Build in Builder", systemImage: "hammer") { store.buildTimeline(from: videos) }
+                    Divider()
+                    Button("Analyze and Generate…", systemImage: "arrow.triangle.turn.up.right.diamond") { showAnalyzeWizard = true }
+                        .disabled(store.isPipelineRunning)
+                } label: {
+                    Label("Create", systemImage: "wand.and.stars")
                 }
-                .disabled(selection.isEmpty || store.isAnalyzing || checkingAnalysis || absent)
-                iconButton("Run full pipeline", systemImage: "arrow.triangle.turn.up.right.diamond",
-                           help: "Analyze the selected video and generate reels from it in one run") {
-                    showAnalyzeWizard = true
-                }
-                .disabled(selection.isEmpty || store.isPipelineRunning || absent)
-                iconButton("Generate with AI Wizard", systemImage: "wand.and.stars",
-                           help: absent ? VideoRecord.notPresentReason
-                               : "Open the AI Wizard on the selected video's analysis to generate a video from it") {
-                    store.openWizard(with: videos)
-                }
+                .fixedSize()
                 .disabled(selection.isEmpty || absent)
-                iconButton("Build in AI Builder", systemImage: "hammer",
-                           help: absent ? VideoRecord.notPresentReason
-                               : "Create a timeline with the selected video and open it in the AI Builder") {
-                    store.buildTimeline(from: videos)
-                }
-                .disabled(selection.isEmpty || absent)
+                .help(absent ? VideoRecord.notPresentReason
+                      : "Make reels from this video: with the AI Wizard, by hand in the Builder, or analyze and generate in one run")
             }
             if store.isHomeProject {
                 Menu {
@@ -1415,6 +1391,9 @@ struct AnalyzeView: View {
                 } actions: {
                     Button("Add Videos…") { showingImporter = true }
                         .buttonStyle(.borderedProminent)
+                    Button("Set Up Clip Builder…") { store.showSetup = true }
+                        .buttonStyle(.bordered)
+                        .help("Check the AI tools and the brand kit")
                 }
             }
         }

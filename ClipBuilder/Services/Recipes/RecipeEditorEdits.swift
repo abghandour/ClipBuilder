@@ -18,6 +18,9 @@ nonisolated enum RecipeEditorEdits {
         let after = WizardPresetBridge.wizardFields(from: new)
         var changed: [String: JSONSetting] = [:]
         for (key, value) in after where before[key] != value {
+            // An Express copy the recipe never had stays out when its Full
+            // key carries the edit: changing it back must leave nothing behind.
+            if fields[key] == nil, let full = fullKey(ofMirror: key), before[full] != after[full] { continue }
             if key == "renderSettings", case .object(let newObject) = value {
                 var oldObject: [String: JSONSetting] = [:]
                 if case .object(let object)? = before[key] { oldObject = object }
@@ -47,6 +50,16 @@ nonisolated enum RecipeEditorEdits {
             }
         }
         return WizardPresetBridge.overlaying(changed, on: fields)
+    }
+
+    /// The Full key an Express copy repeats; nil for any other key.
+    static func fullKey(ofMirror key: String) -> String? {
+        WizardPresetBridge.expressMirrors.first { $0.value.contains(key) }?.key
+    }
+
+    /// `changedKeys` for reading: one change per setting, not one per copy.
+    static func shownChanges(_ keys: Set<String>) -> Set<String> {
+        keys.filter { key in fullKey(ofMirror: key).map { !keys.contains($0) } ?? true }
     }
 
     /// Keys `WizardPresetBridge.overlaying` drops or clears when one of

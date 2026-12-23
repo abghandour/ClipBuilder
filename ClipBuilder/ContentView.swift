@@ -147,6 +147,7 @@ struct ClipBuilderApp: App {
                 }
             }
             CommandGroup(before: .help) {
+                Button("Set Up Clip Builder…") { store.showSetup = true }
                 Button("Training Guide") {
                     store.showTrainingGuide = true
                 }
@@ -470,15 +471,16 @@ struct MainWindowView: View {
         // sheet in this window instead of a new one.
         .onOpenURL { url in _ = store.teamSync.openJoinLink(url) }
         .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
-        .sheet(item: $store.antigravitySignIn) { model in
+        .sheet(item: $store.antigravitySignIn, onDismiss: { store.returnToSetup() }) { model in
             AntigravitySignInSheet(model: model)
         }
-        .sheet(item: $store.providerSignIn) { model in
+        .sheet(item: $store.providerSignIn, onDismiss: { store.returnToSetup() }) { model in
             ProviderSignInSheet(model: model)
         }
         .sheet(isPresented: $store.showTrainingGuide) {
             HelpSheet()
         }
+        .modifier(SetupPresentation(blocked: jobReviewBlocked))
         .sheet(isPresented: $store.showResourceExport) {
             ResourceExportSheet()
         }
@@ -574,7 +576,7 @@ struct MainWindowView: View {
         store.wizardResults != nil || store.pendingPodcastHighlights != nil || store.languageEditorProject != nil
             || store.pendingWizardSelectionReview != nil || store.pendingComparison != nil
             || store.pendingPeopleReview != nil || store.pendingRenameReview != nil || store.pendingAnalysisDuplicate != nil
-            || store.showTrainingGuide || store.showResourceExport || store.resourceImportURL != nil
+            || store.showTrainingGuide || store.showSetup || store.setupSignIn != nil || store.setupReturns || store.showResourceExport || store.resourceImportURL != nil
             || store.currentError != nil || store.currentNotice != nil || store.isLoadingProject
             || store.antigravitySignIn != nil || store.providerSignIn != nil
             || store.teamSync.joinSheetShown || store.recipeEditor != nil

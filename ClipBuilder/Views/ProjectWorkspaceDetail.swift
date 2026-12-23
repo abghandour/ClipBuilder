@@ -14,6 +14,10 @@ private struct ProjectWorkspacePages: View {
     @Environment(AppStore.self) private var store
     @State private var visited: Set<SidebarSection> = []
     @FocusState private var focusedPage: SidebarSection?
+    /// The page whose controls stay enabled. Trails `destination` until the
+    /// page left has given up the keyboard (see `pageChanged`).
+    @State private var enabledPage: SidebarSection?
+    @State private var paneFocus = WorkspacePaneFocus()
 
     private var destination: SidebarSection { store.selectedSection.projectDestination }
     private var showsProject: Bool { !store.isShowingProjectsHome && store.activeProjectID != nil }
@@ -34,6 +38,7 @@ private struct ProjectWorkspacePages: View {
             }
             otherPage
         }
+        .background(WorkspacePaneAnchor(focus: paneFocus))
         .onChange(of: destination, initial: true) { _, _ in pageChanged() }
         .onChange(of: store.isShowingProjectsHome) { _, _ in pageChanged() }
     }
@@ -75,7 +80,7 @@ private struct ProjectWorkspacePages: View {
             .environment(\.workspacePageVisible, visible)
             .opacity(visible ? 1 : 0)
             .allowsHitTesting(visible)
-            .disabled(!visible)
+            .disabled(!visible && enabledPage != section)
             .accessibilityHidden(!visible)
             .focusable(visible)
             .focusEffectDisabled()
@@ -88,6 +93,12 @@ private struct ProjectWorkspacePages: View {
         let projectID = store.activeProjectID
         let generation = store.profileGeneration
         if showsProject { visited.insert(section) }
+        // AppKit looks for the next key view when the focused button is
+        // disabled. During a SwiftUI update that search re-enters the update
+        // and never returns, so the keyboard is released before the page
+        // left is disabled.
+        paneFocus.release()
+        enabledPage = showsProject ? section : nil
         focusedPage = nil
         // Let visibility and the destination's layout update before closing the signpost.
         DispatchQueue.main.async {

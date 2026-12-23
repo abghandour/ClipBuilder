@@ -50,7 +50,7 @@ struct RecipeEditorSheet: View {
     /// "2 changes: Caption position, Headline position", for the footer.
     private var changeLine: String {
         guard let original else { return "" }
-        let labels = Set(RecipeEditorEdits.changedKeys(from: original.settings, to: fields).map { RecipeFields.field($0).label })
+        let labels = Set(RecipeEditorEdits.shownChanges(RecipeEditorEdits.changedKeys(from: original.settings, to: fields)).map { RecipeFields.field($0).label })
             .sorted()
         guard !labels.isEmpty else { return "No changes yet." }
         return (labels.count == 1 ? "1 change: " : "\(labels.count) changes: ") + labels.joined(separator: ", ")
@@ -357,14 +357,17 @@ struct RecipeEditorSheet: View {
                 .help("A title card with the reel's headline, written by the AI from the footage")
         }
         if on {
-            let chosen = fields["headlineOverlayTemplate"]?.string ?? ""
+            let chosen = fields["headlineOverlayTemplate"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let design = templates.first { $0.name.caseInsensitiveCompare(chosen) == .orderedSame }?.name ?? ""
             MiniDependents {
                 MiniRow("Headline design") {
                     Picker("Headline design", selection: Binding(
-                        get: { design },
+                        get: { design.isEmpty ? chosen : design },
                         set: { name in change { $0["headlineOverlayTemplate"] = name.isEmpty ? .null : .string(name) } })) {
                         Text("Built-in").lineLimit(1).fixedSize().tag("")
+                        if design.isEmpty, !chosen.isEmpty {
+                            Text("\(chosen) (not on this Mac)").lineLimit(1).fixedSize().tag(chosen)
+                        }
                         ForEach(templates) { template in
                             Text(template.name).lineLimit(1).fixedSize().tag(template.name)
                         }
@@ -374,7 +377,7 @@ struct RecipeEditorSheet: View {
                 if design.isEmpty {
                     FormCaption(chosen.isEmpty
                         ? "The headline in white capitals under your brand name, for the whole video. Pick a design from Resources → Overlays to style it yourself."
-                        : "The design \u{201C}\(chosen)\u{201D} is gone, so the built-in card is used.")
+                        : "The design \u{201C}\(chosen)\u{201D} is not on this Mac, so the built-in card is used here.")
                         .lineLimit(nil)
                 } else {
                     MiniRow("Starts at") {

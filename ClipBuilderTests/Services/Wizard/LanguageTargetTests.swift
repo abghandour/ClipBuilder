@@ -298,6 +298,12 @@ struct LanguageTargetTests {
         #expect(!DubOverlayTranslation.translates(options))
         let stored = [DubOverlayTranslation.key(text: "HELLO", language: "es"): "HOLA"]
         #expect(DubOverlayTranslation.remembered(texts: ["HELLO", ""], language: "es", in: stored) == ["HOLA", ""])
+        // A name split over two slots is shown whole, even when one half is asked for.
+        #expect(DubOverlayTranslation.prompt(texts: ["WHITE"], language: "pt-BR", whole: ["DANA", "", "WHITE"]).contains("read as: DANA / WHITE\n"))
+        #expect(!DubOverlayTranslation.prompt(texts: ["HELLO"], language: "es", whole: ["HELLO"]).contains("read as"))
+        // Only the slot with no words is asked for: a corrected one stays.
+        #expect(DubOverlayTranslation.missingSlots(texts: ["HELLO", "", "WORLD"], language: "es", in: stored) == [2])
+        #expect(DubOverlayTranslation.missingSlots(texts: ["HELLO", ""], language: "es", in: stored).isEmpty)
         #expect(DubOverlayTranslation.remembered(texts: ["HELLO"], language: "ar", in: stored) == nil)
         // A blank slot is never sent, and stays blank in the merged result.
         #expect(DubOverlayTranslation.merged(["BIG FIGHT", "", "TONIGHT"], shownIndices: [0, 2],

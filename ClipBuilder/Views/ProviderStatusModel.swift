@@ -13,6 +13,8 @@ final class ProviderStatusModel {
     @ObservationIgnored private var pollingUntil: ContinuousClock.Instant?
     @ObservationIgnored private var refreshing = false
     @ObservationIgnored private var refreshRequested = false
+    /// What the latest request asked for: a path changed during a scan is the one scanned next.
+    @ObservationIgnored private var binaries: [String: String] = [:]
 
     init(
         locate: @escaping Locate = { ProcessRunner.locate($0) },
@@ -28,25 +30,29 @@ final class ProviderStatusModel {
     }
 
     /// Activation and sign-in bypass the ordinary one-minute throttle.
-    /// Coalesce requests received during a scan into the next refresh.
+    /// Requests received during a scan share one more scan right after it:
+    /// a tool installed or signed in to meanwhile may have been missed.
     func refresh(binaries: [String: String], force: Bool = false) async {
         if force { refreshRequested = true }
+        self.binaries = binaries
         guard !refreshing else { return }
         let now = ContinuousClock.now
         let polling = pollingUntil.map { now < $0 } ?? false
         let interval: Duration = polling ? .seconds(5) : .seconds(60)
         guard refreshRequested || lastRefresh == nil
             || lastRefresh.map({ $0.duration(to: now) >= interval }) == true else { return }
-        refreshRequested = false
         refreshing = true
-        lastRefresh = now
         defer { refreshing = false }
-        let result = await Self.probe(binaries: binaries, locate: locate, status: status)
-        guard !Task.isCancelled else {
-            refreshRequested = true
-            return
-        }
-        items = result
+        repeat {
+            refreshRequested = false
+            lastRefresh = .now
+            let result = await Self.probe(binaries: self.binaries, locate: locate, status: status)
+            guard !Task.isCancelled else {
+                refreshRequested = true
+                return
+            }
+            items = result
+        } while refreshRequested
     }
 
     /// Both synchronous PATH lookup and async auth checks run off MainActor.

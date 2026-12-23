@@ -9,6 +9,14 @@ nonisolated enum SpeakerClusterNaming {
         var namedKeys: Set<String>
         var rosterKeys: Set<String>
         var layout: PodcastLayout?
+        /// Named speakers nobody saw: rightly absent from the roster.
+        var offCameraKeys: Set<String> = []
+        /// Commentary over a fight: its voices are not matched to who is on
+        /// screen, and one with no name is waiting for the user, not for a map.
+        var commentary = false
+
+        /// The named speakers the roster has to know.
+        var seenKeys: Set<String> { namedKeys.subtracting(offCameraKeys) }
 
         /// Only signatures the current resolver never produces, so a re-map
         /// clears the flag instead of offering the same work again: every
@@ -24,7 +32,7 @@ nonisolated enum SpeakerClusterNaming {
             // interview or a podcast the other person speaks too, so the
             // map failed. One voice heard, or a voice left unnamed, is not
             // that evidence; a re-map would only repeat it.
-            if clusters >= 2, namedClusters == clusters, namedKeys.count == 1 {
+            if !commentary, clusters >= 2, namedClusters == clusters, namedKeys.count == 1, !seenKeys.isEmpty {
                 if rosterKeys.count >= 2 {
                     let other = rosterKeys.subtracting(namedKeys).count
                     reasons.append("\(rosterKeys.count) people are in this video and \(clusters) voices were heard, but every line went to one speaker"
@@ -33,10 +41,10 @@ nonisolated enum SpeakerClusterNaming {
                     reasons.append("Several voice clusters share only one named speaker.")
                 }
             }
-            if !namedKeys.isSubset(of: rosterKeys) {
+            if !seenKeys.isSubset(of: rosterKeys) {
                 reasons.append("A named speaker is no longer in the video's roster.")
             }
-            if clusters >= 1, namedClusters == 0, rosterKeys.count == 1, layout == .singleCamera {
+            if !commentary, clusters >= 1, namedClusters == 0, rosterKeys.count == 1, layout == .singleCamera {
                 reasons.append("The voices have not been matched to the person in this video yet.")
             }
             return Verdict(reasons: reasons)
@@ -63,7 +71,7 @@ nonisolated enum SpeakerClusterNaming {
         if newTranscript { return true }
         guard let summary else { return true }
         if let rosterBefore {
-            return needsRemap(namedKeys: summary.namedKeys, rosterBefore: rosterBefore,
+            return needsRemap(namedKeys: summary.seenKeys, rosterBefore: rosterBefore,
                               rosterAfter: rosterAfter, verdict: summary.verdict)
         }
         return summary.verdict.isSuspicious
@@ -74,7 +82,7 @@ nonisolated enum SpeakerClusterNaming {
     /// map. A stored transcript whose voices already have names is left alone.
     static func transcriptNeedsMap(remade: Bool, summary: Summary?) -> Bool {
         guard !remade, let summary else { return true }
-        return summary.namedClusters == 0 || summary.verdict.isSuspicious
+        return (summary.namedClusters == 0 && !summary.commentary) || summary.verdict.isSuspicious
     }
 
     /// Whether to look for people before naming voices: nobody is on the
@@ -102,14 +110,15 @@ nonisolated enum SpeakerClusterNaming {
         guard layout != .grid else { return turns }
         let taken = Set(turns.compactMap(\.personKey))
         let namedClusters = Set(turns.filter { $0.personKey != nil }.map(\.cluster))
-        let unnamed = turns.filter { !namedClusters.contains($0.cluster) }
+        // A voice nobody on screen owns is not guessed from who is visible.
+        let unnamed = turns.filter { !namedClusters.contains($0.cluster) && $0.resolvedSide != .offCamera }
         let people = roster.filter { !taken.contains($0.key) }
         guard !unnamed.isEmpty, !people.isEmpty else { return turns }
         let names = assign(turns: unnamed, roster: people, layout: layout,
                            clusterSides: [:], personBySide: personBySide(roster: people))
         guard !names.isEmpty else { return turns }
         return turns.map { turn in
-            guard turn.personKey == nil, let key = names[turn.cluster] else { return turn }
+            guard turn.personKey == nil, turn.resolvedSide != .offCamera, let key = names[turn.cluster] else { return turn }
             var turn = turn
             turn.personKey = key
             return turn
@@ -191,7 +200,7 @@ nonisolated enum SpeakerClusterNaming {
         ranges.reduce(0) { $0 + $1.upperBound - $1.lowerBound }
     }
 
-    private static func merged(_ ranges: [ClosedRange<Double>]) -> [ClosedRange<Double>] {
+    static func merged(_ ranges: [ClosedRange<Double>]) -> [ClosedRange<Double>] {
         var result: [ClosedRange<Double>] = []
         for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) {
             if let last = result.last, range.lowerBound <= last.upperBound {

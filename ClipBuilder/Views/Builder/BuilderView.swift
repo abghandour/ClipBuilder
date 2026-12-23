@@ -15,12 +15,13 @@ struct BuilderView: View {
     @State private var showScenePicker = false
     /// Width of the timeline pane. Under `compactControlsWidth` the controls
     /// bar drops its menu titles; under `tightControlsWidth` also the
-    /// "Timeline" caption, the Add title and the zoom glyphs, so the bar,
+    /// "Timeline" caption, the Add title, the zoom glyphs, the dividers and
+    /// the effects badge, so the bar,
     /// and with it the track header column, never grows wider than the pane
     /// down to its 560-point minimum.
     @State private var timelinePaneWidth: CGFloat = 0
-    private static let compactControlsWidth: CGFloat = 980
-    private static let tightControlsWidth: CGFloat = 780
+    private static let compactControlsWidth: CGFloat = 1200
+    private static let tightControlsWidth: CGFloat = 800
     @State private var showBRollPicker = false
     @AppStorage("builder.browserTab") private var browserTab = "scenes"
     @State private var pickerFind: BuilderWizardPickerRequest?
@@ -421,6 +422,10 @@ struct BuilderView: View {
         .onDeleteCommand {
             deleteSelection()
         }
+        .background {
+            PlaybackSpaceKey(isActive: pageVisible && !model.document.videoTrack.isEmpty,
+                             toggle: store.toggleBuilderPlayback)
+        }
     }
 
     private func ensureWizard() {
@@ -499,7 +504,10 @@ struct BuilderView: View {
                            showBRollPicker: $showBRollPicker)
                 .labelStyle(TimelineControlLabelStyle(compact: tight))
 
-            Divider().frame(height: 16)
+            SplitClipButton()
+                .labelStyle(TimelineControlLabelStyle(compact: compact))
+
+            if !tight { Divider().frame(height: 16) }
 
             CropStyleMenu()
                 .labelStyle(TimelineControlLabelStyle(compact: compact))
@@ -597,7 +605,7 @@ struct BuilderView: View {
                 get: { model.pointsPerSecond },
                 set: { model.pointsPerSecond = $0 }),
                 in: 20...200)
-                .frame(width: compact ? 80 : 140)
+                .frame(width: tight ? 50 : compact ? 80 : 140)
                 .accessibilityLabel("Timeline zoom")
                 .accessibilityValue("\(Int(model.pointsPerSecond)) points per second")
             if !tight {
@@ -606,9 +614,9 @@ struct BuilderView: View {
                     .accessibilityHidden(true)
             }
 
-            Divider().frame(height: 16)
+            if !tight { Divider().frame(height: 16) }
 
-            BuilderPreviewControls(compact: compact)
+            BuilderPreviewControls(compact: compact, tight: tight)
         }
         .controlSize(.small)
         .padding(.horizontal, Theme.spaceM)
@@ -638,13 +646,32 @@ struct TimelineControlLabelStyle: LabelStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         if compact {
-            configuration.icon
+            // Keeps the title for VoiceOver.
+            Label(configuration).labelStyle(.iconOnly)
         } else {
             HStack(spacing: Theme.spaceXS) {
                 configuration.icon
                 configuration.title.lineLimit(1)
             }
         }
+    }
+}
+
+/// Cuts the clip under the playhead in two. Its own view because it reads
+/// the playhead (see `CropStyleMenu`).
+private struct SplitClipButton: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        Button("Split", systemImage: "square.and.line.vertical.and.square") {
+            if case .failure(let failure) = store.builder.splitAtPlayhead() {
+                store.presentError("This clip can't be split here. \(failure.reason)")
+            }
+        }
+        .fixedSize()
+        .keyboardShortcut("b", modifiers: .command)
+        .disabled(store.builder.playheadSplitTarget == nil)
+        .help("Split the clip at the playhead: the selected clip, or the main clip under it (⌘B)")
     }
 }
 
