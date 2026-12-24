@@ -227,6 +227,7 @@ extension AppStore {
         let projectDubs = LanguageTarget.runDubLanguages(from: LanguageTarget.fromProject, fixed: [], project: languages,
                                                          spoken: spoken)
         return NanoRecipeSummary.rows(settings, captionStyles: styles, speakers: speakers,
-                                      spokenLanguage: spoken.first, projectDubs: projectDubs)
+                                      spokenLanguage: spoken.first, projectDubs: projectDubs,
+                                      lipSyncModel: LipSync.model(self.settings.ai.lipSync?.model))
     }
 }

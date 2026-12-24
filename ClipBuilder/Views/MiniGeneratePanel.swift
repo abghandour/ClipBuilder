@@ -83,7 +83,8 @@ struct MiniGeneratePanel: View {
         let dubs = languages.map { $0.compactMap(\.dubLanguage) } ?? all
         // A dub checks voices first; the dubbing alert's Skip drops a language.
         store.generateCheckingTranscripts(panel: .express, videos: flow.video.map { [$0] } ?? [],
-                                          captions: settings.captions, dubLanguages: dubs) { [store] skipped in
+                                          captions: settings.captions, dubLanguages: dubs,
+                                          lipSync: settings.dub && settings.lipSync) { [store] skipped in
             store.generateMiniReel(settings: settings, flow: flow,
                                    languages: UnreviewedTranscriptNotice.targets(requested: languages, allDubs: all, skipping: skipped))
         }

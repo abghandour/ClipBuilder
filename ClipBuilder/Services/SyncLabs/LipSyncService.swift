@@ -146,15 +146,22 @@ nonisolated struct LipSyncService: Sendable {
         return text.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
     }
 
+    /// The takes a render reads from, and why any are missing.
+    struct Made: Sendable {
+        var takes: [LipSyncTakes.Substitute] = []
+        /// The first failure, for the reel's `LipSyncReport`.
+        var problem: String?
+    }
+
     /// Makes the takes that are missing and returns every one a render can
-    /// read from. A stretch that fails is logged and left out: that clip
-    /// renders from its source. Only cancellation and a missing key throw.
+    /// read from. A stretch that fails is logged and left out, with the
+    /// first reason in `problem`: that clip renders from its source.
     @concurrent
     func takes(for requests: [LipSyncTakes.Request], model: LipSync.Model, scratch: URL,
                directory: URL = LipSyncTakes.directory, dubs: URL = DubSynthesizer.cacheDirectory,
                sharing: LipSyncTakeSharing? = nil,
-               log: @escaping @Sendable (String) -> Void = { _ in }) async throws -> [LipSyncTakes.Substitute] {
-        guard !requests.isEmpty else { return [] }
+               log: @escaping @Sendable (String) -> Void = { _ in }) async throws -> Made {
+        guard !requests.isEmpty else { return Made() }
         var ready: [LipSyncTakes.Substitute] = []
         var missing: [(request: LipSyncTakes.Request, key: String)] = []
         let onDisk = LipSyncTakes.all(in: directory)
@@ -208,12 +215,18 @@ nonisolated struct LipSyncService: Sendable {
         let owed = missing.reduce(0) { $0 + $1.request.seconds }
         if missing.isEmpty {
             log("Lip sync: all \(ready.count) clips reuse earlier takes (\(LipSync.length(reused))); nothing sent to Sync Labs")
-            return ready
+            return Made(takes: ready)
         }
         // Takes already on disk are used whatever happens to the missing ones.
-        guard let key = (try? key())?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
+        let saved: String?
+        do { saved = try key() } catch {
+            // A locked keychain is not a missing key.
+            log("Lip sync: \(missing.count) clips kept without it: \(error.localizedDescription)")
+            return Made(takes: ready, problem: error.localizedDescription)
+        }
+        guard let key = saved?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
             log("Lip sync: \(missing.count) clips kept without it: \(SyncLabsError.missingKey.localizedDescription)")
-            return ready
+            return Made(takes: ready, problem: LipSyncReport.missingKey)
         }
         let client = client(key)
         let limit: Double?
@@ -222,8 +235,9 @@ nonisolated struct LipSyncService: Sendable {
         } catch {
             try Task.checkCancellation()
             log("Lip sync: \(missing.count) clips kept without it: \(error.localizedDescription)")
-            return ready
+            return Made(takes: ready, problem: error.localizedDescription)
         }
+        var problem: String?
         log("Lip sync with \(model.label): \(missing.count) of \(requests.count) clips to make, \(LipSync.length(owed)), "
             + "\(LipSync.estimateLabel(seconds: owed, model: model)) on your Sync Labs account"
             + (ready.isEmpty ? "" : "; \(ready.count) reuse earlier takes (\(LipSync.length(reused)))"))
@@ -248,10 +262,11 @@ nonisolated struct LipSyncService: Sendable {
                 // Stop during an upload or download surfaces as URLError.cancelled.
                 try Task.checkCancellation()
                 log("Lip sync: clip \(index + 1) kept without it: \(error.localizedDescription)")
+                if problem == nil { problem = error.localizedDescription }
             }
             log("PROGRESS: \(Double(index + 1) / Double(missing.count))")
         }
-        return ready
+        return Made(takes: ready, problem: problem)
     }
 
     private func make(_ request: LipSyncTakes.Request, key: String, fingerprint: String?, model: LipSync.Model, client: SyncLabsClient,

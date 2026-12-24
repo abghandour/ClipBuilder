@@ -83,6 +83,7 @@ extension AppStore {
         // A dub checks every speaker's voice and asks for the transcript
         // reviews first, as the wizards do; a skipped language is not made.
         generateCheckingTranscripts(panel: .sources, videos: [video], captions: captions, dubLanguages: dubs,
+                                    lipSync: talkingHeadRecipeOptions(video: video, languages: projectLanguages)?.lipSync == true,
                                     recipeName: talkingHeadRecipe?.name) { [weak self] skipped in
             let kept = targets.filter { target in
                 guard let code = target.dubLanguage else { return true }

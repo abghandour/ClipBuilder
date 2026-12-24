@@ -67,6 +67,7 @@ extension AppStore {
         unreviewedTranscriptPrompt = nil
         reviewedGenerateOffer = nil
         dubVoicesPrompt = nil
+        lipSyncKeyPrompt = nil
         // Nano's Open In and its notice belong to the project left.
         pendingNanoOpen = nil
         nanoOpenNotice = nil

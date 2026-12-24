@@ -97,6 +97,23 @@ struct DubVoicesPrompt: Identifiable {
     }
 }
 
+/// A Generate that asks for lip sync on a Mac with no Sync Labs key. The
+/// page that asked shows the alert; Generate Anyway runs `proceed`.
+struct LipSyncKeyPrompt: Identifiable {
+    let id = UUID()
+    var panel: GeneratePanel
+    var profileGeneration: Int
+    var projectID: Int64?
+    var panelEpoch: Int = 0
+    var proceed: @MainActor () -> Void
+
+    /// Asked in the profile and project open now, on the page still shown.
+    @MainActor func isCurrent(in store: AppStore) -> Bool {
+        profileGeneration == store.profileGeneration && projectID == store.activeProjectID
+            && panelEpoch == store.generatePanelEpoch(panel)
+    }
+}
+
 extension AppStore {
     /// How many times `panel`'s page went away (`dropGeneratePrompts`).
     func generatePanelEpoch(_ panel: GeneratePanel) -> Int { generatePanelEpochs[panel] ?? 0 }
@@ -105,12 +122,20 @@ extension AppStore {
     /// from one of `panels` (any page when nil), so the next Generate or
     /// Continue is not ignored while an abandoned check finishes.
     func cancelGenerateCheck(panels: Set<GeneratePanel>? = nil) {
+        // The key alert holds a run checked for what was open then.
+        if let prompt = lipSyncKeyPrompt, panels?.contains(prompt.panel) ?? true { lipSyncKeyPrompt = nil }
         guard generateCheckID != nil else { return }
         if let panels, let panel = generateCheckPanel, !panels.contains(panel) { return }
         generateCheckTask?.cancel()
         generateCheckTask = nil
         generateCheckID = nil
         generateCheckPanel = nil
+    }
+
+    /// A Generate from `panel` is being checked or waits on the user's answer.
+    func holdsGenerate(_ panel: GeneratePanel) -> Bool {
+        (generateCheckID != nil && generateCheckPanel == panel) || lipSyncKeyPrompt?.panel == panel
+            || dubVoicesPrompt?.panel == panel || unreviewedTranscriptPrompt?.panel == panel
     }
 
     /// Marks the check `check` finished, if it is still the one reading.
@@ -135,17 +160,19 @@ extension AppStore {
     /// Make Talking Head goes through here, for the main part and each
     /// language in the split button's menu.
     func generateCheckingTranscripts(panel: GeneratePanel, videos: [VideoRecord], captions: Bool,
-                                     dubLanguages: [String], generate: @escaping @MainActor () -> Void) {
-        generateCheckingTranscripts(panel: panel, videos: videos, captions: captions, dubLanguages: dubLanguages,
+                                     dubLanguages: [String], lipSync: Bool = false,
+                                     generate: @escaping @MainActor () -> Void) {
+        generateCheckingTranscripts(panel: panel, videos: videos, captions: captions, dubLanguages: dubLanguages, lipSync: lipSync,
                                     generateSkipping: { _ in generate() })
     }
 
     /// As above; `generateSkipping` gets the dub languages the user chose to
     /// skip in the dubbing alert (empty when none). A Generate that
-    /// dubs first checks every speaker has a dub voice, then always asks
-    /// while a counted language is unreviewed, whatever "Don't warn" says.
+    /// dubs first asks when `lipSync` is on and this Mac has no key for it,
+    /// then checks every speaker has a dub voice, then always asks while a
+    /// counted language is unreviewed, whatever "Don't warn" says.
     func generateCheckingTranscripts(panel: GeneratePanel, videos: [VideoRecord], captions: Bool,
-                                     dubLanguages: [String], recipeName: String? = nil,
+                                     dubLanguages: [String], lipSync: Bool = false, recipeName: String? = nil,
                                      stillWanted: (@MainActor () -> Bool)? = nil,
                                      generateSkipping: @escaping @MainActor (Set<String>) -> Void) {
         // A second click while the first one's check is reading does nothing:
@@ -162,12 +189,20 @@ extension AppStore {
                                    dubbing: false, stillWanted: stillWanted, generate: generateSkipping)
             return
         }
-        checkDubVoices(panel: panel, videos: videos, dubLanguages: dubs, recipeName: recipeName,
-                       stillWanted: stillWanted) { [weak self] in
-            // Left meanwhile (another step): no review prompt for it.
-            guard stillWanted?() ?? true else { return }
-            self?.checkTranscriptReviews(panel: panel, videos: videos, captions: captions, dubLanguages: dubs,
-                                         dubbing: true, stillWanted: stillWanted, generate: generateSkipping)
+        let checkVoices: @MainActor () -> Void = { [weak self] in
+            self?.checkDubVoices(panel: panel, videos: videos, dubLanguages: dubs, recipeName: recipeName,
+                                 stillWanted: stillWanted) { [weak self] in
+                // Left meanwhile (another step): no review prompt for it.
+                guard stillWanted?() ?? true else { return }
+                self?.checkTranscriptReviews(panel: panel, videos: videos, captions: captions, dubLanguages: dubs,
+                                             dubbing: true, stillWanted: stillWanted, generate: generateSkipping)
+            }
+        }
+        // First: a dub that would come out without lip sync is not worth its voices.
+        if lipSync {
+            checkLipSyncKey(panel: panel, stillWanted: stillWanted, then: checkVoices)
+        } else {
+            checkVoices()
         }
     }
 
@@ -219,6 +254,7 @@ extension AppStore {
         if let prompt = unreviewedTranscriptPrompt, panels.contains(prompt.panel) { unreviewedTranscriptPrompt = nil }
         if let offer = reviewedGenerateOffer, panels.contains(offer.panel) { reviewedGenerateOffer = nil }
         if let prompt = dubVoicesPrompt, panels.contains(prompt.panel) { dubVoicesPrompt = nil }
+        if let prompt = lipSyncKeyPrompt, panels.contains(prompt.panel) { lipSyncKeyPrompt = nil }
     }
 
     /// The dubbing alert's Skip: the run goes on without `code`, asking again
@@ -252,6 +288,53 @@ extension AppStore {
                 videoID: video.id, name: video.filename,
                 lines: UnreviewedTranscriptNotice.lines(states: states[video.id] ?? [:], captions: captions,
                                                         dubLanguages: dubLanguages))
+        }
+    }
+
+    // MARK: Lip sync before a dub
+
+    /// Runs `then` once this Mac has a Sync Labs key; otherwise holds it
+    /// behind the alert. A keychain that could not be read is not "no key":
+    /// the run goes on and the reel says what happened. `keyState` is read
+    /// off the main actor.
+    func checkLipSyncKey(panel: GeneratePanel, stillWanted: (@MainActor () -> Bool)? = nil,
+                         keyState: @escaping @Sendable () -> Bool? = { LipSyncService.keyState },
+                         then: @escaping @MainActor () -> Void) {
+        guard generateCheckID == nil else { return }
+        let generation = profileGeneration
+        let projectID = activeProjectID
+        let epoch = generatePanelEpoch(panel)
+        let check = UUID()
+        generateCheckID = check
+        generateCheckPanel = panel
+        generateCheckTask = Task {
+            let state = await Task.detached { keyState() }.value
+            endGenerateCheck(check)
+            guard !Task.isCancelled, generation == profileGeneration, projectID == activeProjectID,
+                  epoch == generatePanelEpoch(panel), stillWanted?() ?? true else { return }
+            guard state == false else { then(); return }
+            lipSyncKeyPrompt = LipSyncKeyPrompt(panel: panel, profileGeneration: generation, projectID: projectID,
+                                                panelEpoch: epoch, proceed: {
+                guard stillWanted?() ?? true else { return }
+                then()
+            })
+        }
+    }
+
+    /// The alert's Generate Anyway. The next check may show an alert of its
+    /// own, so it waits for this one to close, held as a check: another
+    /// Generate meanwhile does nothing, and leaving the page ends it.
+    func proceedWithoutLipSyncKey(_ prompt: LipSyncKeyPrompt) {
+        lipSyncKeyPrompt = nil
+        guard generateCheckID == nil else { return }
+        let check = UUID()
+        generateCheckID = check
+        generateCheckPanel = prompt.panel
+        generateCheckTask = Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            endGenerateCheck(check)
+            guard !Task.isCancelled, prompt.isCurrent(in: self) else { return }
+            prompt.proceed()
         }
     }
 

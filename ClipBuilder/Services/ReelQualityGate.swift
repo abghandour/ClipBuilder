@@ -15,6 +15,8 @@ nonisolated struct ReelQualityReport: Codable, Sendable, Hashable {
     var checks: [String]
     var warnings: [String]
     var failures: [String]
+    /// What a reel asked for lip sync got; nil when it was not asked for.
+    var lipSync: LipSyncReport? = nil
 
     var summary: String {
         "Quality \(score)/100 · \(verdict.rawValue.replacingOccurrences(of: "_", with: " "))"

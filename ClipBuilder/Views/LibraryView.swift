@@ -452,6 +452,11 @@ struct LibraryView: View {
                         .lineLimit(1)
                     if reviewCount > 0 { reviewBadge(video, count: reviewCount) }
                 }
+                if let lipSync = quality.lipSync, let warning = lipSync.warning {
+                    Label(warning, systemImage: "mouth")
+                        .font(.caption).foregroundStyle(.orange).lineLimit(1)
+                        .help(lipSync.detail ?? warning)
+                }
             } else if reviewCount > 0 {
                 reviewBadge(video, count: reviewCount)
             } else if let stats = video.instagramStats {

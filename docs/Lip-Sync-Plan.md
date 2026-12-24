@@ -55,6 +55,12 @@ edit that keeps its range and its dubbed lines.
   and each line's identity (dub take id, text, voice, span, rate), not the
   local cut file's name.
 
+- Saying so (December 24, 2026): Nano shows a Lip sync row in steps 2 and 4
+  (model, estimated cost, Add Key… when this Mac has none), Generate asks
+  first when the key is missing, and a reel that did not get all its lip
+  sync keeps a `LipSyncReport` in its quality report, shown on Nano's
+  finished reel and on its Exports card with the reason.
+
 Known limits: a teammate's takes show in the coverage lines only after a
 Generate has downloaded them; a teammate's longer take is not reused for a
 trimmed clip (exact key only); coverage is by range only, so a take made for an older wording of the

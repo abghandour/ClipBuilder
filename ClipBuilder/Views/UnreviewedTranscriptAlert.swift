@@ -10,7 +10,7 @@ extension View {
     /// the wizard pages in their generate panel (`ReviewedGenerateBar`).
     /// Put it once on each page that can start a Generate.
     func unreviewedTranscriptAlert(_ panels: Set<GeneratePanel>) -> some View {
-        modifier(UnreviewedTranscriptAlert(panels: panels))
+        modifier(UnreviewedTranscriptAlert(panels: panels)).modifier(LipSyncKeyAlert(panels: panels))
     }
 }
 

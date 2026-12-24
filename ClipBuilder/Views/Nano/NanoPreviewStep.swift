@@ -216,6 +216,10 @@ private struct NanoPreviewPanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.spaceL) {
                     languages(options, picked: picked)
+                    if picked.contains(where: \.isDub) {
+                        NanoLipSyncSection(isOn: options.lipSync == true, dubs: picked.count(where: \.isDub),
+                                           reelSeconds: nano.draft.clips.reduce(0) { $0 + max(0, $1.end - $1.start) })
+                    }
                     title(dubs: picked.compactMap(\.dubLanguage))
                     recipe
                 }
@@ -427,7 +431,7 @@ private struct NanoPreviewPanel: View {
                         .help("Back to step 2 to pick another recipe")
                 }
                 NanoRecipeRows(rows: store.nanoRecipeRows(recipe.settings, video: video)
-                    .filter { $0.label != "Title" && $0.label != "Languages" }, trailingValues: true)
+                    .filter { $0.label != "Title" && $0.label != "Languages" && $0.label != "Lip sync" }, trailingValues: true)
             }
         }
     }
@@ -602,6 +606,12 @@ private struct NanoFinishedPanel: View {
                             "\(OutputLanguageGroups.languageName(version) ?? "Reel") \(version.duration.timecode)"
                         }.joined(separator: " · "))
                             .font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    // Every language's, so a dub's shows while the original is watched.
+                    ForEach(versions) { version in
+                        if let report = version.qualityReport?.lipSync, report.warning != nil {
+                            LipSyncReportNotice(report: report, language: versions.count > 1 ? OutputLanguageGroups.languageName(version) : nil)
+                        }
                     }
                     VStack(alignment: .leading, spacing: Theme.spaceS) {
                         SectionLabel("Instagram caption")

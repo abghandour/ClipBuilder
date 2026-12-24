@@ -219,8 +219,10 @@ nonisolated enum NanoRecipeSummary {
     ///   - captionStyles: caption style id to its name, from the profile.
     ///   - speakers: the people who speak in the video, for Name tags.
     ///   - projectDubs: the project's dub languages, for a recipe set to Project's languages.
+    ///   - lipSyncModel: this Mac's lip sync model; nil leaves the Lip sync row out.
     static func rows(_ settings: [String: JSONSetting], captionStyles: [String: String] = [:],
-                     speakers: [String] = [], spokenLanguage: String? = nil, projectDubs: [String] = []) -> [Row] {
+                     speakers: [String] = [], spokenLanguage: String? = nil, projectDubs: [String] = [],
+                     lipSyncModel: LipSync.Model? = nil) -> [Row] {
         var rows: [Row] = []
         let format = RecipeDescription.aspectWord(settings)
         let framing = RecipeDescription.framingWord(settings).map { $0.capitalizedFirstLetter + " framing" }
@@ -254,7 +256,18 @@ nonisolated enum NanoRecipeSummary {
             rows.append(Row(label: "End", value: "End card"))
         }
         rows.append(Row(label: "Languages", value: languagesValue(settings, spokenLanguage: spokenLanguage, projectDubs: projectDubs)))
+        if let lipSyncModel, dubs(settings, spokenLanguage: spokenLanguage, projectDubs: projectDubs) {
+            rows.append(Row(label: "Lip sync", value: settings["lipSync"]?.bool == true ? "On, with \(lipSyncModel.label)" : "Off"))
+        }
         return rows
+    }
+
+    /// Generate makes at least one dub with this recipe (as `languagesValue` says it).
+    static func dubs(_ settings: [String: JSONSetting], spokenLanguage: String?, projectDubs: [String]) -> Bool {
+        guard RecipeDescription.dubLanguage(settings) != nil, !RecipeDubAll.mutesSource(settings) else { return false }
+        if RecipeDescription.followsProject(settings) { return !projectDubs.isEmpty }
+        return !LanguageTarget.runDubLanguages(from: nil, fixed: RecipeDescription.dubLanguages(settings), project: ProjectLanguages(),
+                                               spoken: spokenLanguage.map { [$0] } ?? []).isEmpty
     }
 
     static func titleValue(_ settings: [String: JSONSetting]) -> String {

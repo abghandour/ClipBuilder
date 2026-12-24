@@ -1273,6 +1273,7 @@ struct WizardView: View {
         // A dub checks voices first; the dubbing alert's Skip drops a language.
         store.generateCheckingTranscripts(panel: .fullWizard, videos: keptTakeVideos, captions: options.addCaptions,
                                           dubLanguages: (languages ?? LanguageTarget.all(for: options)).compactMap(\.dubLanguage),
+                                          lipSync: options.lipSync == true,
                                           generateSkipping: render)
     }
 
@@ -1783,7 +1784,8 @@ struct WizardView: View {
         // A dub checks voices first; the dubbing alert's Skip drops a language.
         store.generateCheckingTranscripts(panel: .fullWizard, videos: store.videos.filter { videoIDs.contains($0.id) },
                                           captions: options.addCaptions,
-                                          dubLanguages: (languages ?? LanguageTarget.all(for: options)).compactMap(\.dubLanguage)) { skipped in
+                                          dubLanguages: (languages ?? LanguageTarget.all(for: options)).compactMap(\.dubLanguage),
+                                          lipSync: options.lipSync == true) { skipped in
             // The options checked, not the form read again: project languages
             // changed while a prompt held the run do not reach it.
             dispatchGeneration(languages: UnreviewedTranscriptNotice.targets(requested: languages, allDubs: allDubs, skipping: skipped),

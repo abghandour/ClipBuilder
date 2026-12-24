@@ -994,7 +994,7 @@ extension AppStore {
         let idle = activeProjectID == request.projectID && nano.videoID == request.video.id
             && nano.draft.clips == request.clips && nano.settings == request.settings
             && nano.wordRange == nil && nano.trimRange == nil && !nano.playback.isPlaying && nano.watchingID == nil
-            && nano.step == .preview
+            && nano.step == .preview && !holdsGenerate(.nano)
         if idle { nanoWatch(reel.id); nano.readyID = nil } else { nano.readyID = reel.id }
     }
 
@@ -1252,10 +1252,14 @@ extension AppStore {
         guard !requested.isEmpty else { return }
         let dubs = requested.compactMap(\.dubLanguage)
         let settings = nano.settings
-        // Only while step 4 is still open: Generate left for another step neither prompts nor renders.
-        let onPreview: @MainActor () -> Bool = { [weak self] in self?.nano.step == .preview }
-        generateCheckingTranscripts(panel: .nano, videos: [video], captions: options.addCaptions,
-                                    dubLanguages: dubs, recipeName: nanoRecipe?.name, stillWanted: onPreview) { [weak self] skipped in
+        // Only while step 4's preview is still open: Generate left for another
+        // step or a finished reel neither prompts nor renders.
+        let onPreview: @MainActor () -> Bool = { [weak self] in self?.nano.step == .preview && self?.nano.watchingID == nil }
+        generateCheckingTranscripts(panel: .nano, videos: [video], captions: options.addCaptions, dubLanguages: dubs,
+                                    lipSync: options.lipSync == true, recipeName: nanoRecipe?.name,
+                                    stillWanted: onPreview) { [weak self] skipped in
+            // Answered prompts make the reel even when an earlier one finished
+            // meanwhile and is being watched.
             guard let self, self.nano.step == .preview else { return }
             // Held by a prompt meanwhile: what was checked is what is made.
             // (The title may be edited; it is not part of the checks.)

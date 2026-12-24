@@ -310,6 +310,8 @@ final class AppStore {
     /// A dubbing Generate (or Nano's step 2 Continue) waiting for people to
     /// get a dub voice; the page that asked shows the voices sheet.
     var dubVoicesPrompt: DubVoicesPrompt?
+    /// A Generate with lip sync held because this Mac has no Sync Labs key.
+    var lipSyncKeyPrompt: LipSyncKeyPrompt?
     /// A Generate's voice or review check is reading; a second click waits for it.
     @ObservationIgnored var generateCheckID: UUID?
     /// The page whose check is reading and its task, so leaving the page,
@@ -1466,6 +1468,7 @@ final class AppStore {
         unreviewedTranscriptPrompt = nil
         reviewedGenerateOffer = nil
         dubVoicesPrompt = nil
+        lipSyncKeyPrompt = nil
         cancelGenerateCheck()
         skipUnreviewedTranscriptWarning = nil
         requestedRecipeID = nil
