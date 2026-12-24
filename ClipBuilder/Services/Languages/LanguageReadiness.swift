@@ -27,10 +27,10 @@ nonisolated struct LanguageProbe: Sendable {
     var recognizer: @Sendable (String) async -> LanguageAsset.State
     var translation: @Sendable (String, String) async -> LanguageAsset.State
     var dubVoice: @Sendable (String, DubVoiceEngine?) async -> LanguageAsset.State
-    var elevenLabsKey: @Sendable () throws -> String? = { try ElevenLabsKeychain().read() }
+    var elevenLabsKey: @Sendable () throws -> String? = { try ServiceKeys.elevenLabs() }
 
     static func dubVoiceState(language: String, engine: DubVoiceEngine?,
-                              key: @Sendable () throws -> String? = { try ElevenLabsKeychain().read() },
+                              key: @Sendable () throws -> String? = { try ServiceKeys.elevenLabs() },
                               cache: ElevenLabsVoiceCache = .shared) async -> LanguageAsset.State {
         if engine == .elevenLabs {
             guard let key = try? key(), !key.isEmpty else { return .missing }

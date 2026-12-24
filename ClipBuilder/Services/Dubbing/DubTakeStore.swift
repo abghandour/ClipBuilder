@@ -12,7 +12,7 @@ actor DubTakeStore {
     init(settings: @escaping @Sendable () -> ElevenLabsSettings = {
         SettingsStore.loadSettings().ai.elevenLabs ?? ElevenLabsSettings()
     }, client: @escaping @Sendable () throws -> ElevenLabsClient = {
-        guard let key = try ElevenLabsKeychain().read(), !key.isEmpty else { throw ElevenLabsError.invalidKey }
+        guard let key = try ServiceKeys.elevenLabs(), !key.isEmpty else { throw ElevenLabsError.invalidKey }
         return ElevenLabsClient(apiKey: key)
     }, download: @escaping @Sendable (String, URL, Database) async throws -> Void = {
         try await DubTakeDrive.shared.download(id: $0, to: $1, database: $2)

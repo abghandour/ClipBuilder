@@ -61,7 +61,7 @@ actor ElevenLabsVoiceCache {
     private var fetch: Task<[ElevenLabsVoice], Error>?
     private var usageFetch: Task<[String: ElevenLabsVoiceUse]?, Never>?
 
-    init(key: @escaping @Sendable () throws -> String? = { try ElevenLabsKeychain().read() },
+    init(key: @escaping @Sendable () throws -> String? = { try ServiceKeys.elevenLabs() },
          client: @escaping @Sendable (String) -> ElevenLabsClient = { ElevenLabsClient(apiKey: $0) }) {
         self.key = key
         self.client = client

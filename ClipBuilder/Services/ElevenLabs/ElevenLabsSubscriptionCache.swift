@@ -10,7 +10,7 @@ actor ElevenLabsSubscriptionCache {
     private var cachedKey: String?
     private var subscription: ElevenLabsSubscription?
 
-    init(key: @escaping @Sendable () throws -> String? = { try ElevenLabsKeychain().read() },
+    init(key: @escaping @Sendable () throws -> String? = { try ServiceKeys.elevenLabs() },
          client: @escaping @Sendable (String) -> ElevenLabsClient = { ElevenLabsClient(apiKey: $0) }) {
         self.key = key
         self.client = client

@@ -857,6 +857,9 @@ private struct AISettingsTab: View {
     @State private var elevenLabsBusy = false
     /// Models this account can speak with; nil until known.
     @State private var elevenLabsModels: Set<String>?
+    /// The key in use, this Mac's or the team's, that `elevenLabsModels` is for.
+    @State private var elevenLabsUsedKey: String?
+    @State private var elevenLabsModelsKey: String?
     @State private var elevenLabsAction: ElevenLabsAction?
 
     private enum ElevenLabsAction: Equatable {
@@ -907,7 +910,7 @@ private struct AISettingsTab: View {
 
     // MARK: Panes
 
-    /// The key is on this Mac; nil until the keychain answered.
+    /// A key is here, this Mac's or the team's; nil until the keychain answered.
     @State private var hasElevenLabsKey: Bool?
     @State private var hasLipSyncKey: Bool?
     @AppStorage(AISettingsPane.storageKey) private var paneID = AISettingsPane.routing.rawValue
@@ -1046,6 +1049,7 @@ private struct AISettingsTab: View {
                 .disabled(elevenLabsBusy)
             }
             FormCaption(elevenLabsResult ?? "Press Return to save your key securely on this Mac.")
+            TeamKeyRow(service: .elevenLabs, key: elevenLabsKey)
         }
         Section("Dub voice") {
             LabeledContent("Model") {
@@ -1132,12 +1136,18 @@ private struct AISettingsTab: View {
             }
             .formStyle(.grouped)
         }
-        .task {
-            guard let key = try? ElevenLabsKeychain().read(), !key.isEmpty else { return }
+        .task(id: elevenLabsUsedKey) {
+            // Save and Check already listed this key's models.
+            if elevenLabsModels != nil, elevenLabsModelsKey == elevenLabsUsedKey { return }
+            elevenLabsModels = nil
+            guard let key = elevenLabsUsedKey, !key.isEmpty else { return }
             // Keys without the models permission answer with an error: all models stay listed.
             let models = try? await ElevenLabsClient(apiKey: key).speechModels()
             // A key saved meanwhile has its own answer.
-            if !Task.isCancelled, key == (try? ElevenLabsKeychain().read()) { elevenLabsModels = models }
+            if !Task.isCancelled {
+                elevenLabsModels = models
+                elevenLabsModelsKey = key
+            }
         }
         .task(id: elevenLabsAction) { await updateElevenLabs() }
         .task {
@@ -1146,12 +1156,22 @@ private struct AISettingsTab: View {
             } catch {
                 elevenLabsResult = error.logged()
             }
-            hasElevenLabsKey = !elevenLabsKey.isEmpty
+            elevenLabsUsedKey = try? ServiceKeys.elevenLabs()
+            hasElevenLabsKey = elevenLabsUsedKey?.isEmpty == false
             hasLipSyncKey = await Task.detached { LipSyncService.hasKey }.value
             availableProviders = await ModelPicker.probeAvailability(ai: store.ai)
         }
         .onReceive(NotificationCenter.default.publisher(for: LipSyncService.keyChanged)) { _ in
             Task { hasLipSyncKey = await Task.detached { LipSyncService.hasKey }.value }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ElevenLabsVoices.settingsChanged)) { _ in
+            elevenLabsUsedKey = try? ServiceKeys.elevenLabs()
+            hasElevenLabsKey = elevenLabsUsedKey?.isEmpty == false
+        }
+        .onChange(of: store.profileGeneration) {
+            // Stops a check of the last profile's key.
+            elevenLabsAction = nil
+            elevenLabsResult = nil
         }
         // A just-installed CLI should show up in the routing pickers too.
         .onChange(of: store.installingProviderCLIs) { _, installing in
@@ -1162,10 +1182,17 @@ private struct AISettingsTab: View {
 
     private func updateElevenLabs() async {
         guard let action = elevenLabsAction else { return }
+        let generation = store.profileGeneration
+        // The key being checked: an answer for one no longer in use is dropped.
+        var checked: String?
+        var superseded: Bool {
+            Task.isCancelled || generation != store.profileGeneration
+                || checked.map { $0 != ((try? ServiceKeys.elevenLabs()) ?? "") } == true
+        }
         elevenLabsBusy = true
         defer {
             elevenLabsBusy = false
-            hasElevenLabsKey = !elevenLabsKey.isEmpty
+            hasElevenLabsKey = store.hasElevenLabsKey
             if elevenLabsAction == action { elevenLabsAction = nil }
             NotificationCenter.default.post(name: ElevenLabsVoices.settingsChanged, object: nil)
         }
@@ -1178,42 +1205,59 @@ private struct AISettingsTab: View {
                 // set the Eleven v4 default from them: dropped before any
                 // suspension, so neither that check nor a closed Settings
                 // can get in first.
-                store.applyDubDefaults(account: .noKey)
+                // With a team key the account in use is the team's: unchanged.
+                if try ServiceKeys.elevenLabs()?.isEmpty != false {
+                    store.applyDubDefaults(account: .noKey)
+                    elevenLabsModels = nil
+                }
                 elevenLabsKey = ""
-                elevenLabsModels = nil
-                elevenLabsResult = "Add your ElevenLabs key in Settings > AI"
+                elevenLabsResult = "Key removed from this Mac."
                 await ElevenLabsVoiceCache.shared.invalidate()
             case .save, .check:
                 let key = elevenLabsKey.trimmingCharacters(in: .whitespacesAndNewlines)
                 try keychain.write(key.isEmpty ? nil : key)
+                // The key in use: the team's when it shares one, else this one.
+                let used = try ServiceKeys.elevenLabs() ?? ""
+                checked = used
                 // A cleared key drops a check still waiting on the old one,
                 // before any suspension (as Remove does).
-                if key.isEmpty { store.applyDubDefaults(account: .noKey) }
+                if used.isEmpty { store.applyDubDefaults(account: .noKey) }
                 elevenLabsKey = key
                 elevenLabsResult = key.isEmpty ? "Add your ElevenLabs key in Settings > AI" : "Key saved securely on this Mac."
                 await ElevenLabsVoiceCache.shared.invalidate()
                 try Task.checkCancellation()
-                elevenLabsModels = nil
-                if !key.isEmpty {
+                guard generation == store.profileGeneration else { return }
+                // Another key's list is replaced when its own arrives.
+                if used.isEmpty { elevenLabsModels = nil }
+                if !used.isEmpty {
                     let account: DubDefaults.Account
-                    do { account = .models(try await ElevenLabsClient(apiKey: key).speechModels()) }
+                    do { account = .models(try await ElevenLabsClient(apiKey: used).speechModels()) }
                     catch { account = DubDefaults.account(after: error) }
                     try Task.checkCancellation()
-                    if case .models(let models) = account { elevenLabsModels = models }
-                    // The Eleven v4 default waits for a key on this Mac; it
-                    // takes this answer rather than asking the account again.
-                    store.applyDubDefaults(account: account)
+                    guard generation == store.profileGeneration else { return }
+                    // A team key that arrived meanwhile has its own answer.
+                    if used == (try? ServiceKeys.elevenLabs()) {
+                        if case .models(let models) = account {
+                            elevenLabsModels = models
+                            elevenLabsModelsKey = used
+                        }
+                        // The Eleven v4 default waits for a key on this Mac; it
+                        // takes this answer rather than asking the account again.
+                        store.applyDubDefaults(account: account)
+                    }
                 }
                 if case .check = action {
+                    guard !superseded else { return }
                     let subscription = try await ElevenLabsSubscriptionCache.shared.refresh()
-                    try Task.checkCancellation()
-                    elevenLabsResult = "Connected: \(subscription.tier), \(subscription.characterCount)/\(subscription.characterLimit) credits this month"
+                    guard !superseded else { return }
+                    let whose = store.teamSync.sharedKeys[.elevenLabs] == nil ? "Connected" : "Team key connected"
+                    elevenLabsResult = "\(whose): \(subscription.tier), \(subscription.characterCount)/\(subscription.characterLimit) credits this month"
                     // Also refresh account voices, including clones added since launch.
                     try await ElevenLabsVoiceCache.shared.refresh()
                 }
             }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !superseded, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
             elevenLabsResult = error.logged()
         }
     }

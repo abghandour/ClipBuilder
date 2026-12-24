@@ -66,10 +66,10 @@ extension AppStore {
             && (force || transcriptFacts[video.id] == nil || !transcriptUsable(video))
     }
 
-    /// Whether an ElevenLabs key is saved on this Mac. Reads the keychain:
+    /// Whether this Mac has an ElevenLabs key, its own or the team's. Reads the keychain:
     /// call it from an action, never from a view body.
     var hasElevenLabsKey: Bool {
-        ((try? ElevenLabsKeychain().read()) ?? nil)?.isEmpty == false
+        ((try? ServiceKeys.elevenLabs()) ?? nil)?.isEmpty == false
     }
 
     /// What a transcription started without a choice runs on.

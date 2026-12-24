@@ -647,9 +647,14 @@ extension AppStore {
 
     func deleteProfile(named name: String) {
         guard name != "Default" else { return }
+        let keyScope = profiles.first { $0.profileName == name }.flatMap(ServiceKeyScope.init)
         try? ProfileStore.delete(name: name)
         try? FileManager.default.removeItem(at: SettingsStore.databaseURL(profileName: name))
         profiles = ProfileStore.listProfiles()
+        // Its team's shared keys go with it.
+        if let keyScope, !profiles.contains(where: { ServiceKeyScope($0) == keyScope }) {
+            teamSync.forgetSharedKeys(scope: keyScope)
+        }
         if profiles.isEmpty {
             profiles = [ProfileStore.ensureDefaultProfile()]
         }

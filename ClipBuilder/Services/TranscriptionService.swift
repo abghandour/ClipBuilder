@@ -49,7 +49,7 @@ actor TranscriptionService {
          podcastSettings: PodcastSettings? = nil, strictEnrichment: Bool = false, spokenLocales: [String] = [],
          wordTiming: WordTiming = .recognizer, engine: TranscriptionEngine? = nil,
          corrections: [TranscriptCorrectionRules.Rule] = [],
-         elevenLabsKey: @escaping @Sendable () throws -> String? = { try ElevenLabsKeychain().read() },
+         elevenLabsKey: @escaping @Sendable () throws -> String? = { try ServiceKeys.elevenLabs() },
          elevenLabsTransport: ElevenLabsClient.Transport? = nil,
          onFirstTranscript: (@Sendable (Int64, String) -> Void)? = nil) {
         let engine = engine ?? .apple(wordTiming)

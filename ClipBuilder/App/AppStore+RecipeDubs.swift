@@ -142,7 +142,7 @@ extension AppStore {
             if let known { account = known } else {
                 account = await Task.detached(priority: .utility) { () -> DubDefaults.Account in
                     let stored: String?
-                    do { stored = try ElevenLabsKeychain().read() } catch {
+                    do { stored = try ServiceKeys.elevenLabs() } catch {
                         return .unavailable("the keychain could not be read")
                     }
                     guard let key = stored, !key.isEmpty else { return .noKey }

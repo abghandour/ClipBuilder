@@ -1,8 +1,8 @@
 import Foundation
 import Security
 
-/// The Sync Labs API key: one per Mac, independent of the active profile and
-/// never synced. In the shared keychain, so the stable and beta apps use it.
+/// This Mac's own Sync Labs key, independent of the active profile and never
+/// synced; calls to the service read `ServiceKeys`, where a team's key wins. In the shared keychain, so the stable and beta apps use it.
 nonisolated struct SyncLabsKeychain: Sendable {
     var api: KeychainAPI = .system
 

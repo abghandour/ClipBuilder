@@ -1,7 +1,8 @@
 import Foundation
 import Security
 
-/// One Mac-local key, independent of the active profile and never synced.
+/// This Mac's own key, independent of the active profile and never synced.
+/// Calls to the service read `ServiceKeys`, where a team's shared key wins.
 /// Lives in the shared keychain (`AppKeychain`), so the stable and beta apps
 /// use the same key.
 nonisolated struct ElevenLabsKeychain: Sendable {

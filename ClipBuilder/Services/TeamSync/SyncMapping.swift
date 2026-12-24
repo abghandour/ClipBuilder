@@ -74,6 +74,8 @@ nonisolated enum SyncError: Error, LocalizedError, Equatable {
     case invalidInviteCode
     /// An invite that cannot be used, with the reason in the user's terms.
     case invite(String)
+    /// The signed-in account is not on this profile's team any more.
+    case removedFromTeam
 
     var errorDescription: String? {
         switch self {
@@ -87,6 +89,7 @@ nonisolated enum SyncError: Error, LocalizedError, Equatable {
         case .rateLimited: return "Too many requests to the Team server. Wait a minute and try again."
         case .invalidInviteCode: return "That isn't an invite link or code. Paste the whole link from the invite email."
         case .invite(let reason): return reason
+        case .removedFromTeam: return TeamSyncState.removedMessage
         case .codeRejected: return "That code didn't match or has expired. Use the newest \(TeamSignIn.codeLength)-digit code from your email, or Send Code again."
         }
     }

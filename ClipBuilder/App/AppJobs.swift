@@ -313,7 +313,8 @@ final class AppJobs {
             for line in lines.flatMap({ $0.components(separatedBy: .newlines) }) { receive(line, id: id) }
         }
         let log = relay.sink
-        tasks[id] = Task { [self] in
+        // The job keeps the keys of the profile it started on.
+        tasks[id] = ServiceKeys.$pin.withValue(.init(scope: ServiceKeys.scope)) { Task { [self] in
             defer {
                 finish(id)
                 tasks[id] = nil
@@ -355,7 +356,7 @@ final class AppJobs {
                     if reportsFailure { store?.presentError(title, error) }
                 }
             }
-        }
+        } }
         return id
     }
 

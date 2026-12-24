@@ -131,6 +131,10 @@ extension TeamSyncState {
         cadenceLastCheck = .now
         do {
             guard let engine = try await cadenceEngine() else { return }
+            // A shared key added, replaced or gone, and whether this account
+            // is still on the team (which pauses sync).
+            try? await refreshSharedKeys()
+            guard captured == generation, cadenceLive else { return }
             let waiting = try await engine.teamChangesWaiting()
             guard captured == generation, cadenceLive, let waiting else { return }
             cadenceLastError = nil

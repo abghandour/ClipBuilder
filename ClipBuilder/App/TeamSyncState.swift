@@ -102,6 +102,20 @@ final class TeamSyncState {
     /// status never covers "Sync needs update".
     @ObservationIgnored var cadenceNeedsUpdate = false
     @ObservationIgnored var cadenceLastError: String?
+    // Shared service keys and members (TeamSyncState+Keys.swift).
+    /// The account's role on the open profile's team, once the server said.
+    var teamRole: String?
+    /// The shared keys this Mac holds for the open profile, by revision.
+    var sharedKeys: [SharedKeyService: UUID] = [:]
+    /// The server said the signed-in account is not on this profile's team.
+    var removedFromTeam = false
+    @ObservationIgnored var keyRefresh: Task<Void, Error>?
+    @ObservationIgnored var keysConfigured = false
+    /// Moves when a key is shared, stopped or forgotten here, or another
+    /// profile opens: whatever started before is out of date.
+    @ObservationIgnored var keyEpoch = 0
+    /// The owner's change under way.
+    var changingSharedKey = false
     var paused = false
     var attached = false
     var syncing = false
@@ -182,8 +196,10 @@ final class TeamSyncState {
         message = nil
         syncing = false
         if pulledProfileID != store.activeProfile.profileID { pulledProfileID = nil; lastCycleCompleted = false }
+        // First: it clears what the last profile's team said.
+        configureKeys()
         status = !attached ? TeamSyncSchedule.notOnTeam : !signedIn ? "Team: signed out"
-            : paused ? "Sync paused" : "Ready to sync"
+            : paused ? pausedStatus : "Ready to sync"
         guard attached else { return }
         // Manual only: the monitor labels the offline state and never starts a cycle.
         let monitor = NWPathMonitor()
@@ -207,7 +223,7 @@ final class TeamSyncState {
     /// The status once signed in, replacing "Team: signed out".
     func showSignedInStatus() async {
         guard attached, signedIn else { return }
-        if paused { status = "Sync paused" } else if !syncing { await showIdle() }
+        if paused { status = pausedStatus } else if !syncing { await showIdle() }
     }
 
     func showIdle() async {
@@ -260,6 +276,8 @@ final class TeamSyncState {
         await action {
             let email = TeamSignIn.email(self.email)
             try await self.session().verify(email: email, code: code)
+            // Nothing of another account's teams or keys carries over.
+            self.forgetAccount()
             self.email = email
             self.signedIn = true
             self.message = "Signed in."
@@ -279,6 +297,8 @@ final class TeamSyncState {
         if let selected = selectedTeamID, !teams.contains(where: { $0.id == selected }) { selectedTeamID = nil }
         if selectedTeamID == nil { selectedTeamID = teams.first?.id }
         if selectedTeamID == nil { clearTeamDetails() }
+        // Signed in now: the team's keys may be readable again.
+        startKeyRefresh()
         try await loadTeamDetails()
     }
 
@@ -411,9 +431,12 @@ final class TeamSyncState {
             store.saveActiveProfile()
             self.attached = true
             self.paused = false
+            // The profile is on the team from here: its keys apply at once.
+            let keyScope = ServiceKeyScope(teamID: team, profileID: profileID)
+            self.adoptKeys(scope: keyScope)
             log("Uploading and merging brand knowledge…")
             do {
-                try await self.performCycle(log: log)
+                try await ServiceKeys.$pin.withValue(.init(scope: keyScope)) { try await self.performCycle(log: log) }
                 try Task.checkCancellation()
             } catch {
                 if store.profileGeneration == capturedGeneration {
@@ -422,6 +445,8 @@ final class TeamSyncState {
                     self.configure(store: store)
                     self.status = finalStatus
                 }
+                // Already told, by its own notice.
+                if case SyncError.removedFromTeam = error { throw CancellationError() }
                 throw error
             }
             guard store.profileGeneration == capturedGeneration else { throw CancellationError() }
@@ -465,8 +490,12 @@ final class TeamSyncState {
             await store.jobs.cancelAndWait(kind: .teamSync)
             await self.automaticCycle?.value
             await self.coordinator.cancelAndWait()
+            await self.stopKeyRefresh()
             guard store.profileGeneration == profileGeneration else { throw CancellationError() }
             try await db.leaveSync()
+            if let leavingTeam, let leavingProfile {
+                self.forgetSharedKeys(scope: .init(teamID: leavingTeam, profileID: leavingProfile))
+            }
             // The same profile, open again after a switch away and back, is still this one.
             let sameProfile = store.profileGeneration == profileGeneration
                 || (store.activeProfile.profileName == profileName && store.activeProfile.teamID == leavingTeam
@@ -521,10 +550,11 @@ final class TeamSyncState {
                 await store?.jobs.cancelAndWait(kind: .teamSync)
                 await coordinator.cancelAndWait()
             }
-            status = "Sync paused"
+            status = pausedStatus
         } else {
             // Resuming only re-enables Sync Now; it does not sync by itself.
             Task { await showIdle() }
+            startKeyRefresh()
         }
     }
 
@@ -573,7 +603,10 @@ final class TeamSyncState {
                              }) { [weak self] log in
                 guard let self, self.generation == captured else { throw CancellationError() }
                 do { try await self.performCycle(log: log) }
-                catch {
+                catch SyncError.removedFromTeam {
+                    // Already told, by its own notice.
+                    throw CancellationError()
+                } catch {
                     if self.generation == captured {
                         // The job reports this failure to the Errors log; logging
                         // it here too wrote every sync failure twice.
@@ -612,6 +645,10 @@ final class TeamSyncState {
             }
         }
         do {
+            // The team's shared keys first: this also says whether the account
+            // is still on the team. Any other failure is the cycle's to report.
+            do { try await refreshSharedKeys() } catch SyncError.removedFromTeam { throw SyncError.removedFromTeam } catch {}
+            try Task.checkCancellation()
             let client = try await auth.client()
             let engine = SyncEngine(database: db, client: client, scope: scope)
             let admitted = try await coordinator.run {
@@ -700,7 +737,8 @@ final class TeamSyncState {
                 cadenceNeedsUpdate = true; teamChangesWaiting = 0; status = "Sync needs update"
             }
             else if case SyncError.signedOut = error { forgetAccount(); status = "Team: signed out" }
-            else if error is CancellationError || Task.isCancelled { status = paused ? "Sync paused" : "Sync stopped" }
+            else if removedFromTeam { status = pausedStatus }
+            else if error is CancellationError || Task.isCancelled { status = paused ? pausedStatus : "Sync stopped" }
             else if error is URLError { online = false; await showOffline() }
             else { status = "Sync needs attention" }
             // A profile change replaced before the failure is told now; the
@@ -769,6 +807,7 @@ final class TeamSyncState {
             // An automatic send or check finishes before the account goes.
             self.cadenceWork?.cancel()
             await self.cadenceWork?.value
+            await self.stopKeyRefresh()
             try await self.session().signOut()
             self.forgetAccount()
             self.codeSentTo = nil
@@ -797,6 +836,7 @@ final class TeamSyncState {
     /// last account's teams, invites or selection is left for the next one.
     func forgetAccount() {
         signedIn = false
+        forgetAllSharedKeys()
         teamsLoadFailed = false
         teams = []
         members = []

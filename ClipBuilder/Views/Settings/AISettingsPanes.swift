@@ -147,6 +147,7 @@ struct LipSyncSettingsPane: View {
                 .disabled(busy)
             }
             FormCaption(result ?? "Create a key at sync.so › Settings › API Keys, paste it here and press Return. It is saved securely on this Mac.")
+            TeamKeyRow(service: .syncLabs, key: key)
         }
         Section {
             Picker("Model", selection: Binding(
@@ -174,10 +175,22 @@ struct LipSyncSettingsPane: View {
             do { key = try SyncLabsKeychain().read() ?? "" } catch { result = error.localizedDescription }
         }
         .task(id: action) { await update() }
+        .onChange(of: store.profileGeneration) {
+            // Stops a check of the last profile's key.
+            action = nil
+            result = nil
+        }
     }
 
     private func update() async {
         guard let action else { return }
+        let generation = store.profileGeneration
+        // The key being checked: an answer for one no longer in use is dropped.
+        var checked: String?
+        var superseded: Bool {
+            Task.isCancelled || generation != store.profileGeneration
+                || checked.map { $0 != ((try? ServiceKeys.syncLabs()) ?? "") } == true
+        }
         busy = true
         defer {
             busy = false
@@ -195,19 +208,20 @@ struct LipSyncSettingsPane: View {
                 let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
                 try keychain.write(trimmed.isEmpty ? nil : trimmed)
                 key = trimmed
-                guard !trimmed.isEmpty else {
-                    result = nil
-                    return
-                }
-                result = "Key saved securely on this Mac."
+                // The key in use: the team's when it shares one, else this one.
+                let used = try ServiceKeys.syncLabs() ?? ""
+                checked = used
+                result = trimmed.isEmpty ? nil : "Key saved securely on this Mac."
+                guard !used.isEmpty else { return }
                 if case .check = action {
-                    let account = try await SyncLabsClient(apiKey: trimmed).account()
-                    try Task.checkCancellation()
-                    result = "Connected: \(account.summary)"
+                    let account = try await SyncLabsClient(apiKey: used).account()
+                    guard !superseded else { return }
+                    let whose = store.teamSync.sharedKeys[.syncLabs] == nil ? "Connected" : "Team key connected"
+                    result = "\(whose): \(account.summary)"
                 }
             }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !superseded, !(error is CancellationError) else { return }
             result = (error as? SyncLabsError)?.userMessage ?? error.localizedDescription
         }
     }

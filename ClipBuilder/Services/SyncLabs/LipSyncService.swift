@@ -10,7 +10,7 @@ nonisolated struct LipSyncService: Sendable {
         case unchanged(String)
     }
 
-    var key: @Sendable () throws -> String? = { try SyncLabsKeychain().read() }
+    var key: @Sendable () throws -> String? = { try ServiceKeys.syncLabs() }
     var client: @Sendable (String) -> SyncLabsClient = { SyncLabsClient(apiKey: $0) }
     var duration: @Sendable (URL) async -> Double = { await FFmpeg.duration(of: $0) }
     /// How long the picture itself runs: the first video stream, not the
@@ -37,7 +37,7 @@ nonisolated struct LipSyncService: Sendable {
     /// Whether a key is saved; nil when the keychain could not be read, which
     /// is not the same as having none.
     static var keyState: Bool? {
-        do { return try SyncLabsKeychain().read()?.isEmpty == false } catch { return nil }
+        do { return try ServiceKeys.syncLabs()?.isEmpty == false } catch { return nil }
     }
 
     /// `keyState` read once and kept until Settings saves or removes the key.

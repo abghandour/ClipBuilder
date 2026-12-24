@@ -3,7 +3,7 @@ import Foundation
 nonisolated enum VoiceCloneWork {
     @concurrent
     static func client() async throws -> ElevenLabsClient {
-        guard let key = try ElevenLabsKeychain().read(), !key.isEmpty else { throw ElevenLabsError.invalidKey }
+        guard let key = try ServiceKeys.elevenLabs(), !key.isEmpty else { throw ElevenLabsError.invalidKey }
         return ElevenLabsClient(apiKey: key)
     }
 

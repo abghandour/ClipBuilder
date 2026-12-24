@@ -8,6 +8,7 @@ struct TeamSettingsTab: View {
     @State private var inviteEmail = ""
     @State private var choosingTeamFolder = false
     @State private var confirmingLeave = false
+    @State private var removing: TeamSyncMember?
     /// The team whose Members this tab last loaded by itself: a failed load
     /// waits for Refresh Members instead of repeating.
     @State private var autoLoadedTeamID: UUID?
@@ -48,6 +49,10 @@ struct TeamSettingsTab: View {
                         LabeledContent("Team", value: teamName)
                     }
                     Text(team.status).foregroundStyle(.secondary)
+                    if team.removedFromTeam {
+                        Label(TeamSyncState.removedMessage, systemImage: "person.crop.circle.badge.xmark")
+                            .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    }
                     AutoDriveUploadToggle()
                     LabeledContent("Team upload folder") {
                         HStack(spacing: 8) {
@@ -103,7 +108,17 @@ struct TeamSettingsTab: View {
                         LabeledContent("Team", value: team.teams.first { $0.id == selected }?.name ?? "")
                     }
                     ForEach(team.members) { member in
-                        LabeledContent(member.email, value: member.role.capitalized)
+                        LabeledContent(member.email) {
+                            HStack(spacing: 8) {
+                                Text(member.role.capitalized).foregroundStyle(.secondary)
+                                if team.ownsSelectedTeam, member.role != "owner" {
+                                    Button("Remove…") { removing = member }
+                                        .disabled(team.busy)
+                                        .accessibilityLabel("Remove \(member.email)")
+                                }
+                            }
+                            .lineLimit(1).fixedSize()
+                        }
                     }
                     Button("Refresh Members") { Task { await team.selectTeam() } }
                         .disabled(team.busy)
@@ -169,7 +184,13 @@ struct TeamSettingsTab: View {
             Button("Leave Team", role: .destructive) { Task { await team.leaveTeam() } }
                 .disabled(team.busy || team.syncing || team.attaching || team.leaving)
         } message: {
-            Text("\(store.activeProfile.profileName) stops syncing. Its videos, projects and recipes stay on this Mac, and the team keeps its own copies. To sync again, join the team from a new profile.")
+            Text("\(store.activeProfile.profileName) stops syncing. Its videos, projects and recipes stay on this Mac, and the team keeps its own copies. The team's shared keys are removed from this Mac. To sync again, join the team from a new profile.")
+        }
+        .confirmationDialog("Remove \(removing?.email ?? "this member") from the team?", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { member in
+            Button("Remove Member", role: .destructive) { Task { await team.removeMember(member) } }
+        } message: { _ in
+            Text("They stop syncing and can't get the team's shared keys any more. What they already have stays on their Mac, and invites to them or from them are cancelled. " + TeamSyncState.replaceKeysAdvice)
         }
     }
 

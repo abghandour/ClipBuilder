@@ -14,7 +14,7 @@ actor ElevenLabsDubSynthesizer {
 
     init(settings: @escaping @Sendable () -> ElevenLabsSettings = {
         SettingsStore.loadSettings().ai.elevenLabs ?? ElevenLabsSettings()
-    }, key: @escaping @Sendable () throws -> String? = { try ElevenLabsKeychain().read() },
+    }, key: @escaping @Sendable () throws -> String? = { try ServiceKeys.elevenLabs() },
          client: @escaping @Sendable (String) -> ElevenLabsClient = { ElevenLabsClient(apiKey: $0) }) {
         self.settings = settings
         self.key = key
