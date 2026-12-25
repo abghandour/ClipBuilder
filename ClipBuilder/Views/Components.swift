@@ -491,6 +491,10 @@ enum SpeakerColors {
         if label == TranscriptSpeakers.unknownLabel { return .gray }
         return palette[SpeakerColorBook.shared.assignment.slot(label, count: palette.count)]
     }
+
+    /// The same hue softened for running text: lighter in dark mode, darker
+    /// in light mode, so whole paragraphs of it stay easy to read.
+    static func pastel(for label: String) -> Color { color(for: label).mix(with: .primary, by: 0.42) }
 }
 
 /// The remembered colour of every speaker name, one for the whole app so a

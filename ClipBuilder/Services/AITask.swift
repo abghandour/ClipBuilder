@@ -37,6 +37,11 @@ nonisolated enum AITask: String, CaseIterable, Sendable, Codable {
     case curate
     /// Quote extraction from a transcript. Prompt: `SoundbiteFinder`.
     case soundbites
+    /// Nano's Find All Moods: passages for every mood in one call, saved with
+    /// the video. Prompt: `SoundbiteFinder.allMoodsPrompt`. One small model
+    /// call for all moods picked worse than one per mood; a stronger model
+    /// matched them (measured 2026-12-24).
+    case moodPassages = "mood_passages"
     /// Picks a cover frame from candidates. Prompt: `CoverFramePicker.prompt`.
     case cover
     /// Content gap report over the whole library. Prompt: `GapReporter`.
@@ -163,7 +168,7 @@ nonisolated enum AITask: String, CaseIterable, Sendable, Codable {
     /// Order is the Settings order.
     static let configurable: [AITask] = [
         .analysis, .people, .exchanges, .highlights, .proofread, .framing, .broll, .wizard, .critique, .research, .fightResearch, .personResearch,
-        .parse, .captions, .hooks, .tagText, .overlayText, .overlayFill, .storyCard, .distill, .fightLessons, .technique, .fightMoments, .overlay, .naming, .curate, .search, .soundbites, .cover, .dedupe, .trim,
+        .parse, .captions, .hooks, .tagText, .overlayText, .overlayFill, .storyCard, .distill, .fightLessons, .technique, .fightMoments, .overlay, .naming, .curate, .search, .soundbites, .moodPassages, .cover, .dedupe, .trim,
         .gap, .report, .assist, .onboard, .route,
     ]
     // `.imageGeneration` is not routable: it only runs through the Gemini CLI's

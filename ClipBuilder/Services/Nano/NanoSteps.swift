@@ -335,6 +335,11 @@ nonisolated enum NanoPassagePick {
     /// A reel may run this much over its target before a passage is left out.
     static let overrun = 1.25
 
+    /// Sharing words, not only an edge: one passage may start where another ends.
+    static func overlap(_ a: ClosedRange<Double>, _ b: ClosedRange<Double>) -> Bool {
+        a.lowerBound < b.upperBound && b.lowerBound < a.upperBound
+    }
+
     /// The passages to keep: the AI's ranked suggestions taken best first
     /// while the reel stays within `target × overrun`, always at least one,
     /// then put back in the order they are said. Suggestions overlapping
@@ -344,13 +349,13 @@ nonisolated enum NanoPassagePick {
                     avoiding: [ClosedRange<Double>] = []) -> [ClosedRange<Double>] {
         let target = (target ?? 0) > 0 ? target! : defaultTarget
         let usable = ranked.filter { $0.upperBound > $0.lowerBound }
-        let fresh = usable.filter { range in !avoiding.contains { $0.overlaps(range) } }
-        let used = usable.filter { range in avoiding.contains { $0.overlaps(range) } }
+        let fresh = usable.filter { range in !avoiding.contains { overlap($0, range) } }
+        let used = usable.filter { range in avoiding.contains { overlap($0, range) } }
         var picked: [ClosedRange<Double>] = []
         var total = 0.0
         for range in fresh + used {
             let length = range.upperBound - range.lowerBound
-            guard !picked.contains(where: { $0.overlaps(range) }) else { continue }
+            guard !picked.contains(where: { overlap($0, range) }) else { continue }
             if picked.isEmpty || total + length <= target * overrun {
                 picked.append(range)
                 total += length
@@ -379,6 +384,9 @@ nonisolated enum NanoPassagePick {
         var isOver: Bool { fit == .long }
     }
 
+    /// Where the target length sits along the bar.
+    static let targetFraction = 2.0 / 3
+
     /// How close counts as the recipe's length.
     static let tolerance = 1.0
 
@@ -400,8 +408,7 @@ nonisolated enum NanoPassagePick {
         case .short: "\(difference) s shorter than \(whose) \(clock(target))"
         default: "\(difference) s longer than \(whose) \(clock(target))"
         }
-        // The target length sits two thirds along the bar.
-        return Meter(fraction: min(1, seconds / (target * 1.5)), fit: fit, caption: caption)
+        return Meter(fraction: min(1, seconds / target * targetFraction), fit: fit, caption: caption)
     }
 
     /// "0:33", "1:04:10".

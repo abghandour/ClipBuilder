@@ -62,6 +62,12 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
     var showsTitle = true
     /// The length of each speaker turn beside its name ("Carlos Prates · 10 s").
     var showsTurnLengths = false
+    /// The dense layouts put the speaker in a margin or in the words' colour.
+    var layout = TranscriptWordLayout.standard
+    /// Given, clicks select more than a word without committing it: a double
+    /// click its sentence, a third the turn, the margin a turn, and Shift
+    /// extends what is selected. A drag down the margin commits whole turns.
+    var onSelectRange: ((_ range: ClosedRange<Double>, _ extends: Bool) -> Void)? = nil
 
     /// Playback keeps the line being spoken in view until the user scrolls
     /// the transcript; the next Play follows again. No control: it is automatic.
@@ -73,6 +79,8 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
     @State private var dragging: TranscriptQATrim.Edge?
     /// The word the span drag started on.
     @State private var spanAnchor: Int?
+    /// The line a drag down the margin started on.
+    @State private var turnAnchor: Int?
     /// The first word on each wrapped line of each saved pick, from the measured frames.
     @State private var lineActions = TranscriptQALineActions()
     @State private var spanMoved = false
@@ -109,6 +117,11 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
         guard let speakerFilter else { return transcript.lines }
         return transcript.lines.filter { ($0.speaker ?? TranscriptLineFilter.unknown) == speakerFilter }
     }
+
+    private var duration: Double { transcript.lines.last?.end ?? 0 }
+    /// Left of this is the margin. A little short of the words, so a drag
+    /// begun just before a row's first word still starts on that word.
+    private var wordsMinX: CGFloat { layout.isDense ? Theme.spaceS + layout.marginWidth(duration: duration) - 5 : 0 }
 
     /// The speakers in order of appearance with their line counts, Unknown last.
     private var speakers: [TranscriptLineFilter.Speaker] {
@@ -181,7 +194,13 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
         let currentLine = transcript.lineID(at: time)
         // The equatable lines retain this reference, so even an unchanged line
         // invokes the current selection's callbacks after Clear or a pick switch.
-        let actions = lineActions.update(onSelect: onSelect, onSeek: { [playback] in playback.seek(to: $0) })
+        let actions = lineActions.update(onSelect: onSelect, onSeek: { [playback] in playback.seek(to: $0) },
+                                         // Values, not self: the panel holds this
+                                         // object, which would then hold the panel.
+                                         onSelectTurn: { [isEnabled, canTrim, transcript, onSelectRange, onCancel] line in
+                                             Self.selectTurn(line, in: transcript, allowed: isEnabled && canTrim,
+                                                             select: onSelectRange, cancel: onCancel)
+                                         })
         VStack(alignment: .leading, spacing: 0) {
             if showsChrome {
             if showsTitle || translationLanguage != nil || accessory != nil {
@@ -211,9 +230,12 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
                 TranscriptFindRow(searchText: $searchText, matchCount: searchMatches.count, currentMatch: currentMatch,
                                   focused: $searchFocused, showsReplace: .constant(false), canReplace: false,
                                   allowsReplace: false, speakers: speakers, speakerFilter: $speakerFilter,
-                                  doubtCount: 0, onStep: stepMatch, onDoubtStep: { _ in }, stacksWhenNarrow: true)
+                                  doubtCount: 0, onStep: stepMatch, onDoubtStep: { _ in }, stacksWhenNarrow: true,
+                                  compact: layout.isDense)
                     .controlSize(.small)
                     .padding(.horizontal, Theme.spaceS).padding(.bottom, Theme.spaceS)
+                    // With no title row above it the field sits at the panel's top edge.
+                    .padding(.top, layout.isDense ? Theme.spaceS : 0)
             }
             }
             if transcript.lines.isEmpty {
@@ -224,9 +246,14 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
                 transcriptScroll(spokenWordID: spokenWordID, currentLine: currentLine, actions: actions)
             }
             if let footer {
+                // A dense layout runs its words close to the footer: a line
+                // and a tone keep the two apart.
+                if layout.isDense { Divider() }
                 footer
                     .lineLimit(1).fixedSize(horizontal: false, vertical: true)
                     .padding(Theme.spaceS)
+                    .background(layout.isDense ? AnyShapeStyle(.quinary) : AnyShapeStyle(.clear),
+                                in: UnevenRoundedRectangle(bottomLeadingRadius: Theme.cardRadius, bottomTrailingRadius: Theme.cardRadius))
             }
         }
         .onChange(of: sectionID) { _, _ in cancelDrag() }
@@ -289,10 +316,12 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
             // more room. Sideways scrolling would hide the translation.
             let contentWidth = max(120, geometry.size.width - 16)
             let columnWidth = max(40, (contentWidth - 5 * Theme.spaceS) / 2)
+            let names = layout.isDense ? speakers.map(\.name) : []
+            let namesAnyone = names.contains { $0 != TranscriptLineFilter.unknown }
             ScrollViewReader { proxy in
                 ZStack(alignment: .topLeading) {
                     ScrollView(.vertical) {
-                        LazyVStack(alignment: .leading, spacing: 2) {
+                        LazyVStack(alignment: .leading, spacing: layout.isDense ? 0 : 2) {
                             ForEach(shownLines, id: \.scrollID) { line in
                                 TranscriptQALineView(
                                     line: line,
@@ -310,7 +339,13 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
                                     canTrim: canTrim,
                                     spanSelection: spanSelection, addsSpans: onBeginSpan != nil,
                                     turnSeconds: turnLengths[line.id],
+                                    layout: layout,
+                                    shortName: line.speaker.map { SpeakerShortNames.short($0, among: names) },
+                                    marksUnknown: namesAnyone,
+                                    timeWidth: TranscriptWordLayout.timeWidth(duration: duration),
+                                    selectsTurns: onSelectRange != nil,
                                     store: store,
+                                    onSelectTurn: { actions.onSelectTurn(line.id) },
                                     onSelect: { actions.onSelect($0) },
                                     onSeek: { actions.onSeek($0) })
                                     .equatable()
@@ -370,6 +405,15 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
                         }
                     }
                 }
+                .onChange(of: layout) { _, _ in
+                    // The other layout has other row heights: keep the line
+                    // that was at the top there.
+                    cancelDrag()
+                    let top = frames.filter { $0.value.maxY > 0 }.keys.min()
+                    guard let top, transcript.lineOfWord.indices.contains(top) else { return }
+                    let id = TranscriptLineScrollID(line: transcript.lineOfWord[top])
+                    Task { @MainActor in proxy.scrollTo(id, anchor: .top) }
+                }
                 .onChange(of: scrollRequest) { _, _ in
                     if dragging == nil, spanAnchor == nil { scrollToSelection(proxy) }
                 }
@@ -405,8 +449,9 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
                 .task(id: scrollDirection) {
                     guard scrollDirection != 0 else { return }
                     while !Task.isCancelled, dragging != nil || spanAnchor != nil, isEnabled {
-                        scrollOneLine(proxy, viewportHeight: geometry.size.height)
-                        do { try await Task.sleep(for: .milliseconds(120)) }
+                        let words = scrollOneLine(proxy, viewportHeight: geometry.size.height)
+                        // A longer line moves the text further: wait longer after it.
+                        do { try await Task.sleep(for: .milliseconds(max(120, words * 2))) }
                         catch { return }
                     }
                 }
@@ -540,8 +585,22 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
 
     private func previewAtPointer() {
         guard isEnabled, let pointer,
-              let id = TranscriptQATrim.nearestWord(at: pointer, frames: frames), id != lastPreviewedWord,
+              let id = turnAnchor == nil ? TranscriptQATrim.nearestWord(at: pointer, frames: frames)
+                : TranscriptTurns.line(atY: pointer.y, frames: frames, lineOfWord: transcript.lineOfWord)
+                    .flatMap({ transcript.lines[$0].words.first?.id }), id != lastPreviewedWord,
               transcript.words.indices.contains(id) else { return }
+        if let turnAnchor {
+            let from = TranscriptTurns.words(ofLine: turnAnchor, in: transcript.lines)
+            let to = TranscriptTurns.words(ofLine: transcript.lineOfWord[id], in: transcript.lines)
+            // Within one turn it is a click, however the pointer trembles:
+            // the turn is selected. Reaching another makes it a drag.
+            let reachesAnother = from.first?.id != to.first?.id
+            guard reachesAnother || spanMoved else { return }
+            spanMoved = reachesAnother
+            lastPreviewedWord = id
+            if let range = TranscriptTurns.range(from + to) { onSpanPreview?(range) }
+            return
+        }
         if let spanAnchor, transcript.words.indices.contains(spanAnchor) {
             lastPreviewedWord = id
             onSpanPreview?(Self.span(from: transcript.words[spanAnchor], to: transcript.words[id]))
@@ -560,6 +619,16 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.scrollSpace))
             .onChanged { value in
                 guard isEnabled, canTrim, spanSelection else { return }
+                if spanAnchor == nil, dragging == nil, onSelectRange != nil, value.startLocation.x < wordsMinX {
+                    // The margin: whole turns, as they are dragged over.
+                    guard let line = TranscriptTurns.line(atY: value.startLocation.y, frames: frames, lineOfWord: transcript.lineOfWord),
+                          let first = transcript.lines[line].words.first?.id else { return }
+                    turnAnchor = line
+                    spanAnchor = first
+                    spanMoved = false
+                    lastPreviewedWord = nil
+                    playback.pause()
+                }
                 if spanAnchor == nil {
                     guard dragging == nil,
                           let id = TranscriptQATrim.nearestWord(at: value.startLocation, frames: frames)
@@ -573,20 +642,26 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
                     lastPreviewedWord = nil
                     playback.pause()
                 }
-                if abs(value.translation.width) > 3 || abs(value.translation.height) > 3 { spanMoved = true }
+                let dragged = abs(value.translation.width) > 3 || abs(value.translation.height) > 3
+                if turnAnchor == nil, dragged { spanMoved = true }
                 pointer = value.location
-                scrollDirection = value.location.y < 32 ? -1 : value.location.y > viewportHeight - 32 ? 1 : 0
-                if spanMoved { previewAtPointer() }
+                if spanMoved || turnAnchor != nil { previewAtPointer() }
+                // A press near an edge must not scroll another turn under it.
+                scrollDirection = !(dragged || spanMoved) ? 0 : value.location.y < 32 ? -1 : value.location.y > viewportHeight - 32 ? 1 : 0
             }
             .onEnded { value in
                 guard let anchor = spanAnchor else { return }
                 let moved = spanMoved
-                let added = spanAdds
+                let added = spanAdds, turn = turnAnchor
                 clearDrag()
                 guard isEnabled, transcript.words.indices.contains(anchor) else { onCancel(); return }
                 let word = transcript.words[anchor]
                 if moved {
                     onCommit()
+                } else if let turn {
+                    selectTurn(turn)
+                } else if let onSelectRange, let wider = widerClick(on: word) {
+                    onSelectRange(wider.range, wider.extends)
                 } else if !added, clickSelectsSpan, let onSelectSpan,
                           let other = draftSpans.filter({ TranscriptQATrim.contains(word, in: $0.range) })
                             .min(by: { ($0.range.upperBound - $0.range.lowerBound) < ($1.range.upperBound - $1.range.lowerBound) }) {
@@ -604,16 +679,44 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
             }
     }
 
+    /// What a click selects beyond its word: Shift extends the selection to
+    /// it, a second click takes the sentence and a third the turn. Nil for a
+    /// plain click.
+    private func widerClick(on word: TranscriptQATrim.Word) -> (range: ClosedRange<Double>, extends: Bool)? {
+        // The click's own flags, not the keyboard's now: Shift may be up again.
+        if (NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags).contains(.shift), range.upperBound > range.lowerBound {
+            return (TranscriptTurns.extending(range, to: word), true)
+        }
+        let clicks = NSApp.currentEvent?.clickCount ?? 1
+        guard clicks > 1 else { return nil }
+        let words = clicks == 2 ? TranscriptTurns.sentence(around: word.id, in: transcript)
+            : TranscriptTurns.words(ofLine: transcript.lineOfWord[word.id], in: transcript.lines)
+        return TranscriptTurns.range(words).map { ($0, false) }
+    }
+
+    private func selectTurn(_ line: Int) {
+        Self.selectTurn(line, in: transcript, allowed: isEnabled && canTrim, select: onSelectRange, cancel: onCancel)
+    }
+
+    private static func selectTurn(_ line: Int, in transcript: TranscriptQATrim.Transcript, allowed: Bool,
+                                   select: ((ClosedRange<Double>, Bool) -> Void)?, cancel: () -> Void) {
+        guard allowed, let range = TranscriptTurns.range(TranscriptTurns.words(ofLine: line, in: transcript.lines))
+        else { cancel(); return }
+        select?(range, false)
+    }
+
     /// Advance one visible line per tick; the gesture and pointer stay in the
     /// fixed viewport while newly materialized LazyVStack words update frames.
-    private func scrollOneLine(_ proxy: ScrollViewProxy, viewportHeight: CGFloat) {
+    /// Returns how many words the line scrolled to has.
+    private func scrollOneLine(_ proxy: ScrollViewProxy, viewportHeight: CGFloat) -> Int {
         let visible = frames.filter { $0.value.maxY > 0 && $0.value.minY < viewportHeight }
         let id = scrollDirection < 0 ? visible.keys.min() : visible.keys.max()
         // Only the lines on show have a place to scroll to.
         let lines = shownLines
-        guard let id, let index = lines.firstIndex(where: { $0.words.contains { $0.id == id } }) else { return }
+        guard let id, let index = lines.firstIndex(where: { $0.words.contains { $0.id == id } }) else { return 0 }
         let next = min(lines.count - 1, max(0, index + scrollDirection))
         proxy.scrollTo(lines[next].scrollID, anchor: scrollDirection < 0 ? .top : .bottom)
+        return lines[next].words.count
     }
 
     private func scrollToSelection(_ proxy: ScrollViewProxy) {
@@ -629,6 +732,7 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
         if dragging != nil { TranscriptQAWordCursor.set(nil) }
         dragging = nil
         spanAnchor = nil
+        turnAnchor = nil
         spanMoved = false
         spanAdds = false
         pointer = nil
@@ -677,9 +781,12 @@ enum TranscriptQAWordCursor {
 private final class TranscriptQALineActions {
     var onSelect: (TranscriptQATrim.Word) -> Void = { _ in }
     var onSeek: (Double) -> Void = { _ in }
+    var onSelectTurn: (Int) -> Void = { _ in }
 
     func update(onSelect: @escaping (TranscriptQATrim.Word) -> Void,
-                onSeek: @escaping (Double) -> Void) -> TranscriptQALineActions {
+                onSeek: @escaping (Double) -> Void,
+                onSelectTurn: @escaping (Int) -> Void) -> TranscriptQALineActions {
+        self.onSelectTurn = onSelectTurn
         self.onSelect = onSelect
         self.onSeek = onSeek
         return self
@@ -706,8 +813,17 @@ private struct TranscriptQALineView: View, Equatable {
     let addsSpans: Bool
     /// The turn this line opens, in seconds, shown beside the speaker.
     var turnSeconds: Double? = nil
+    var layout = TranscriptWordLayout.standard
+    /// The speaker as the margin writes it.
+    var shortName: String? = nil
+    /// The transcript names someone, so a line nobody is known to speak says so.
+    var marksUnknown = false
+    var timeWidth: CGFloat = 0
+    /// A click in the margin takes the turn.
+    var selectsTurns = false
     /// Where the words' frames go; a reference, so not part of `==`.
     let store: TranscriptQAWordFrames
+    var onSelectTurn: () -> Void = {}
     let onSelect: (TranscriptQATrim.Word) -> Void
     let onSeek: (Double) -> Void
 
@@ -718,7 +834,8 @@ private struct TranscriptQALineView: View, Equatable {
             && lhs.otherRanges == rhs.otherRanges && lhs.underlines == rhs.underlines && lhs.spokenWordID == rhs.spokenWordID
             && lhs.showsTranslation == rhs.showsTranslation && lhs.translation == rhs.translation
             && lhs.canTrim == rhs.canTrim && lhs.spanSelection == rhs.spanSelection && lhs.addsSpans == rhs.addsSpans
-            && lhs.turnSeconds == rhs.turnSeconds
+            && lhs.turnSeconds == rhs.turnSeconds && lhs.layout == rhs.layout && lhs.shortName == rhs.shortName
+            && lhs.marksUnknown == rhs.marksUnknown && lhs.timeWidth == rhs.timeWidth && lhs.selectsTurns == rhs.selectsTurns
     }
 
     private func isSelected(_ word: TranscriptQATrim.Word) -> Bool {
@@ -730,7 +847,113 @@ private struct TranscriptQALineView: View, Equatable {
         store.place(line: line.id, frames: frames)
     }
 
+    @State private var hoversMargin = false
+
     var body: some View {
+        if layout.isDense { denseLine } else { standardLine }
+    }
+
+    private var isTurnStart: Bool { !line.continuesSpeaker }
+    private var speakerColor: Color { line.speaker.map { SpeakerColors.pastel(for: $0) } ?? .secondary }
+
+    /// The words with a margin at their left. A line continuing the turn
+    /// joins the one above with no gap, so a long answer reads as one block.
+    private var denseLine: some View {
+        words(line)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .pointerStyle(.horizontalText)
+            .padding(.leading, layout == .names ? 9 + TranscriptWordLayout.nameWidth + timeWidth + 8
+                     : TranscriptWordLayout.circleSize + 6)
+            .padding(.top, isTurnStart ? 0 : TranscriptQAWordCursor.rowSpacing)
+            .overlay(alignment: .topLeading) { margin }
+            .padding(.top, isTurnStart ? Theme.spaceXS : 0)
+    }
+
+    /// Who speaks. Clicks are the panel's: it resolves them by position, as
+    /// it does for the words.
+    private var margin: some View {
+        Group {
+            if layout == .names { nameMargin } else { circleMargin }
+        }
+        .contentShape(Rectangle())
+        .onHover { hoversMargin = selectsTurns && $0 }
+        .help(turnHelp)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([line.speaker, line.start.timecode, turnSeconds.map(TranscriptQATrim.turnLabel)]
+            .compactMap { $0 }.joined(separator: ", "))
+        .accessibilityHint("Selects the whole turn")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { onSelectTurn() }
+        .accessibilityHidden(!isTurnStart)
+    }
+
+    private var turnHelp: String {
+        let who = [line.speaker ?? (marksUnknown ? TranscriptLineFilter.unknown : nil), line.start.timecode,
+                   turnSeconds.map(TranscriptQATrim.turnLabel)].compactMap { $0 }.joined(separator: " · ")
+        return selectsTurns ? who + "\nClick to select the whole turn, or drag down over several" : who
+    }
+
+    private var nameMargin: some View {
+        HStack(alignment: .top, spacing: 0) {
+            Rectangle().fill(line.speaker == nil ? AnyShapeStyle(.quaternary) : AnyShapeStyle(speakerColor.opacity(0.75)))
+                .frame(width: 3).frame(maxHeight: .infinity)
+                .padding(.trailing, 6)
+            // The length goes under the name where the turn has a second row.
+            ViewThatFits(in: .vertical) {
+                VStack(alignment: .leading, spacing: 3) {
+                    name
+                    if let turnSeconds {
+                        Text(TranscriptQATrim.turnLabel(turnSeconds))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                name
+            }
+            .frame(width: TranscriptWordLayout.nameWidth, alignment: .topLeading)
+            Text(line.start.timecode)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(isTurnStart ? .secondary : .tertiary)
+                .frame(width: timeWidth, alignment: .trailing)
+                .padding(.top, 1)
+        }
+        .lineLimit(1)
+        .padding(.trailing, 4)
+        .background(hoversMargin ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 3))
+    }
+
+    @ViewBuilder
+    private var name: some View {
+        Group {
+            if isTurnStart, let text = shortName ?? (marksUnknown ? TranscriptLineFilter.unknown : nil) {
+                Text(text).fontWeight(.semibold).foregroundStyle(speakerColor)
+            } else {
+                Text(" ").accessibilityHidden(true)
+            }
+        }
+        .font(.caption).truncationMode(.tail)
+        .padding(.top, 1)
+    }
+
+    private var circleMargin: some View {
+        Group {
+            if isTurnStart, line.speaker != nil || marksUnknown {
+                Text(line.speaker.map(SpeakerShortNames.initials) ?? "?")
+                    .font(.system(size: 8, weight: .bold)).lineLimit(1).fixedSize()
+                    .foregroundStyle(Color(nsColor: .textBackgroundColor))
+                    .frame(width: TranscriptWordLayout.circleSize, height: TranscriptWordLayout.circleSize)
+                    .background(speakerColor, in: Circle())
+                    .overlay { if hoversMargin { Circle().strokeBorder(Color.primary.opacity(0.7), lineWidth: 1.5) } }
+                    .offset(y: -1)
+            } else {
+                Color.clear
+            }
+        }
+        .frame(width: TranscriptWordLayout.circleSize, alignment: .topLeading)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var standardLine: some View {
         HStack(alignment: .top, spacing: Theme.spaceS) {
             originalLine(line)
                 .frame(width: showsTranslation ? columnWidth : nil, alignment: .leading)
@@ -783,56 +1006,73 @@ private struct TranscriptQALineView: View, Equatable {
                     .lineLimit(1).fixedSize()
                     .help("Move the playhead to \(line.start.timecode)")
             }
-            Group {
-                FlowLayout(spacing: TranscriptQAWordCursor.wordSpacing,
-                           rowSpacing: TranscriptQAWordCursor.rowSpacing,
-                           onPlace: FlowLayoutPlacementReporter(report: reportPlacement)) {
-                    let marks = line.words.map(mark)
-                    let lines = line.words.map(underline)
-                    ForEach(line.words.indices, id: \.self) { index in
-                        wordToken(line.words[index], mark: marks[index],
-                                  joinsPrevious: joins(marks, index, index - 1), joinsNext: joins(marks, index, index + 1))
-                            .overlay(alignment: .bottomLeading) {
-                                if let under = lines[index] {
-                                    let reach = TranscriptQAWordCursor.wordSpacing + 1
-                                    let joined = lines.indices.contains(index + 1) && lines[index + 1] == under
-                                    Rectangle().fill(under.color).frame(height: 3)
-                                        .padding(.trailing, joined ? -reach : 0)
-                                        .offset(y: 3)
-                                        .allowsHitTesting(false)
-                                }
-                            }
-                            .overlay(alignment: .topLeading) {
-                                if let under = lines[index], let label = under.label,
-                                   index == 0 ? under.range.lowerBound >= line.words[index].start - 0.01
-                                              : lines[index - 1] != under {
-                                    Text(label).font(.system(size: 9, weight: .bold)).foregroundStyle(.black)
-                                        .padding(.horizontal, 3)
-                                        .background(under.color, in: RoundedRectangle(cornerRadius: 3))
-                                        .fixedSize()
-                                        .offset(x: -2, y: -10)
-                                        .allowsHitTesting(false)
-                                }
-                            }
-                            // Above the next row's blocks, which reach up into the gap.
-                            .zIndex(lines[index] == nil ? 0 : 1)
-                            .layoutValue(key: FlowLayoutItemID.self, value: line.words[index].id)
-                    }
-                }
-                // One accessibility element per line, not per word.
-                .accessibilityElement(children: .combine)
-                .help(spanSelection ? "Click a word to start a selection there, or press and drag to select a passage."
-                        + (!addsSpans ? "" : " Hold Shift to add another passage to the selection.")
-                      : "Click to select just this word; drag an anchor or use the Start / End buttons to extend")
-                .onGeometryChange(for: CGPoint.self, of: { $0.frame(in: .named("qaWordViewport")).origin }) {
-                    store.move(line: line.id, to: $0)
-                }
-                .onAppear { store.appear(line: line.id) }
-                .onDisappear { store.disappear(line: line.id) }
-            }
+            words(line)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The words, wrapped, reporting their frames to the panel.
+    private func words(_ line: TranscriptQATrim.Line) -> some View {
+        Group {
+            FlowLayout(spacing: wordSpacing,
+                       rowSpacing: TranscriptQAWordCursor.rowSpacing,
+                       onPlace: FlowLayoutPlacementReporter(report: reportPlacement)) {
+                let marks = line.words.map(mark)
+                let lines = line.words.map(underline)
+                ForEach(line.words.indices, id: \.self) { index in
+                    wordToken(line.words[index], mark: marks[index],
+                              joinsPrevious: joins(marks, index, index - 1), joinsNext: joins(marks, index, index + 1))
+                        .overlay(alignment: .bottomLeading) {
+                            if let under = lines[index] {
+                                let reach = wordSpacing + 1
+                                let joined = lines.indices.contains(index + 1) && lines[index + 1] == under
+                                Rectangle().fill(under.color).frame(height: 3)
+                                    .padding(.trailing, joined ? -reach : 0)
+                                    .offset(y: 3)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        .overlay(alignment: .topLeading) {
+                            if let under = lines[index], let label = under.label,
+                               index == 0 ? under.range.lowerBound >= line.words[index].start - 0.01
+                                          : lines[index - 1] != under {
+                                Text(label).font(.system(size: 9, weight: .bold)).foregroundStyle(.black)
+                                    .padding(.horizontal, 3)
+                                    .background(under.color, in: RoundedRectangle(cornerRadius: 3))
+                                    .fixedSize()
+                                    .offset(x: -2, y: -10)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        // Above the next row's blocks, which reach up into the gap.
+                        .zIndex(lines[index] == nil ? 0 : 1)
+                        .layoutValue(key: FlowLayoutItemID.self, value: line.words[index].id)
+                }
+            }
+            // One accessibility element per line, not per word.
+            .accessibilityElement(children: .combine)
+            .help(layout.isDense ? "" : spanSelection ? "Click a word to start a selection there, or press and drag to select a passage."
+                    + (!addsSpans ? "" : " Hold Shift to add another passage to the selection.")
+                  : "Click to select just this word; drag an anchor or use the Start / End buttons to extend")
+            .onGeometryChange(for: CGPoint.self, of: { $0.frame(in: .named("qaWordViewport")).origin }) {
+                store.move(line: line.id, to: $0)
+            }
+            .onAppear { store.appear(line: line.id) }
+            .onDisappear { store.disappear(line: line.id) }
+        }
+    }
+
+    /// Dense words sit a normal space apart.
+    private var wordSpacing: CGFloat { layout.isDense ? 2 : TranscriptQAWordCursor.wordSpacing }
+
+    private func wordColor(painted: Bool) -> Color {
+        if painted { return .primary }
+        switch layout {
+        case .standard: return .secondary
+        case .names: return .primary.opacity(0.8)
+        case .colors: return line.speaker == nil ? .secondary : speakerColor
+        }
     }
 
     /// What paints a word: the selection, or the tightest saved pick holding it.
@@ -867,7 +1107,7 @@ private struct TranscriptQALineView: View, Equatable {
         let inside = mark == .selection
         let other: Int? = if case .other(let index, _) = mark { index } else { nil }
         let dimmed = if case .other(_, true) = mark { true } else { false }
-        let reach = TranscriptQAWordCursor.wordSpacing + 1
+        let reach = wordSpacing + 1
         let edge: CGFloat = 1
         // The spoken word is marked only while playing; a parked playhead would
         // otherwise sit yellow inside the selection being made. The weight never
@@ -879,8 +1119,8 @@ private struct TranscriptQALineView: View, Equatable {
         // panel resolves clicks to words through their frames instead.
         return Text(word.text)
                 .font(.callout)
-                .foregroundStyle(spoken ? Color.black : inside || (other != nil && !dimmed) ? Color.primary : Color.secondary)
-                .padding(.horizontal, 2)
+                .foregroundStyle(spoken ? Color.black : wordColor(painted: inside || (other != nil && !dimmed)))
+                .padding(.horizontal, layout.isDense ? 1 : 2)
                 .background {
                     if spoken {
                         RoundedRectangle(cornerRadius: 3).fill(Color.yellow)

@@ -77,7 +77,7 @@ final class NanoModel {
     /// The words picked or being dragged over, before they are a clip.
     var wordRange: ClosedRange<Double>?
     /// `wordRange` comes from a press on the words, not from its handles.
-    @ObservationIgnored var isSpanning = false
+    var isSpanning = false
     /// The selected clip's ends while a handle is dragged.
     var trimRange: ClosedRange<Double>?
     /// Where the transcript opens when nothing is selected.
@@ -127,6 +127,13 @@ final class NanoModel {
     var titleProblem: String?
     /// The mood or prompt Suggest Passages used last; its plain press reuses it.
     var passageDirection = NanoAIDirection.strongest
+    /// What the AI found before for the open video, by mood, read from this
+    /// transcription (`NanoPickRules`).
+    var savedPicks: [NanoSavedPicks] = []
+    @ObservationIgnored var transcriptID: String?
+    /// Passages each mood has put in the reel since the video was opened:
+    /// Suggest Again moves on to the others.
+    @ObservationIgnored var shownPassages: [NanoMood: [ClosedRange<Double>]] = [:]
     /// The same for the title's write buttons.
     var titleDirection = NanoAIDirection.strongest
     /// Remembered dub translations of title words (`DubOverlayTranslation`'s
@@ -178,6 +185,12 @@ final class NanoModel {
         wordRange ?? trimRange ?? selectedClip?.range ?? anchor...anchor
     }
 
+    func forgetPicks() {
+        savedPicks = []
+        transcriptID = nil
+        shownPassages = [:]
+    }
+
     func clearSelection() {
         anchor = markedRange.lowerBound
         wordRange = nil
@@ -222,6 +235,7 @@ final class NanoModel {
         content = Content()
         contentVideoID = nil
         contentError = nil
+        forgetPicks()
         draft = NanoDraft()
         draftKey = nil
         selectedClipID = nil

@@ -82,6 +82,7 @@ extension AppStore {
         nano.content = .init()
         nano.contentVideoID = nil
         nano.contentError = nil
+        nano.forgetPicks()
         nano.draft = NanoDraft()
         nano.draftKey = nil
         nano.clearSelection()
@@ -166,13 +167,21 @@ extension AppStore {
                 }
                 return NanoModel.Content(rows: rows, labels: labels, roster: speakers.roster,
                     transcript: .init(.init(rows: rows, labels: labels, videoID: video.id,
-                                            speakerSpans: TranscriptSpeakers.spans(turns: turns, roster: speakers.roster))),
+                                            speakerSpans: TranscriptSpeakers.spans(turns: turns, roster: speakers.roster)),
+                                      lineWords: TranscriptWordLayout.denseLineWords),
                     questions: TranscriptQASections.sections(scenes: scenes, rows: rows, labels: labels),
                     doubts: TranscriptWordRules.doubts(in: rows))
             }.value
+            // Read last: a search finishing meanwhile saves more. They only
+            // save an AI call: without them all still works.
+            let picks = (try? await database.nanoPicks(videoID: video.id)) ?? []
             guard current() else { return }
             nano.content = content
             nano.contentVideoID = video.id
+            let transcriptID = NanoPickRules.transcriptID(rows)
+            if nano.transcriptID != transcriptID { nano.shownPassages = [:] }
+            nano.transcriptID = transcriptID
+            nano.savedPicks = picks.filter { $0.transcript == transcriptID }
             if seedsWholeClip, nano.draft.clips.isEmpty, nano.draftKey == key, rows.contains(where: { !$0.isTranslation }) {
                 let range = TalkingHeadRange.seed(duration: video.duration, rows: rows,
                                                   trimEdges: nano.settings.fields["trimEdges"]?.bool == true)
@@ -244,6 +253,17 @@ extension AppStore {
         nano.playback.seek(to: clip.start)
     }
 
+    /// The reel's length if the selected words were added; nil with no words
+    /// selected, a single one (a click to listen), or words already in it.
+    var nanoLengthWithSelection: Double? {
+        guard let range = nano.wordRange, NanoWords.count(in: range, words: nano.words) > 1,
+              NanoBRollRules.passage(holding: range, in: nano.draft.clips) == nil else { return nil }
+        let added = TranscriptQATrim.clamped(range, limits: nano.limits)
+        var draft = nano.draft
+        draft.add(NanoClip(start: added.lowerBound, end: added.upperBound))
+        return draft.duration
+    }
+
     /// The words let go: a drag over several is a clip, one word is only
     /// selected. A drag over words already in the reel stays a selection
     /// (Remove from Reel, Play).
@@ -267,6 +287,24 @@ extension AppStore {
             if let id = nano.selectedClipID { nanoEdit { $0.trim(id, to: range) } }
             nano.playback.seek(to: range.lowerBound)
         }
+    }
+
+    /// A sentence, a turn or a Shift-extended range picked with clicks. It
+    /// stays a selection until Add Passage or Return; extending the selected
+    /// passage changes that passage, as its handles do.
+    func nanoSelectWords(_ range: ClosedRange<Double>, extends: Bool = false) {
+        let range = TranscriptQATrim.clamped(range, limits: nano.limits)
+        nano.isSpanning = false
+        nano.trimRange = nil
+        nano.selectedBRollID = nil
+        nano.watchingID = nil
+        if extends, nano.wordRange == nil, let id = nano.selectedClipID {
+            nanoEdit { $0.trim(id, to: range) }
+        } else {
+            nano.selectedClipID = nil
+            nano.wordRange = range
+        }
+        nano.playback.seek(to: range.lowerBound)
     }
 
     func nanoMoveEdge(_ edge: TranscriptQATrim.Edge, to word: TranscriptQATrim.Word) {
@@ -1188,12 +1226,16 @@ extension AppStore {
                                     projectID: projectID, videoID: videoID)
     }
 
-    /// Suggest Again: the whole clip for Talking Head, else the AI's
-    /// soundbites fitted to the video's or recipe's length, as one Undo step. The AI
-    /// call runs as a background job.
-    func nanoSuggestPassages(avoiding: [ClosedRange<Double>] = [], direction: NanoAIDirection? = nil) {
+    /// The whole clip for Talking Head, else passages of the chosen mood
+    /// fitted to the video's or recipe's length, as one Undo step. Passages
+    /// the AI found before are used at once; the AI is asked, as a background
+    /// job, for a mood or length it has not looked for, for a typed prompt, or
+    /// with `askAI` (Find More), which adds to what is found and leaves a reel
+    /// that has passages alone. Suggest Again goes round what is found.
+    func nanoSuggestPassages(avoiding: [ClosedRange<Double>] = [], direction: NanoAIDirection? = nil, askAI: Bool = false) {
+        let before = nano.passageDirection
         if let direction { nano.passageDirection = direction }
-        let asked = nano.passageDirection.forPassages
+        let chosen = nano.passageDirection, asked = chosen.forPassages
         guard let video = nano.video, let key = nano.draftKey else { return }
         nano.suggestError = nil
         if nanoUsesWholeClip {
@@ -1204,26 +1246,60 @@ extension AppStore {
             return
         }
         let generation = profileGeneration
-        let target = nano.targetSeconds
-        // Suggest Again asks for something other than what the reel holds.
-        let avoiding = avoiding.isEmpty ? nano.draft.clips.map(\.range) : avoiding
+        let target = nano.targetSeconds, length = NanoPickRules.target(target)
+        let inReel = nano.draft.clips.map(\.range)
+        // The same mood pressed again asks for something other than what the
+        // reel holds; another mood starts with its own best.
+        let again = !avoiding.isEmpty || askAI || (!inReel.isEmpty && chosen == before)
+        let another = !avoiding.isEmpty, onlyFinds = askAI && !inReel.isEmpty
+        var avoiding = !again ? [] : avoiding.isEmpty ? inReel : avoiding
+        let mood = chosen.savedMood
+        if let mood {
+            let shown = nano.shownPassages[mood] ?? []
+            if let saved = nanoSavedPicks(mood), !saved.passages.isEmpty {
+                if !askAI {
+                    if !again, let ranges = NanoPickRules.best(saved, target: length) {
+                        nanoShowPassages(ranges, mood: mood, shown: ranges)
+                        return
+                    }
+                    if again, let next = NanoPickRules.again(saved, target: length, inReel: avoiding, shown: shown) {
+                        nanoShowPassages(next.ranges, mood: mood, shown: next.shown)
+                        return
+                    }
+                    // Every passage found is in the reel: the list under it
+                    // says so, beside Find More.
+                    if again, !another { return }
+                }
+                avoiding += saved.ranges
+            }
+            if again { avoiding += shown }
+        }
         jobs.start(.soundbites, title: "Pick passages — \(video.filename)", project: activeProject,
                    profileGeneration: generation, subjectID: nanoSuggestJobID(video.id)) { [weak self] log in
             guard let self else { return nil }
             do {
                 if let target { log("Aiming for \(Int(target.rounded())) s") }
-                if let asked { log("Looking for: \(self.nano.passageDirection.label)") }
+                if asked != nil { log("Looking for: \(chosen.label)") }
+                let database = self.database
+                let transcript = await self.nanoTranscriptID(video.id, in: database)
                 let outcome = try await self.findSoundbites(in: video, provider: nil, model: nil, direction: asked,
                                                                   target: target, avoiding: avoiding, log: log)
-                guard generation == self.profileGeneration, self.nano.draftKey == key else { return nil }
-                let ranges = NanoPassagePick.fit(outcome.value.map { $0.start...$0.end }, target: target, avoiding: avoiding)
-                let clips = ranges.map { range in
-                    let clamped = TranscriptQATrim.clamped(range, limits: self.nano.limits)
-                    return NanoClip(start: clamped.lowerBound, end: clamped.upperBound)
+                var added: Int?
+                if let mood {
+                    added = await self.nanoSavePicks([mood: outcome.value], video: video, target: length, transcript: transcript,
+                                                     in: database, generation: generation)
                 }
-                self.nano.clearSelection()
-                self.nanoEdit { $0.replace(with: clips) }
-                log("Picked \(clips.count) passage\(clips.count == 1 ? "" : "s")")
+                guard generation == self.profileGeneration, self.nano.draftKey == key else { return nil }
+                if onlyFinds, let mood {
+                    if added == nil { self.nano.suggestError = "What the AI found could not be kept." }
+                    else if added == 0 { self.nano.suggestError = "The AI found no others for \(mood.label)." }
+                    log("Found \(added ?? 0) more")
+                    return nil
+                }
+                let ranges = NanoPassagePick.fit(outcome.value.map { $0.start...$0.end }, target: target, avoiding: avoiding)
+                let shown = again ? mood.flatMap { self.nano.shownPassages[$0] } ?? [] : []
+                self.nanoShowPassages(ranges, mood: mood, shown: shown + ranges)
+                log("Picked \(ranges.count) passage\(ranges.count == 1 ? "" : "s")")
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -1232,6 +1308,99 @@ extension AppStore {
                 }
                 throw error
             }
+            return nil
+        }
+    }
+
+    /// `shown`: what counts as shown for the mood from now on.
+    private func nanoShowPassages(_ ranges: [ClosedRange<Double>], mood: NanoMood?, shown: [ClosedRange<Double>]) {
+        let clips = ranges.map { range in
+            let clamped = TranscriptQATrim.clamped(range, limits: nano.limits)
+            return NanoClip(start: clamped.lowerBound, end: clamped.upperBound)
+        }
+        nano.clearSelection()
+        nanoEdit { $0.replace(with: clips) }
+        if let mood { nano.shownPassages[mood] = shown }
+    }
+
+    // MARK: Saved passages (docs/Nano-Saved-Moods-Plan.md)
+
+    /// What is saved for the mood at about the open reel's length.
+    func nanoSavedPicks(_ mood: NanoMood) -> NanoSavedPicks? {
+        guard let transcript = nano.transcriptID else { return nil }
+        return NanoPickRules.saved(nano.savedPicks, mood: mood, transcript: transcript, target: NanoPickRules.target(nano.targetSeconds))
+    }
+
+    /// The chosen mood's passages found and not in the reel, for the list
+    /// under it; nil with nothing found, a typed prompt or a whole-clip reel.
+    var nanoFoundPassages: (mood: NanoMood, total: Int, others: [ClosedRange<Double>])? {
+        guard !nanoUsesWholeClip, let mood = nano.passageDirection.savedMood,
+              let saved = nanoSavedPicks(mood), !saved.passages.isEmpty else { return nil }
+        return (mood, saved.passages.count, NanoPickRules.others(saved, inReel: nano.draft.clips.map(\.range)))
+    }
+
+    /// Passages ready per mood, for the menu; a mood never looked for is missing.
+    var nanoPickCounts: [NanoMood: Int] {
+        NanoMood.allCases.reduce(into: [:]) { $0[$1] = nanoSavedPicks($1)?.passages.count }
+    }
+
+    private func nanoAllMoodsJobID(_ videoID: Int64) -> String { "nano-all-\(videoID)" }
+
+    /// Find All Moods is running for the open video.
+    var nanoIsFindingAllMoods: Bool {
+        guard let id = nano.videoID else { return false }
+        return jobs.latest(.soundbites, subjectID: nanoAllMoodsJobID(id))?.status == .running
+    }
+
+    /// Finds passages for every mood in one AI call and saves them. The reel
+    /// stays as it is: picking a mood then takes its passages at once.
+    func nanoFindAllMoods() {
+        guard let video = nano.video, nano.draftKey != nil, !nanoUsesWholeClip else { return }
+        let generation = profileGeneration, target = nano.targetSeconds
+        jobs.start(.soundbites, title: "Find all moods — \(video.filename)", project: activeProject,
+                   profileGeneration: generation, subjectID: nanoAllMoodsJobID(video.id)) { [weak self] log in
+            guard let self, let database = self.database else { return nil }
+            let transcript = await self.nanoTranscriptID(video.id, in: database)
+            let rows = try await database.fetchTranscripts(videoID: video.id).filter { !$0.isTranslation }
+            guard !rows.isEmpty else {
+                throw AIError.notConfigured("\(video.filename) has no transcript yet — run Transcribe on it first.")
+            }
+            if let target { log("Aiming for \(Int(target.rounded())) s") }
+            let (prompt, sampled) = await SoundbiteFinder.allMoodsPrompt(video: video, transcript: rows, target: target)
+            if sampled { log("Long transcript: reading \(SoundbiteFinder.sampleWindows) stretches spread across the whole video") }
+            let response = try await self.ai.call(prompt: prompt, task: .moodPassages, timeout: 400, log: log)
+            let found = SoundbiteFinder.parseMoods(response.text, duration: video.duration)
+            guard found.values.contains(where: { !$0.isEmpty }) else {
+                throw AIError.unusableResponse("The model found no usable passages in the transcript.")
+            }
+            let saved = await self.nanoSavePicks(found, video: video, target: NanoPickRules.target(target), transcript: transcript,
+                                                 in: database, generation: generation)
+            log(saved != nil ? NanoMood.allCases.compactMap { mood in found[mood].map { "\(mood.label): \($0.count)" } }.joined(separator: ", ")
+                : "The passages could not be kept: the transcript changed meanwhile.")
+            return nil
+        }
+    }
+
+    private func nanoTranscriptID(_ videoID: Int64, in database: Database?) async -> String? {
+        NanoPickRules.transcriptID((try? await database?.fetchTranscripts(videoID: videoID)) ?? [])
+    }
+
+    /// Keeps what the AI found, unless the video was transcribed again while
+    /// it looked (`transcript` is the one it started from).
+    /// How many were new; nil when they were not kept.
+    @discardableResult
+    private func nanoSavePicks(_ found: [NanoMood: [SoundbiteFinder.Soundbite]], video: VideoRecord, target: Double, transcript: String?,
+                               in database: Database?, generation: Int) async -> Int? {
+        guard let database, let transcript, await nanoTranscriptID(video.id, in: database) == transcript else { return nil }
+        let picks = found.map { mood, items in
+            NanoSavedPicks(mood: mood, target: target, transcript: transcript, passages: items.map { .init(start: $0.start, end: $0.end) })
+        }
+        do {
+            let (all, added) = try await database.addNanoPicks(videoID: video.id, transcript: transcript, picks)
+            if generation == profileGeneration, nano.videoID == video.id, nano.transcriptID == transcript { nano.savedPicks = all }
+            return added
+        } catch {
+            ErrorLog.record("Nano: could not save the passages found", error.localizedDescription)
             return nil
         }
     }

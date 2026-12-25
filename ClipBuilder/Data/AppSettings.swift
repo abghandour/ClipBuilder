@@ -365,6 +365,7 @@ nonisolated enum AICatalog {
         "curate": "AI favorites",
         "search": "Library search",
         "soundbites": "Soundbite finding",
+        "mood_passages": "Find all moods",
         "cover": "Cover frame picking",
         "dedupe": "Duplicate detection",
         "trim": "Trim suggestion",
@@ -407,6 +408,7 @@ nonisolated enum AICatalog {
         "curate": "claude",
         "search": "claude",
         "soundbites": "claude",
+        "mood_passages": "claude",
         "cover": "claude",
         "dedupe": "claude",
         "trim": "claude",
@@ -606,6 +608,10 @@ nonisolated enum AICatalog {
                        ("qwen", "qwen3-coder-flash"),
                        ("kimi", "kimi-code/kimi-for-coding"),
                        ("gemini", "gemini-3.8-flash")],
+        // Every mood in one answer: a small model spreads itself thin.
+        "mood_passages": [("claude", "claude-sonnet-5-5"),
+                          ("antigravity", "gemini-3.1-pro-high"),
+                          ("gemini", "gemini-3.1-pro-preview")],
         // Cover frame picking looks at candidate frames: multimodal + cheap.
         "cover": [("antigravity", "gemini-3.8-flash-medium"),
                   ("claude", "claude-sonnet-5-5"),
@@ -649,7 +655,7 @@ nonisolated enum AICatalog {
     /// Tasks that take the catalog's model for their provider when the user
     /// (or the team) has chosen none, instead of the provider's own default:
     /// a small default model fails at these outright. A chosen model still wins.
-    static let recommendedWhenUnset: Set<String> = ["route", "technique", "fight_moments"]
+    static let recommendedWhenUnset: Set<String> = ["route", "technique", "fight_moments", "mood_passages"]
 
     /// The model a task runs on with `provider` when none is chosen for the
     /// task; nil means the provider's own model applies.

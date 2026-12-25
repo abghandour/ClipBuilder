@@ -9,19 +9,15 @@ struct NanoTranscriptColumn: View {
     @Environment(AppStore.self) private var store
     let video: VideoRecord
     @State private var editingTranscript = false
+    /// Names in a margin or coloured words, remembered across launches.
+    @AppStorage(TranscriptWordLayout.key) private var layoutRaw = TranscriptWordLayout.colors.rawValue
+    private var layout: TranscriptWordLayout { .remembered(layoutRaw) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.spaceS) {
             // One row for the column: its title, the reel's Undo / Redo, Play
             // and the transcript sheet. The panel draws no title of its own.
-            HStack(spacing: Theme.spaceS) {
-                Text("Transcript").font(.headline).lineLimit(1).fixedSize()
-                Spacer(minLength: Theme.spaceS)
-                undoRedo
-                playButton
-                editButton
-            }
-            NanoReviewChips(video: video)
+            header
             content
         }
         .sheet(isPresented: $editingTranscript, onDismiss: {
@@ -30,6 +26,35 @@ struct NanoTranscriptColumn: View {
         }) {
             TranscriptSheet(video: video).environment(store)
         }
+    }
+
+    /// Only the edit button is built per width: the review button holds an
+    /// open sheet, which would close when the width picked another copy.
+    private var header: some View {
+        HStack(spacing: Theme.spaceS) {
+            Text("Transcript").font(.headline).lineLimit(1).fixedSize()
+            layoutToggle
+            NanoReviewButton(video: video)
+            Spacer(minLength: Theme.spaceS)
+            undoRedo
+            playButton
+            ViewThatFits(in: .horizontal) {
+                editButton(short: false)
+                editButton(short: true)
+            }
+            .layoutPriority(1)
+        }
+    }
+
+    private var layoutToggle: some View {
+        Picker("Transcript layout", selection: Binding(get: { layout }, set: { layoutRaw = $0.rawValue })) {
+            ForEach(TranscriptWordLayout.dense, id: \.self) { option in
+                Image(systemName: option == .names ? "person.text.rectangle" : "arrow.right.and.line.vertical.and.arrow.left")
+                    .accessibilityLabel(option.title).tag(option)
+            }
+        }
+        .pickerStyle(.segmented).labelsHidden().fixedSize()
+        .help("Left: speaker and time beside the words. Right: concise, words in their speaker's color with initials.")
     }
 
     private var content: some View {
@@ -98,7 +123,7 @@ struct NanoTranscriptColumn: View {
             },
             spanSelection: true,
             onSpanPreview: { range in
-                nano.isSpanning = true
+                if !nano.isSpanning { nano.isSpanning = true }
                 nano.trimRange = nil
                 nano.wordRange = range
             },
@@ -106,7 +131,8 @@ struct NanoTranscriptColumn: View {
             // passage's colour matches its numbered row in Your reel, which
             // has the remove button (user, December 20, 2026).
             spanNoun: "Passage", clickSelectsSpan: false,
-            footer: AnyView(strip), showsTitle: false, showsTurnLengths: true)
+            footer: AnyView(NanoCutStrip { editingTranscript = true }), showsTitle: false, showsTurnLengths: true,
+            layout: layout, onSelectRange: { store.nanoSelectWords($0, extends: $1) })
     }
 
     /// Plays the recording from the word last clicked, as Space does.
@@ -123,93 +149,15 @@ struct NanoTranscriptColumn: View {
         .help(playing ? "Pause (Space)" : "Play from the word you clicked (Space)")
     }
 
-    private var editButton: some View {
+    private func editButton(short: Bool) -> some View {
         let doubts = store.nano.content.doubts.count
         return Button { editingTranscript = true } label: {
-            Label(doubts == 0 ? "Edit Transcript…" : "Edit Transcript… · \(doubts) unsure", systemImage: "pencil")
+            Label(short ? (doubts == 0 ? "Edit…" : "Edit… · \(doubts)")
+                  : doubts == 0 ? "Edit Transcript…" : "Edit Transcript… · \(doubts) unsure", systemImage: "pencil")
                 .lineLimit(1).fixedSize()
         }
         .help(doubts == 0 ? "Fix words and speakers in the transcript sheet"
               : "Fix words and speakers in the transcript sheet. \(doubts) words the transcriber was not sure of are marked there.")
-    }
-
-    /// What can be done with the selection.
-    @ViewBuilder
-    private var strip: some View {
-        let nano = store.nano
-        if let range = nano.wordRange, !nano.isSpanning, NanoBRollRules.passage(holding: range, in: nano.draft.clips) != nil {
-            // Words already in the reel: take them out, or hear them.
-            HStack(spacing: Theme.spaceS) {
-                let picked = nano.words.filter { TranscriptQATrim.contains($0, in: range) }
-                Text(String(format: "%.1f s · %d word%@", range.upperBound - range.lowerBound, picked.count, picked.count == 1 ? "" : "s"))
-                    .font(.callout.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
-                Spacer(minLength: 0)
-                Button("Remove from Reel", systemImage: "xmark") { store.nanoRemoveWords(range) }
-                    .lineLimit(1).fixedSize().help("Take these words out of the reel. Undo brings them back.")
-                Button("Play", systemImage: "play.fill") { hear(range.lowerBound, range.upperBound) }
-                    .lineLimit(1).fixedSize()
-                wordMenu(range: range, picked: picked)
-            }
-            .controlSize(.small)
-        } else if let range = nano.wordRange, !nano.isSpanning {
-            HStack(spacing: Theme.spaceS) {
-                let picked = nano.words.filter { TranscriptQATrim.contains($0, in: range) }
-                Text(picked.count == 1 ? "“\(picked[0].text)”" : "\(picked.count) words")
-                    .truncationMode(.tail)
-                Text(range.lowerBound.timecode).font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
-                Spacer(minLength: 0)
-                Button("Add Passage", systemImage: "plus") { store.nanoAdd(range) }
-                    .lineLimit(1).fixedSize()
-                    .help("Add this as a passage (Return)")
-                wordMenu(range: range, picked: picked)
-            }
-            .controlSize(.small)
-        } else if let clip = nano.selectedClip, let number = nano.draft.number(of: clip.id) {
-            HStack(spacing: Theme.spaceS) {
-                Text("Passage \(number)").fontWeight(.semibold).fixedSize()
-                Text("\(clip.start.timecode) – \(clip.end.timecode)")
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
-                Spacer(minLength: 0)
-                stepper("Start", earlier: .wordBefore, later: .dropFirstWord)
-                stepper("End", earlier: .dropLastWord, later: .wordAfter)
-            }
-            .controlSize(.small)
-        } else {
-            Text("Drag across words to add a passage. Click a word to go there.")
-                .font(.caption).foregroundStyle(.secondary).truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private func stepper(_ name: String, earlier: TranscriptQATrim.Step, later: TranscriptQATrim.Step) -> some View {
-        HStack(spacing: 2) {
-            Text(name).font(.caption).foregroundStyle(.secondary)
-            Button("\(name) one word earlier", systemImage: "chevron.left") { store.nanoStep(earlier) }
-                .help("\(name) one word earlier (\(name == "Start" ? "⇧⌥←" : "⌥←"))")
-            Button("\(name) one word later", systemImage: "chevron.right") { store.nanoStep(later) }
-                .help("\(name) one word later (\(name == "Start" ? "⇧⌥→" : "⌥→"))")
-        }
-        .labelStyle(.iconOnly).buttonStyle(.borderlessHover).fixedSize()
-    }
-
-    private func wordMenu(range: ClosedRange<Double>, picked: [TranscriptQATrim.Word]) -> some View {
-        let nano = store.nano
-        let clip = nano.draft.clips.first { $0.range.contains((range.lowerBound + range.upperBound) / 2) }
-        return Menu("More") {
-            if let clip, let number = nano.draft.number(of: clip.id) {
-                Button("Adjust Passage \(number)") { store.nanoSelect(clip.id, jumps: false) }
-            }
-            Button("Edit Transcript…") { editingTranscript = true }
-            Divider()
-            Button("Clear Selection") { nano.clearSelection() }
-        }
-        .fixedSize()
-        .help("Adjust the passage, or open the transcript sheet to fix words and speakers")
-    }
-
-    private func hear(_ start: Double, _ end: Double) {
-        let range = TranscriptWordRules.listenRange(start: start, end: end, duration: video.duration)
-        store.nano.playback.play(from: range.lowerBound, until: range.upperBound)
     }
 }
 

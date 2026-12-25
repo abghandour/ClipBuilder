@@ -28,6 +28,9 @@ struct TranscriptFindRow: View {
     /// A narrow column (the Express transcript) puts the speakers on a
     /// second row when one row does not hold everything.
     var stacksWhenNarrow = false
+    /// A dense transcript: a shorter search field, first names, no
+    /// "Speaker" label, and the dots in the transcript's softer colours.
+    var compact = false
 
     var body: some View {
         if stacksWhenNarrow {
@@ -120,7 +123,7 @@ struct TranscriptFindRow: View {
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 5)
-        .frame(minWidth: 130, idealWidth: 300, maxWidth: 320)
+        .frame(minWidth: 130, idealWidth: compact ? 170 : 300, maxWidth: compact ? 200 : 320)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
         .help(allowsReplace ? "Find text in the lines on show and their translations, ignoring case and accents (Command-F)"
               : "Find text in the lines on show, ignoring case and accents. Return goes to the next match.")
@@ -137,10 +140,10 @@ struct TranscriptFindRow: View {
 
     private var speakerPills: some View {
         HStack(spacing: 6) {
-            Text("Speaker").foregroundStyle(.secondary).lineLimit(1).fixedSize()
+            if !compact { Text("Speaker").foregroundStyle(.secondary).lineLimit(1).fixedSize() }
             pill(nil, title: "All", count: nil)
             ForEach(speakers) { speaker in
-                pill(speaker.name, title: speaker.name, count: speaker.count)
+                pill(speaker.name, title: compact ? SpeakerShortNames.short(speaker.name, among: speakers.map(\.name)) : speaker.name, count: speaker.count)
             }
         }
     }
@@ -155,7 +158,7 @@ struct TranscriptFindRow: View {
             // as a dot; the one on show is filled and outlined.
             HStack(spacing: 5) {
                 if let name {
-                    Circle().fill(SpeakerColors.color(for: name)).frame(width: 7, height: 7)
+                    Circle().fill(compact ? SpeakerColors.pastel(for: name) : SpeakerColors.color(for: name)).frame(width: 7, height: 7)
                         .accessibilityHidden(true)
                 }
                 Text(title).fontWeight(selected ? .semibold : .regular)
@@ -173,9 +176,9 @@ struct TranscriptFindRow: View {
         .buttonStyle(.plain)
         .fixedSize()
         .help(name == nil ? "Show every speaker's lines"
-              : selected ? "Showing only \(title)'s lines. Click to show everyone."
-              : "Show only \(title)'s lines")
-        .accessibilityLabel(name == nil ? "All speakers" : "\(title), \(count ?? 0) lines")
+              : selected ? "Showing only \(name ?? title)'s lines. Click to show everyone."
+              : "Show only \(name ?? title)'s lines")
+        .accessibilityLabel(name == nil ? "All speakers" : "\(name ?? title), \(count ?? 0) lines")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

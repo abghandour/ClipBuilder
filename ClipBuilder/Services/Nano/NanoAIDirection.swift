@@ -64,7 +64,7 @@ nonisolated enum NanoMood: String, CaseIterable, Identifiable, Codable, Sendable
     }
 }
 
-nonisolated struct NanoAIDirection: Equatable, Sendable {
+nonisolated struct NanoAIDirection: Hashable, Sendable {
     var mood: NanoMood = .strongest
     /// Prompt…: the user's own instructions, used instead of the mood.
     var prompt: String?
@@ -75,6 +75,10 @@ nonisolated struct NanoAIDirection: Equatable, Sendable {
         let text = prompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return text.isEmpty ? nil : text
     }
+
+    /// The mood whose passages are saved; nil for the user's own prompt,
+    /// which always asks the AI.
+    var savedMood: NanoMood? { typed == nil ? mood : nil }
 
     /// The menu's choice as a short name ("Uplifting", "Your prompt").
     var label: String { typed == nil ? mood.label : "Your Prompt" }

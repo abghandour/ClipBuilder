@@ -111,6 +111,45 @@ nonisolated enum SoundbiteFinder {
         """
     }
 
+    /// Find All Moods' transcript budget: its model reads far more than the
+    /// quick one, and the answer is kept, so long interviews go in whole.
+    static let allMoodsTranscriptChars = 100_000
+
+    /// Every mood in one call.
+    @concurrent
+    static func allMoodsPrompt(video: VideoRecord, transcript: [TranscriptRow], target: Double?) async -> (prompt: String, sampled: Bool) {
+        let (lines, sampled) = transcriptLines(transcript, budget: allMoodsTranscriptChars)
+        let moods = NanoMood.allCases
+            .map { "- \($0.rawValue): \($0.passages ?? "Pick the strongest moments of the whole video, whatever their mood.")" }
+        let lists = NanoMood.allCases.dropFirst().map { "\"\($0.rawValue)\": [...]" }.joined(separator: ", ")
+        return ("""
+        You are mining a \(Int(video.duration))s video's transcript for SOUNDBITES — the short, self-contained spoken moments a short-form reel could be built around: a bold claim, a raw emotion, a sharp insight, a funny line, a quotable answer.
+
+        ## TRANSCRIPT of "\(video.filename)" (each line is [start–end] in seconds\(sampled ? "; the video is long, so stretches from across all of it are shown" : ""))
+        \(lines.joined(separator: "\n"))
+
+        ## MOODS
+        \(moods.joined(separator: "\n"))
+
+        For each mood on its own, go through the whole transcript again: a moment that fits the mood beats a stronger moment that does not. The same moment may appear under several moods when it truly fits each.
+
+        ## OUTPUT
+        For every mood pick up to 6 soundbites, RANKED BEST FIRST: the first one is the one you would open that mood's reel with. \(lengthLine(target)) Each must stand on its own without setup and start and end at natural sentence boundaries. Return ONLY a JSON object with one list per mood:
+        {"\(NanoMood.allCases[0].rawValue)": [{"start": <seconds>, "end": <seconds>, "quote": "<the words, verbatim from the transcript>"}], \(lists)}
+        Fewer, or an empty list, is right when the video has little of a mood; never invent words the transcript doesn't contain.
+        """, sampled)
+    }
+
+    /// The moods the model answered for, best first in each; a mood it left
+    /// out is missing, one it found nothing for is empty.
+    static func parseMoods(_ response: String, duration: Double) -> [NanoMood: [Soundbite]] {
+        guard let object = AIResponseParser.jsonObject(from: response) else { return [:] }
+        return NanoMood.allCases.reduce(into: [:]) { result, mood in
+            guard let raw = object[mood.rawValue] as? [[String: Any]] else { return }
+            result[mood] = soundbites(raw, duration: duration)
+        }
+    }
+
     /// The reel's length decides how long each soundbite should be.
     static func lengthLine(_ target: Double?) -> String {
         guard let target, target > 0 else { return "Each runs roughly 5–25 seconds." }
@@ -129,7 +168,11 @@ nonisolated enum SoundbiteFinder {
     static func parse(_ response: String, duration: Double) -> [Soundbite] {
         guard let object = AIResponseParser.jsonObject(from: response),
               let raw = object["soundbites"] as? [[String: Any]] else { return [] }
-        return raw.compactMap { entry in
+        return soundbites(raw, duration: duration)
+    }
+
+    private static func soundbites(_ raw: [[String: Any]], duration: Double) -> [Soundbite] {
+        raw.compactMap { entry in
             let start = (entry["start"] as? NSNumber)?.doubleValue ?? -1
             let end = (entry["end"] as? NSNumber)?.doubleValue ?? -1
             guard start >= 0, end > start, start < duration,

@@ -40,7 +40,8 @@ nonisolated enum TranscriptQATrim {
 
         init() {}
 
-        init(_ input: Input) {
+        /// `lineWords`: the longest line, in words.
+        init(_ input: Input, lineWords: Int = maximumLineWords) {
             let rows = input.rows.filter { $0.videoID == input.videoID && !$0.isTranslation }.sorted {
                 if $0.startTime != $1.startTime { return $0.startTime < $1.startTime }
                 return $0.id < $1.id
@@ -56,13 +57,13 @@ nonisolated enum TranscriptQATrim {
                                                         spans: spans) {
                     // A run longer than a line (one long untimed row) is cut
                     // into lines itself, not only kept from merging.
-                    for (offset, chunk) in Self.chunks(run.words).enumerated() {
+                    for (offset, chunk) in Self.chunks(run.words, maximum: lineWords).enumerated() {
                         let start = offset == 0 ? run.start : chunk.first?.start ?? run.start
                         let end = chunk.last.map { max($0.end, start) } ?? run.end
                         let last = chunk.last == run.words.last
                         let runEnd = last ? max(run.end, end) : end
                         if let index = lines.indices.last, let label = run.label, label == lines[index].speaker,
-                           lines[index].words.count + chunk.count <= Self.maximumLineWords {
+                           lines[index].words.count + chunk.count <= lineWords {
                             lines[index].end = max(lines[index].end, runEnd)
                             lines[index].words.append(contentsOf: chunk)
                         } else {
@@ -80,11 +81,11 @@ nonisolated enum TranscriptQATrim {
             }
         }
 
-        /// Pieces of at most `maximumLineWords` words, in order.
-        static func chunks(_ words: [Word]) -> [[Word]] {
-            guard words.count > maximumLineWords else { return [words] }
-            return stride(from: 0, to: words.count, by: maximumLineWords).map {
-                Array(words[$0..<min($0 + maximumLineWords, words.count)])
+        /// Pieces of at most `maximum` words, in order.
+        static func chunks(_ words: [Word], maximum: Int = maximumLineWords) -> [[Word]] {
+            guard words.count > maximum else { return [words] }
+            return stride(from: 0, to: words.count, by: maximum).map {
+                Array(words[$0..<min($0 + maximum, words.count)])
             }
         }
 

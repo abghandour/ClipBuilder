@@ -166,6 +166,19 @@ actor Database {
     );
     CREATE INDEX IF NOT EXISTS idx_fight_moments_video ON fight_moments(video_id, rank);
 
+    -- Passages Nano's AI found per mood, for one transcription and about one
+    -- reel length (NanoSavedPicks). Local, not in Team Sync.
+    CREATE TABLE IF NOT EXISTS nano_passage_picks (
+        id INTEGER PRIMARY KEY,
+        video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+        mood TEXT NOT NULL,
+        target REAL NOT NULL,
+        transcript TEXT NOT NULL,
+        passages TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT DEFAULT (datetime('now')),
+        UNIQUE (video_id, mood, target)
+    );
+
     CREATE TABLE IF NOT EXISTS moments (
         id INTEGER PRIMARY KEY,
         video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,

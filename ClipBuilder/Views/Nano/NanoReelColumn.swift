@@ -18,7 +18,7 @@ struct NanoTranscriptStep: View {
             // Wide enough for its header (Play, Clear, Suggest Again, model)
             // inside the padding.
             NanoPassagePanel(video: video)
-                .frame(width: 460)
+                .frame(width: 460, alignment: .leading)
         }
         .task(id: store.activeProjectID) { await store.nanoLoadBRollLibrary() }
         .sheet(item: Binding(get: { store.nano.brollSheet }, set: { store.nano.brollSheet = $0 })) { request in
@@ -53,6 +53,7 @@ private struct NanoPassagePanel: View {
     enum Tab: Hashable { case passages, words }
     /// Whole-clip reels have one passage, so they open on the words.
     @State private var tab: Tab?
+    @State private var prompting = false
 
     var body: some View {
         let nano = store.nano
@@ -61,52 +62,36 @@ private struct NanoPassagePanel: View {
         let shown = tab ?? (whole ? .words : .passages)
         VStack(alignment: .leading, spacing: Theme.spaceM) {
             VStack(alignment: .leading, spacing: Theme.spaceS) {
+                // A mood's name makes the suggest button wide: the other
+                // buttons shorten, before the header can outgrow the column.
+                // What opens a popover stays outside: one would close when
+                // the width picks another copy.
                 HStack(spacing: Theme.spaceS) {
-                    Text("Your reel").font(.headline).lineLimit(1).fixedSize()
-                    Spacer(minLength: Theme.spaceS)
-                    if store.nanoIsSuggesting {
-                        ProgressView().controlSize(.small)
-                        Text("Picking…").font(.callout).foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                    } else {
-                        let empty = nano.draft.clips.isEmpty
-                        if !empty {
-                            let playing = nano.playback.isPlaying
-                            Button {
-                                if playing { store.nanoStopReelPlay() }
-                                else { store.nanoPlayReel(0...NanoReelClock.length(nano.draft.clips)) }
-                            } label: {
-                                Label(playing ? "Stop" : "Play", systemImage: playing ? "stop.fill" : "play.fill")
-                                    .lineLimit(1).fixedSize()
-                            }
-                            .fixedSize()
-                            .help(playing ? "Stop playing" : "Play the passages one after another, as the reel will run")
-                            .accessibilityLabel(playing ? "Stop" : "Play Reel")
-                            Button { store.nanoClearReel() } label: {
-                                Label("Clear", systemImage: "xmark.circle").lineLimit(1).fixedSize()
-                            }
-                            .buttonStyle(.borderlessHover)
-                            .disabled(nano.draftKey == nil)
-                            .help("Take every passage out of the reel, with their B-roll. Undo brings them back.")
-                        }
-                        if whole {
-                            Button { store.nanoSuggestPassages() } label: {
-                                Label("Whole Clip Again", systemImage: "sparkles").lineLimit(1).fixedSize()
-                            }
-                            .disabled(nano.draftKey == nil || nano.content.rows.isEmpty)
-                            .help("Keep the whole clip again, without the small talk at the start and end")
-                        } else {
-                            NanoAIDirectionMenu(
-                                title: empty ? "Suggest Passages" : "Suggest Again", current: nano.passageDirection,
-                                promptExample: "e.g. moments where he talks about his family, nothing about the fight",
-                                help: "Let the AI pick passages that fit the length under the bar. The menu sets the mood, or Prompt… says what to look for. Undo brings the previous ones back.",
-                                run: { store.nanoSuggestPassages(direction: $0) })
-                            .disabled(nano.draftKey == nil || nano.content.rows.isEmpty)
-                            MiniModelButton(tasks: [AITask.soundbites.rawValue])
-                        }
+                    ViewThatFits(in: .horizontal) {
+                        header(whole: whole, .full)
+                        header(whole: whole, .iconClear)
+                        header(whole: whole, .shortTitle)
+                        header(whole: whole, .iconPlay)
+                        header(whole: whole, .noMood)
                     }
+                    if !whole, !store.nanoIsSuggesting {
+                        MiniModelButton(tasks: [AITask.soundbites.rawValue, AITask.moodPassages.rawValue])
+                    }
+                }
+                .popover(isPresented: $prompting, attachmentAnchor: .point(UnitPoint(x: 0.8, y: 1)), arrowEdge: .bottom) {
+                    NanoPromptPanel(example: Self.promptExample, text: nano.passageDirection.prompt ?? "",
+                                    close: { prompting = false },
+                                    run: { store.nanoSuggestPassages(direction: NanoAIDirection(prompt: $0)) })
                 }
                 explanation(whole: whole)
                 meter(whole: whole)
+                if store.nanoIsFindingAllMoods {
+                    HStack(spacing: Theme.spaceXS) {
+                        ProgressView().controlSize(.mini)
+                        Text("Finding all moods… you can keep working.")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                    }
+                }
                 if let error = nano.suggestError {
                     FormCaption("Could not pick passages: \(error)", tone: .warning)
                 }
@@ -116,6 +101,8 @@ private struct NanoPassagePanel: View {
                      : "No passages yet. Drag across words in the transcript, or press Suggest Passages.")
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                ScrollView { NanoFoundList().padding(.horizontal, Theme.spaceS) }
+                    .scrollBounceBehavior(.basedOnSize)
                     .frame(maxHeight: .infinity, alignment: .top)
             } else {
                 let brolls = NanoBRollRules.numbered(clips).count
@@ -130,7 +117,11 @@ private struct NanoPassagePanel: View {
                     case .passages:
                         VStack(alignment: .leading, spacing: 0) {
                             ScrollView {
-                                NanoPassageList().padding(.horizontal, Theme.spaceS)
+                                VStack(alignment: .leading, spacing: 0) {
+                                    NanoPassageList()
+                                    NanoFoundList()
+                                }
+                                .padding(.horizontal, Theme.spaceS)
                             }
                             .scrollBounceBehavior(.basedOnSize)
                             NanoSpeakerTimeRow(entries: NanoSpeakerTime.entries(clips, source: nano.content.transcript))
@@ -152,6 +143,72 @@ private struct NanoPassagePanel: View {
         .padding(Theme.spaceM)
     }
 
+    private static let promptExample = "e.g. moments where he talks about his family, nothing about the fight"
+
+    /// The header's steps from wide to narrow, each keeping the ones before.
+    private enum HeaderFit: Int {
+        case full, iconClear, shortTitle, iconPlay, noMood
+        func reached(_ step: HeaderFit) -> Bool { rawValue >= step.rawValue }
+    }
+
+    private func header(whole: Bool, _ fit: HeaderFit) -> some View {
+        let nano = store.nano
+        let empty = nano.draft.clips.isEmpty
+        return HStack(spacing: Theme.spaceS) {
+            Text("Your reel").font(.headline).lineLimit(1).fixedSize()
+            Spacer(minLength: Theme.spaceS)
+            if store.nanoIsSuggesting {
+                ProgressView().controlSize(.small)
+                Text("Picking…").font(.callout).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+            } else {
+                if !empty {
+                    let playing = nano.playback.isPlaying
+                    Button {
+                        if playing { store.nanoStopReelPlay() }
+                        else { store.nanoPlayReel(0...NanoReelClock.length(nano.draft.clips)) }
+                    } label: {
+                        headerLabel(playing ? "Stop" : "Play", playing ? "stop.fill" : "play.fill", iconOnly: fit.reached(.iconPlay))
+                    }
+                    .fixedSize()
+                    .help(playing ? "Stop playing" : "Play the passages one after another, as the reel will run")
+                    .accessibilityLabel(playing ? "Stop" : "Play Reel")
+                    Button { store.nanoClearReel() } label: {
+                        headerLabel("Clear", "xmark.circle", iconOnly: fit.reached(.iconClear))
+                    }
+                    .buttonStyle(.borderlessHover)
+                    .disabled(nano.draftKey == nil)
+                    .help("Clear: take every passage out of the reel, with their B-roll. Undo brings them back.")
+                    .accessibilityLabel("Clear")
+                }
+                if whole {
+                    Button { store.nanoSuggestPassages() } label: {
+                        Label("Whole Clip Again", systemImage: "sparkles").lineLimit(1).fixedSize()
+                    }
+                    .disabled(nano.draftKey == nil || nano.content.rows.isEmpty)
+                    .help("Keep the whole clip again, without the small talk at the start and end")
+                } else {
+                    NanoAIDirectionMenu(
+                        title: fit == .noMood || !fit.reached(.shortTitle) ? (empty ? "Suggest Passages" : "Suggest Again")
+                            : (empty ? "Suggest" : "Again"),
+                        current: nano.passageDirection,
+                        promptExample: Self.promptExample,
+                        help: "Let the AI pick passages that fit the length under the bar. The menu sets the mood, or Prompt… says what to look for. A mood with a number has that many passages ready, no AI needed; pressing the button goes round them. Find More asks the AI for others. Find All Moods looks for every mood at once, in about a minute. Undo brings the previous ones back.",
+                        ready: store.nanoPickCounts,
+                        askAgain: { store.nanoSuggestPassages(askAI: true) },
+                        findAll: { store.nanoFindAllMoods() }, findingAll: store.nanoIsFindingAllMoods,
+                        showsMood: fit != .noMood, onPrompt: { prompting = true },
+                        run: { store.nanoSuggestPassages(direction: $0) })
+                    .disabled(nano.draftKey == nil || nano.content.rows.isEmpty)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func headerLabel(_ title: String, _ icon: String, iconOnly: Bool) -> some View {
+        if iconOnly { Image(systemName: icon) } else { Label(title, systemImage: icon).lineLimit(1).fixedSize() }
+    }
+
     @ViewBuilder
     private func explanation(whole: Bool) -> some View {
         if whole {
@@ -161,20 +218,33 @@ private struct NanoPassagePanel: View {
         }
     }
 
-    private func meter(whole: Bool) -> some View {
-        let nano = store.nano
-        let reading = NanoPassagePick.meter(seconds: nano.draft.duration, target: nano.targetSeconds, recorded: video.duration,
-                                            wholeClip: whole, custom: nano.customLength != nil)
-        let tint: Color = switch reading.fit {
+    private static func tint(_ fit: NanoPassagePick.Meter.Fit) -> Color {
+        switch fit {
         case .none: .accentColor
         case .short: .yellow
         case .onLength: .green
         case .long: .red
         }
+    }
+
+    private func meter(whole: Bool) -> some View {
+        let nano = store.nano
+        let reading = NanoPassagePick.meter(seconds: nano.draft.duration, target: nano.targetSeconds, recorded: video.duration,
+                                            wholeClip: whole, custom: nano.customLength != nil)
+        let tint = Self.tint(reading.fit)
+        // What the selected words would make it, before they are added.
+        let next = whole ? nil : store.nanoLengthWithSelection
+        let nextReading = next.map {
+            NanoPassagePick.meter(seconds: $0, target: nano.targetSeconds, recorded: video.duration,
+                                  wholeClip: false, custom: nano.customLength != nil)
+        }
+        let nextTint: Color = nextReading?.fit == .long ? .red : nextReading?.fit == NanoPassagePick.Meter.Fit.none ? .accentColor : .green
+        let shown = nextReading ?? reading
         return VStack(alignment: .leading, spacing: 4) {
-            ProgressView(value: reading.fraction)
-                .progressViewStyle(.linear)
-                .tint(tint)
+            NanoLengthBar(fraction: reading.fraction, tint: tint, added: nextReading?.fraction, addedTint: nextTint.opacity(0.6),
+                          showsTarget: reading.fit != .none)
+                .contentShape(Rectangle())
+                .accessibilityElement()
                 .accessibilityLabel("Reel length")
                 .help(nano.targetSeconds.map { "Any length is fine; the bar compares the reel with \(nano.customLength == nil ? "the recipe's" : "your") \(Int($0.rounded())) s." }
                       ?? "The recipe sets no length.")
@@ -183,7 +253,13 @@ private struct NanoPassagePanel: View {
                 Text(nano.draft.duration.timecode).font(.callout.monospacedDigit().weight(.semibold))
                     .foregroundStyle(reading.fit == .none ? Color.primary : tint)
                     .lineLimit(1).fixedSize()
-                Text(reading.caption)
+                if let next {
+                    Text("+\(String(format: "%.1f", max(0, next - nano.draft.duration))) s → \(NanoPassagePick.clock(next))")
+                        .font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(nextTint)
+                        .lineLimit(1).fixedSize()
+                        .help("The reel's length with the selected words added")
+                }
+                Text(shown.caption)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
                 // A whole-clip reel has no length to aim for.
@@ -497,7 +573,7 @@ private struct NanoPassageList: View {
         let warning = brolls.isEmpty ? "" : " \(Self.names(brolls)) on it will be removed."
         return HStack(spacing: Theme.spaceS) {
             Image(systemName: "line.3.horizontal").font(.caption).foregroundStyle(.tertiary)
-            Text("\(index + 1)").font(.caption.monospacedDigit().weight(.bold)).foregroundStyle(.white)
+            Text("\(index + 1)").font(.caption.monospacedDigit().weight(.bold)).foregroundStyle(.black)
                 .frame(minWidth: 18, minHeight: 18)
                 .background(RangeReviewPalette.bar(RangeReviewPalette.slot(index, family: .transcript)),
                             in: RoundedRectangle(cornerRadius: 4))
@@ -524,15 +600,14 @@ private struct NanoPassageList: View {
     }
 }
 
-/// Each language the reel uses, reviewed or not, and the way to the
-/// transcript sheet where reviews are made.
-struct NanoReviewChips: View {
+/// "2 to review" beside the transcript's title: how many of the reel's
+/// languages nobody reviewed. It opens the transcript sheet on them, where
+/// reviews are made; its tooltip names each one.
+struct NanoReviewButton: View {
     @Environment(AppStore.self) private var store
     let video: VideoRecord
     @State private var lines: [UnreviewedTranscriptNotice.Line] = []
     @State private var reviewing = false
-    /// The chip pressed: the sheet opens on its language alone.
-    @State private var focus: [String]? = nil
 
     private struct Key: Equatable {
         var video: Int64
@@ -546,17 +621,24 @@ struct NanoReviewChips: View {
         let options = store.nanoOptions(store.nano.settings, video: video)
         let dubs = options.effectiveDubLanguages
         let open = lines.filter { $0.state != .reviewed }
-        // One row under the transcript's title: a chip per language the
-        // reel uses, then what an unreviewed one means and Review….
-        FlowLayout(spacing: Theme.spaceXS) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in chip(line) }
-            if let first = open.first {
-                Text(warning(first))
-                    .font(.caption).foregroundStyle(.orange).lineLimit(1).fixedSize()
-                    .padding(.horizontal, Theme.spaceXS)
-                Button("Review…") { focus = nil; reviewing = true }
-                    .controlSize(.small).lineLimit(1).fixedSize()
-                    .help("Open the transcript sheet on the languages not reviewed. Reviews are made there, per language.")
+        // A stack, not a Group: with nothing to show yet a Group has no view
+        // for the task below to run on.
+        HStack(spacing: 0) {
+            if !open.isEmpty {
+                Button { reviewing = true } label: {
+                    Label("\(open.count) to review", systemImage: "exclamationmark.triangle")
+                        .font(.caption).lineLimit(1).fixedSize()
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .overlay { Capsule().strokeBorder(Color.orange.opacity(0.4)) }
+                }
+                .buttonStyle(.borderlessHover)
+                .help(open.map { "\(name($0)) \(UnreviewedTranscriptNotice.stateText($0)). \(warning($0))" }.joined(separator: "\n")
+                      + "\nClick to open the transcript on what is not reviewed.")
+            } else if !lines.isEmpty {
+                Label("Reviewed", systemImage: "checkmark")
+                    .font(.caption).lineLimit(1).fixedSize().foregroundStyle(.secondary)
+                    .help(lines.map { "\(name($0)) \(UnreviewedTranscriptNotice.stateText($0))" }.joined(separator: "\n"))
             }
         }
         .task(id: Key(video: video.id, languages: dubs, captions: options.addCaptions,
@@ -567,7 +649,7 @@ struct NanoReviewChips: View {
                                                      dubLanguages: dubs)
         }
         .sheet(isPresented: $reviewing) {
-            TranscriptSheet(video: video, focusLanguages: focus ?? UnreviewedTranscriptNotice.focusLanguages(lines))
+            TranscriptSheet(video: video, focusLanguages: UnreviewedTranscriptNotice.focusLanguages(lines))
                 .environment(store)
         }
     }
@@ -575,31 +657,6 @@ struct NanoReviewChips: View {
     private func name(_ line: UnreviewedTranscriptNotice.Line) -> String {
         let language = line.code.isEmpty ? "Transcript" : DubLanguageChoices.languageName(line.code)
         return line.isOriginal ? language : "\(language) dub"
-    }
-
-    @ViewBuilder
-    private func chip(_ line: UnreviewedTranscriptNotice.Line) -> some View {
-        if line.state == .reviewed || line.code.isEmpty {
-            chipLabel(line)
-        } else {
-            Button {
-                focus = [line.code]
-                reviewing = true
-            } label: { chipLabel(line) }
-            .buttonStyle(.borderlessHover)
-            .help("Open the transcript to review \(name(line))")
-        }
-    }
-
-    private func chipLabel(_ line: UnreviewedTranscriptNotice.Line) -> some View {
-        let reviewed = line.state == .reviewed
-        return Label("\(name(line)) \(UnreviewedTranscriptNotice.stateText(line))",
-                     systemImage: reviewed ? "checkmark" : "exclamationmark.triangle")
-            .font(.caption).lineLimit(1).fixedSize()
-            .foregroundStyle(reviewed ? Color.secondary : Color.orange)
-            .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(reviewed ? Color.primary.opacity(0.06) : Color.clear, in: Capsule())
-            .overlay { if !reviewed { Capsule().strokeBorder(Color.orange.opacity(0.4)) } }
     }
 
     private func warning(_ line: UnreviewedTranscriptNotice.Line) -> String {
