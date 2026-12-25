@@ -159,6 +159,10 @@ enum BugReporting {
         return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     }
 
+    /// The toolbar button shows on every channel, stable included, until the
+    /// user turns it off in Settings.
+    nonisolated static let qaButtonDefault = true
+
     nonisolated static func qaButtonVisible(preference: Bool, isDebug: Bool) -> Bool {
         isDebug || preference
     }

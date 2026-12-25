@@ -2,7 +2,7 @@ import BugReporterKit
 import SwiftUI
 
 struct FeedbackSettingsSection: View {
-    @AppStorage("qa.toolbarButton") private var showsQAButton = false
+    @AppStorage("qa.toolbarButton") private var showsQAButton = BugReporting.qaButtonDefault
 
     var body: some View {
         Section("Feedback") {

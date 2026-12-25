@@ -349,7 +349,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
 struct MainWindowView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openSettings) private var openSettings
-    @AppStorage("qa.toolbarButton") private var showsQAButton = false
+    @AppStorage("qa.toolbarButton") private var showsQAButton = BugReporting.qaButtonDefault
     @AppStorage(SettingsStore.dataFolderDefaultsKey) private var dataFolder = ""
     @State private var appeared = false
     @State private var checkedForCrashes = false

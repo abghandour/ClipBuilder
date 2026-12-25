@@ -101,6 +101,8 @@ struct BugReportingTests {
 
     @Test("Debug forces toolbar visibility; Release follows preference")
     func qaVisibility() {
+        // On out of the box in a released build, stable included.
+        #expect(BugReporting.qaButtonVisible(preference: BugReporting.qaButtonDefault, isDebug: false))
         #expect(BugReporting.qaButtonVisible(preference: false, isDebug: true))
         #expect(BugReporting.qaButtonVisible(preference: true, isDebug: true))
         #expect(!BugReporting.qaButtonVisible(preference: false, isDebug: false))
