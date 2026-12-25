@@ -3,7 +3,7 @@
     <title>__TITLE__</title>
     <welcome file="welcome.html"/>
     <conclusion file="conclusion.html"/>
-    <options customize="never" require-scripts="true" hostArchitectures="arm64,x86_64" rootVolumeOnly="true"/>
+    <options customize="never" require-scripts="true" hostArchitectures="arm64" rootVolumeOnly="true"/>
     <domains enable_localSystem="true"/>
     <choices-outline>
         <line choice="default">
