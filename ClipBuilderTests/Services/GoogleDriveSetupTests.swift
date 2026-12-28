@@ -42,9 +42,9 @@ struct GoogleDriveSetupTests {
 
     @Test("Sign-in requires full Drive access, not the read-only and app-file pair")
     func fullDriveScope() {
-        #expect(GoogleDriveAuth.hasDriveScopes("openid email https://www.googleapis.com/auth/drive"))
+        #expect(GoogleGrant.drive.isGranted("openid email https://www.googleapis.com/auth/drive"))
         #expect(
-            !GoogleDriveAuth.hasDriveScopes(
+            !GoogleGrant.drive.isGranted(
                 "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"))
     }
 

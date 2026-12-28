@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// Publish a Library video to the connected Instagram account as a Reel:
-/// edit the caption and choose feed visibility. The store owns publishing
-/// after this setup closes and keeps the permalink for review.
+/// Publish a Library video to Instagram, YouTube or both: edit the text and
+/// each platform's choices, now or at a set time. The
+/// store owns publishing after this setup closes and keeps the permalink for
+/// review; `PublishScheduler` owns scheduled posts and everything for YouTube.
 struct InstagramPublishSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -13,6 +14,113 @@ struct InstagramPublishSheet: View {
     @State private var shareToFeed = true
 
     @State private var selectedAccountID: Int64?
+    @State private var later = false
+    @State private var dueAt = Date().addingTimeInterval(3600)
+    @State private var scheduling = false
+    @State private var scheduleError: String?
+    @State private var sending: Task<Void, Never>?
+    @AppStorage("publish.toInstagram") private var wantsInstagram = true
+    @AppStorage("publish.toYouTube") private var wantsYouTube = false
+    @AppStorage("publish.youtube.madeForKids") private var kidsByDefault = false
+    @AppStorage("settings.selectedTab") private var settingsTab = "profile"
+    @Environment(\.openSettings) private var openSettings
+    /// Platforms this sheet already handed off, when another one failed.
+    @State private var sent: Set<ScheduledPost.Platform> = []
+    @State private var headline = ""
+    @State private var madeForKids = false
+    @State private var altered = false
+
+    private var waiting: [ScheduledPost] {
+        store.publishing.waitingPosts(for: video.id, profile: store.activeProfile.profileName)
+    }
+    private var channel: YouTubeChannel? { store.youTube.channel(profile: store.activeProfile.profileName) }
+    private var toInstagram: Bool { wantsInstagram && connected && !sent.contains(.instagram) }
+    private var toYouTube: Bool { wantsYouTube && channel != nil && !sent.contains(.youtube) }
+
+    private var problem: String? {
+        if !toInstagram, !toYouTube { return "Choose where to post." }
+        if toInstagram {
+            if later {
+                if let problem = store.scheduleProblem(video: video, caption: caption, account: selectedAccount, dueAt: dueAt) {
+                    return problem
+                }
+            } else if caption.count > PublishRules.captionLimit {
+                return "The caption is over \(PublishRules.captionLimit) characters."
+            }
+        }
+        guard toYouTube else { return nil }
+        return store.youTubeProblem(video: video, title: headline, description: caption, dueAt: later ? dueAt : nil)
+    }
+
+    @ViewBuilder
+    private var youTubeOptions: some View {
+        HStack {
+            Toggle("YouTube", isOn: Binding(get: { wantsYouTube && channel != nil }, set: { wantsYouTube = $0 }))
+                .disabled(channel == nil)
+            Spacer()
+            if let channel {
+                Text(channel.title).foregroundStyle(.secondary).lineLimit(1)
+            } else {
+                Button("Connect YouTube…") {
+                    settingsTab = "publishing"
+                    dismiss()
+                    openSettings()
+                }
+                .controlSize(.small).lineLimit(1).fixedSize()
+            }
+        }
+        if toYouTube {
+            TextField("YouTube title", text: $headline)
+            Text("\(headline.count)/100. The caption above becomes the description. YouTube picks the cover.")
+                .font(.caption2).foregroundStyle(headline.count > 100 ? AnyShapeStyle(.red) : AnyShapeStyle(.tertiary))
+            YouTubeAudienceToggles(madeForKids: $madeForKids, altered: $altered)
+        }
+    }
+
+    /// When to post: now, or a time with this account's best slots at hand.
+    @ViewBuilder
+    private var timing: some View {
+        Picker("When", selection: $later) {
+            Text("Post Now").tag(false)
+            Text("Schedule").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        ForEach(waiting) { ScheduledPostStatus(post: $0).font(.caption) }
+        if later {
+            DatePicker("Post at", selection: $dueAt, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+                .fixedSize()
+            if let benchmarks = store.igBenchmarks, !benchmarks.bestPostingSlots.isEmpty,
+               selectedAccount?.username.caseInsensitiveCompare(benchmarks.username) == .orderedSame {
+                HStack(spacing: 6) {
+                    Text("Best times").font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                    ForEach(benchmarks.bestPostingSlots) { slot in
+                        Button(slot.label) {
+                            if let date = PublishRules.nextDate(for: slot, after: Date()) { dueAt = date }
+                        }
+                        .controlSize(.small).lineLimit(1).fixedSize()
+                        .help("The next \(slot.label), when this account's reels reached the most")
+                    }
+                }
+            }
+            if toInstagram {
+                Text("Instagram: Clip Builder must be open and the Mac awake at that time. Up to two hours late it posts by itself; after that it asks you.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if toYouTube {
+                Text("YouTube: uploads privately now and goes public at that time by itself.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        if let text = scheduleError ?? problem {
+            Label(text, systemImage: "exclamationmark.triangle")
+                .font(.caption).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
 
     private var accounts: [IGAccountRecord] { store.instagramPublishAccounts }
     private var selectedAccount: IGAccountRecord? {
@@ -60,7 +168,7 @@ struct InstagramPublishSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Label("Publish to Instagram", systemImage: "paperplane")
+                Label("Publish", systemImage: "paperplane")
                     .font(.headline)
                     .lineLimit(1)
                     .fixedSize()
@@ -100,9 +208,12 @@ struct InstagramPublishSheet: View {
                         .frame(width: 160, alignment: .leading)
                 }
 
+                ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    if !connected, store.settings.instagram.isGraphConnected {
-                        Label("Add a connected account on the Instagram screen first to publish from this profile.",
+                    if toYouTube, !connected {
+                        EmptyView()
+                    } else if !connected, store.settings.instagram.isGraphConnected {
+                        Label("Choose which connected account this profile uses in Settings → Social first.",
                               systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.orange)
                     } else if !connected {
@@ -140,15 +251,23 @@ struct InstagramPublishSheet: View {
                                                               : AnyShapeStyle(.tertiary))
                         .frame(maxWidth: .infinity, alignment: .trailing)
 
-                    Toggle("Also show in the main feed", isOn: $shareToFeed)
-                        .help("Off = the reel appears only in the Reels tab, not the profile feed")
+                    Toggle("Instagram", isOn: Binding(get: { wantsInstagram && connected }, set: { wantsInstagram = $0 }))
+                        .disabled(!connected)
+                    if toInstagram {
+                        Toggle("Also show in the main feed", isOn: $shareToFeed)
+                            .help("Off = the reel appears only in the Reels tab, not the profile feed")
+                            .padding(.leading, 20)
+                    }
+                    youTubeOptions
 
                     if let benchmarks = store.igBenchmarks,
                        selectedAccount?.username.caseInsensitiveCompare(benchmarks.username) == .orderedSame {
                         publishTips(benchmarks)
                     }
 
-                    Spacer(minLength: 0)
+                    Divider()
+                    timing
+                }
                 }
             }
             .padding(16)
@@ -157,28 +276,66 @@ struct InstagramPublishSheet: View {
             Divider()
             HStack {
                 Spacer()
-                Button("Publish Reel", systemImage: "paperplane.fill", action: publish)
+                if scheduling { ProgressView().controlSize(.small) }
+                Button(later ? "Schedule" : "Publish Now", systemImage: later ? "calendar.badge.clock" : "paperplane.fill",
+                       action: send)
                     .lineLimit(1)
                     .fixedSize()
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!connected || store.isPublishingToInstagram || caption.count > 2200)
+                    .disabled(scheduling || problem != nil
+                              || (!later && toInstagram && store.isPublishingToInstagram))
             }
             .padding(16)
         }
-        .frame(width: 620, height: 480)
+        .frame(width: 620, height: 680)
         .appJobSetupPresentation()
         .modalCloseButton { dismiss() }
+        .onDisappear { sending?.cancel() }
         .onAppear {
             caption = video.caption
+            headline = PublishRules.youTubeTitle(from: video.caption,
+                                                 fallback: video.url.deletingPathExtension().lastPathComponent)
+            madeForKids = kidsByDefault
             selectedAccountID = store.defaultInstagramPublishAccount?.id
         }
+        .task { await store.youTube.refresh(profile: store.activeProfile.profileName) }
         // A finished write lands in the field.
         .onChange(of: store.currentGeneratedVideo(video).caption) { _, fresh in
             if !fresh.isEmpty { caption = fresh }
         }
         .onChange(of: accounts.map(\.id)) {
             selectedAccountID = selectedAccount?.id
+        }
+    }
+
+    /// The sheet stays up for the copy, which is quick, so a refusal is
+    /// shown beside the time that caused it.
+    private func send() {
+        scheduling = true
+        scheduleError = nil
+        sending = Task {
+            defer { scheduling = false }
+            do {
+                if toYouTube {
+                    try await store.postToYouTube(video: video, title: headline, description: caption,
+                                                  madeForKids: madeForKids, altered: altered, dueAt: later ? dueAt : nil)
+                    sent.insert(.youtube)
+                }
+                if toInstagram {
+                    try Task.checkCancellation()
+                    if later, let account = selectedAccount {
+                        try await store.scheduleReel(video: video, caption: caption, shareToFeed: shareToFeed,
+                                                     account: account, dueAt: dueAt)
+                    } else {
+                        publish()
+                    }
+                    sent.insert(.instagram)
+                }
+                dismiss()
+            } catch {
+                scheduleError = error.userMessage
+            }
         }
     }
 
@@ -193,6 +350,5 @@ struct InstagramPublishSheet: View {
                                                                 shareToFeed: shareToFeed, account: account, log: log)
             return .instagramPublished(permalink: result.permalink.flatMap { URL(string: $0) })
         }
-        dismiss()
     }
 }

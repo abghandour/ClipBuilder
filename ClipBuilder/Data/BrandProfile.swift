@@ -119,6 +119,9 @@ nonisolated struct BrandProfile: Codable, Sendable, Hashable, Identifiable {
     var criticBriefUse: CriticBriefUse = .automatic
     /// Last successful Instagram publish target for this profile.
     var instagramPublishAccount: String?
+    /// Instagram usernames (lowercased) this profile does not use. Local to
+    /// this Mac, like the connections themselves.
+    var hiddenInstagramAccounts: [String]?
     /// Private Mini Wizard instructions, shared by this profile's projects.
     var miniInstructions: String?
     /// Named Express settings; part of the shared team profile document.
@@ -192,6 +195,7 @@ nonisolated struct BrandProfile: Codable, Sendable, Hashable, Identifiable {
         case houseStyleProvenance = "house_style_provenance"
         case criticBriefUse = "critic_brief_use"
         case instagramPublishAccount = "instagram_publish_account"
+        case hiddenInstagramAccounts = "hidden_instagram_accounts"
         case miniInstructions = "mini_instructions"
         case expressPresets = "express_presets"
         case wizardPresets = "wizard_presets"
@@ -212,6 +216,7 @@ nonisolated struct BrandProfile: Codable, Sendable, Hashable, Identifiable {
         learnedSharing = try container.decodeIfPresent(LearnedSharing.self, forKey: .learnedSharing) ?? LearnedSharing()
         criticBriefUse = try container.decodeIfPresent(CriticBriefUse.self, forKey: .criticBriefUse) ?? .automatic
         instagramPublishAccount = try container.decodeIfPresent(String.self, forKey: .instagramPublishAccount)
+        hiddenInstagramAccounts = try container.decodeIfPresent([String].self, forKey: .hiddenInstagramAccounts)
         miniInstructions = try container.decodeIfPresent(String.self, forKey: .miniInstructions)
         expressPresets = try container.decodeIfPresent([MiniWizardPreset].self, forKey: .expressPresets)
         wizardPresets = try container.decodeIfPresent([WizardPreset].self, forKey: .wizardPresets)

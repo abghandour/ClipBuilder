@@ -234,6 +234,10 @@ nonisolated enum InstagramReportBuilder {
         var totals: [String: Double] = [:]                              // metric → total
         var slices: [String: [String: [String: Double]]] = [:]          // metric → dimension → label → value
         var note: String?
+        /// Summed from single days, not one of Instagram's window totals.
+        var isDaily = false
+        /// Last day of a 28- or 30-day total that stands in for the period.
+        var windowEnd: String?
 
         func total(_ metric: String) -> Double? {
             if let total = totals[metric] { return total }
@@ -286,6 +290,7 @@ nonisolated enum InstagramReportBuilder {
 
         if coveredDays >= min(periodDays, 14) || (period == .last7 && coveredDays >= 5) {
             set(daily)
+            resolved.isDaily = true
             resolved.note = "Daily totals for \(coveredDays) day\(coveredDays == 1 ? "" : "s")"
             return resolved
         }
@@ -302,12 +307,14 @@ nonisolated enum InstagramReportBuilder {
             if let newest = rolling.map(\.endDate).max() {
                 set(rolling.filter { $0.endDate == newest })
                 resolved.note = "Rolling 28-day totals as of \(newest)"
+                resolved.windowEnd = newest
                 return resolved
             }
             let window = rows.filter { $0.period == "window_30d" }
             if let newest = window.map(\.endDate).max() {
                 set(window.filter { $0.endDate == newest })
                 resolved.note = "30-day window ending \(newest) (imported)"
+                resolved.windowEnd = newest
                 return resolved
             }
         } else if let until {
@@ -319,11 +326,13 @@ nonisolated enum InstagramReportBuilder {
             if let newest = candidates.map(\.1).max() {
                 set(window.filter { $0.endDate == newest })
                 resolved.note = "30-day window ending \(newest) (imported)"
+                resolved.windowEnd = newest
                 return resolved
             }
         }
         if !daily.isEmpty {
             set(daily)
+            resolved.isDaily = true
             resolved.note = "Daily totals for \(coveredDays) of \(periodDays) days"
         }
         return resolved

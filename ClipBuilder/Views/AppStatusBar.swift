@@ -187,6 +187,16 @@ struct AppStatusBar: View {
     @ViewBuilder
     private var recoveryActions: some View {
         ForEach(Array(store.jobs.recoverable.prefix(3))) { job in jobRecovery(job) }
+        ForEach(ScheduledPost.Platform.allCases) { platform in
+            let count = store.publishing.needingAttention.count { $0.platform == platform }
+            if count > 0 {
+                Button("\(count) \(platform.name) Post\(count == 1 ? " Needs" : "s Need") You", systemImage: "exclamationmark.triangle.fill") {
+                    store.openSchedule(platform)
+                }
+                .lineLimit(1).fixedSize()
+                .help("Open Schedule to decide what happens to \(count == 1 ? "this post" : "these posts")")
+            }
+        }
         if !store.isPipelineRunning, !store.pipelineStage.isEmpty {
             if store.canResumePipeline {
                 Button("Resume Pipeline") { store.resumePipeline() }
@@ -278,6 +288,8 @@ struct AppStatusBar: View {
         case "builder": Button("Stop") { store.cancelBuilderRender() }
         case "wizard", "prefill": Button("Stop") { store.cancelWizard() }
         case "instagram-sync": Button("Stop") { store.cancelInstagramWork() }
+        case "scheduled-post": Button("Stop") { store.publishing.stopCurrent() }
+            .help("Stop the upload. Once Instagram is publishing, the post finishes.")
         case "instagram-analysis": Button("Stop") {
             for id in store.igAnalyzingMediaIDs { store.cancelInstagramAnalysis(mediaID: id) }
         }
@@ -410,6 +422,9 @@ struct StatusBarSummary: Equatable {
         add("project", "app", "Loading project", store.isLoadingProject)
         add("update", "app", "Downloading update", store.isDownloadingUpdate)
         add("tools", "analysis", "Installing tools", store.isInstallingTools || !store.installingProviderCLIs.isEmpty)
+        if let post = store.publishing.activity {
+            add("scheduled-post", "instagram", "Posting \(post.title) — \(post.line)", true, project: post.profileName)
+        }
         for job in store.googleDrive.jobs where job.status == .running || job.status == .waiting {
             add("drive-\(job.id)", "drive", job.title, true,
                 progress: job.totalBytes == nil ? nil : job.progress, project: job.projectName)

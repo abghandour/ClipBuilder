@@ -268,6 +268,12 @@ actor InstagramService {
         return InstagramReportBuilder.build(inputs, period: period)
     }
 
+    /// One account's column in the Social Report. Read again each time: a
+    /// refresh only renews the cached rows of the account on screen.
+    func socialInputs(account: IGAccountRecord, database: Database) async throws -> IGReportInputs {
+        try await reportInputs(account: account, database: database, reuse: false)
+    }
+
     /// The account's full report history, fetched once per data change. A
     /// period switch rebuilds from memory instead of re-reading every
     /// snapshot, insight, and comment; refresh/import paths pass

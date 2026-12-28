@@ -15,7 +15,7 @@ nonisolated enum LearnedDocumentBuilder {
         let evidence = try await database.learnedEvidence()
         let measured: AccountBenchmarks?
         if let benchmarks { measured = benchmarks }
-        else { measured = try await database.learnedBenchmarks() }
+        else { measured = try await database.learnedBenchmarks(hidden: Set(profile.hiddenInstagramAccounts ?? [])) }
         let lessons = try await database.fetchLessons()
         let people = try await database.fetchPeople()
         let research = try await database.fetchFightResearch()

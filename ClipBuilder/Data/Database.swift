@@ -1060,6 +1060,8 @@ actor Database {
         for name in ["language", "language_group_id"] where !generatedColumns.contains(name) {
             try connection.execute("ALTER TABLE generated_videos ADD COLUMN \(name) TEXT")
         }
+        try connection.executeScript(Self.postedReelsSchema)
+        if generatedColumns.contains("instagram_media_id") { try connection.execute(Self.postedReelsBackfill) }
         // Added the day the table shipped to Debug builds; no version bump.
         if try !connection.columnNames(of: "fight_moments").contains("actions_key") {
             try connection.execute("ALTER TABLE fight_moments ADD COLUMN actions_key TEXT")

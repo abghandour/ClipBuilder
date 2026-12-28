@@ -7,6 +7,7 @@ nonisolated enum GoogleDriveError: Error, LocalizedError, Equatable {
     case signInTimedOut
     /// Google signed the user in, but the Drive box on its consent page was left unticked.
     case driveAccessNotGranted
+    case youTubeAccessNotGranted
     case invalidResponse, conflict, inUse, cannotReplaceAsset, notShareable
     case server(Int)
     case keychain(Int32)
@@ -32,6 +33,8 @@ nonisolated enum GoogleDriveError: Error, LocalizedError, Equatable {
             "Google sign-in was not finished in your browser. Close any old Google sign-in page, then choose Connect again."
         case .driveAccessNotGranted:
             "Google signed you in without access to Drive. Choose Connect again and tick the Google Drive box on Google's permission page."
+        case .youTubeAccessNotGranted:
+            "Google signed you in without access to YouTube. Choose Connect again and tick the YouTube box on Google's permission page."
         case .invalidResponse: "Google Drive couldn't finish that request. Please try again."
         case .cannotReplaceAsset: "cannot replace (not created by Clip Builder)"
         case .notShareable: "Choose a specific folder. The top of My Drive is different for every member."

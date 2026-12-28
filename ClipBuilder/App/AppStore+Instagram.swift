@@ -8,7 +8,10 @@ extension AppStore {
     /// Load cached accounts (+ media for the remembered selection) — called
     /// from openActiveProfile alongside the other list loads.
     func loadInstagramCache() {
-        guard let database else { return }
+        guard let database else {
+            igAccountsGeneration = profileGeneration
+            return
+        }
         igReport = nil
         let generation = profileGeneration
         Task {
@@ -18,13 +21,15 @@ extension AppStore {
             do {
                 let accounts = try await database.fetchIGAccounts()
                 guard generation == profileGeneration else { return }
-                igAccounts = accounts
-                if igSelectedAccountID == nil || !accounts.contains(where: { $0.id == igSelectedAccountID }) {
-                    igSelectedAccountID = accounts.first?.id
+                igAccounts = shownInstagramAccounts(accounts)
+                igAccountsGeneration = generation
+                if igSelectedAccountID == nil || !igAccounts.contains(where: { $0.id == igSelectedAccountID }) {
+                    igSelectedAccountID = igAccounts.first?.id
                 }
                 try await reloadIGMedia()
             } catch {
                 presentError("Could not load Instagram cache", error)
+                if generation == profileGeneration { igAccountsGeneration = generation }
             }
             // The report waits for the Reports tab (`ensureIGReportLoaded`);
             // the benchmarks feed the wizard and critic so they build at
@@ -44,9 +49,9 @@ extension AppStore {
         do {
             let accounts = try await database.fetchIGAccounts()
             guard generation == profileGeneration else { return }
-            igAccounts = accounts
-            if !accounts.contains(where: { $0.id == igSelectedAccountID }) {
-                igSelectedAccountID = accounts.first?.id
+            igAccounts = shownInstagramAccounts(accounts)
+            if !igAccounts.contains(where: { $0.id == igSelectedAccountID }) {
+                igSelectedAccountID = igAccounts.first?.id
             }
             try await reloadIGMedia()
             guard generation == profileGeneration else { return }
@@ -70,8 +75,13 @@ extension AppStore {
             igTemplatedMediaIDs = []
             return
         }
-        igMedia = try await database.fetchIGMedia(accountID: accountID)
-        igTemplatedMediaIDs = try await database.fetchIGTemplateMediaIDs(accountID: accountID)
+        let generation = profileGeneration
+        let media = try await database.fetchIGMedia(accountID: accountID)
+        let templated = try await database.fetchIGTemplateMediaIDs(accountID: accountID)
+        // Account ids collide across profiles, and another may be selected by now.
+        guard generation == profileGeneration, igSelectedAccountID == accountID else { return }
+        igMedia = media
+        igTemplatedMediaIDs = templated
     }
 
     /// Rebuild the Reports tab from the stored rows (after a refresh, an
@@ -81,16 +91,28 @@ extension AppStore {
             igReport = nil
             return
         }
-        isLoadingIGReport = true
+        let generation = profileGeneration
+        igReportLoads += 1
         logEvent("instagram-reports", "Building Instagram report")
-        defer { isLoadingIGReport = false }
+        // A profile switch starts the count again.
+        defer { if generation == profileGeneration { igReportLoads -= 1 } }
+        // The account may change while the report is building.
+        func isWanted() -> Bool { generation == profileGeneration && igSelectedAccountID == account.id }
         do {
-            let report = try await instagram.buildReport(account: account, period: igReportPeriod,
+            var period = igReportPeriod
+            var report = try await instagram.buildReport(account: account, period: period,
                                                          database: database, reuseInputs: reuseInputs)
-            // The account may have changed while the report was building.
-            if igSelectedAccountID == account.id { igReport = report }
+            // So may the period: the numbers just read are built again for it.
+            while isWanted(), period != igReportPeriod {
+                period = igReportPeriod
+                report = try await instagram.buildReport(account: account, period: period,
+                                                         database: database, reuseInputs: true)
+            }
+            guard isWanted() else { return }
+            igReport = report
             logEvent("instagram-reports", "Instagram report ready")
         } catch {
+            guard generation == profileGeneration else { return }
             logEvent("instagram-reports", "Report failed: \(error.userMessage)")
             presentError("Could not build the Instagram report", error)
         }
@@ -125,10 +147,15 @@ extension AppStore {
     func reloadIGBenchmarks(reuseInputs: Bool = false) async {
         guard let database, let account = primaryInstagramAccount else {
             igBenchmarks = nil
+            LearnedCache.invalidate(profile: activeProfile.profileName)
             return
         }
-        igBenchmarks = try? await instagram.buildBenchmarks(account: account, database: database,
-                                                            reuseInputs: reuseInputs)
+        let generation = profileGeneration
+        let built = try? await instagram.buildBenchmarks(account: account, database: database,
+                                                         reuseInputs: reuseInputs)
+        // Another profile, or the account was switched off meanwhile.
+        guard generation == profileGeneration, primaryInstagramAccount?.id == account.id else { return }
+        igBenchmarks = built
         LearnedCache.invalidate(profile: activeProfile.profileName)
         await recordAudienceScores()
     }
@@ -144,6 +171,7 @@ extension AppStore {
         // delete during the writes must not be clobbered by a stale copy.
         struct Patch { var score: Double; var percentile: Int; var stats: IGStats? }
         var patches: [Int64: Patch] = [:]
+        let generation = profileGeneration
         for video in generatedVideos {
             guard let mediaID = video.instagramMediaID, let score = scores[mediaID] else { continue }
             if video.audienceScore != score.quality || video.audiencePercentile != score.percentile {
@@ -152,7 +180,8 @@ extension AppStore {
             }
             patches[video.id] = Patch(score: score.quality, percentile: score.percentile, stats: score.stats)
         }
-        guard !patches.isEmpty else { return }
+        // Video ids collide across profiles.
+        guard !patches.isEmpty, generation == profileGeneration else { return }
         var merged = generatedVideos
         var changed = false
         for index in merged.indices {
@@ -324,6 +353,7 @@ extension AppStore {
     func addInstagramAccount(handle: String) {
         let username = handle.trimmingCharacters(in: CharacterSet(charactersIn: "@ \n\t"))
         guard !username.isEmpty else { return }
+        showInstagramAccountAgain(username)
         let ownHandle = activeProfile.socials["instagram"]?.handle
             .trimmingCharacters(in: CharacterSet(charactersIn: "@ ")) ?? ""
         let isOwn = username.caseInsensitiveCompare(ownHandle) == .orderedSame
@@ -338,9 +368,19 @@ extension AppStore {
                 let accounts = try await database.fetchIGAccounts()
                 // Account ids collide across profiles: never show another profile's list.
                 guard generation == profileGeneration else { return }
-                igAccounts = accounts
+                igAccounts = shownInstagramAccounts(accounts)
+                // Switched off again while it was being added.
+                func isShown() -> Bool { generation == profileGeneration && igAccounts.contains { $0.id == id } }
+                guard isShown() else { return }
                 igSelectedAccountID = id
-                igMedia = []
+                igReport = nil
+                // What is stored shows at once, also when the refresh cannot run.
+                try await reloadIGMedia()
+                guard isShown() else { return }
+                await reloadIGReport()
+                guard isShown() else { return }
+                await reloadIGBenchmarks()
+                guard isShown() else { return }
                 refreshInstagram(username: username)
             } catch {
                 presentError("Could not add the account", error)
@@ -355,7 +395,7 @@ extension AppStore {
             try? await database.deleteIGAccount(id: account.id)
             let accounts = (try? await database.fetchIGAccounts()) ?? []
             guard generation == profileGeneration else { return }
-            igAccounts = accounts
+            igAccounts = shownInstagramAccounts(accounts)
             if igSelectedAccountID == account.id {
                 igSelectedAccountID = igAccounts.first?.id
                 igReport = nil
@@ -434,7 +474,8 @@ extension AppStore {
                 let accounts = try await database.fetchIGAccounts()
                 // The profile changed while this ran: its lists are not ours to set.
                 guard generation == profileGeneration else { throw CancellationError() }
-                igAccounts = accounts
+                noteInstagramAccess(username, refused: false)
+                igAccounts = shownInstagramAccounts(accounts)
                 try await reloadIGMedia()
                 await reloadIGReport()
                 await reloadIGBenchmarks()
@@ -446,6 +487,7 @@ extension AppStore {
                 await reloadIGBenchmarks()
             } catch {
                 finishIGStatus("failed")
+                if case .reconnectRequired = error as? InstagramError { noteInstagramAccess(username, refused: true) }
                 // The history import phase may have written rows before the
                 // live sync failed; a period change must not serve old inputs.
                 await instagram.invalidateReportInputs()

@@ -7,7 +7,7 @@ import Testing
 struct AssetSyncRefreshButtonTests {
     @Test func connectionLostHomeAndRunningDisableRefresh() {
         let home = AssetSyncHome(folder: AssetSyncFixture.folder("home", "Library"), breadcrumb: "Library")
-        let connected = DriveConnectionState.connected(email: "test@example.com", expires: Date())
+        let connected = DriveConnectionState.connected(email: "test@example.com")
         #expect(AssetSyncRefreshButton.canRefresh(home: home, connection: connected))
         #expect(!AssetSyncRefreshButton.canRefresh(home: home, connection: nil))
         #expect(!AssetSyncRefreshButton.canRefresh(home: home, connection: .disconnected))

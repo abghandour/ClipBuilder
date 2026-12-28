@@ -567,8 +567,9 @@ extension Database {
         return rows.isEmpty ? nil : LearnedPreferences.stableID(rows.joined(separator: "\n"))
     }
 
-    func learnedBenchmarks() throws -> AccountBenchmarks? {
-        guard let account = try fetchIGAccounts().first(where: \.isOwn) else { return nil }
+    /// - hidden: accounts switched off for the profile, lowercased.
+    func learnedBenchmarks(hidden: Set<String> = []) throws -> AccountBenchmarks? {
+        guard let account = try fetchIGAccounts().first(where: { $0.isOwn && !hidden.contains($0.username.lowercased()) }) else { return nil }
         return AccountBenchmarks.build(inputs: try fetchIGReportInputs(account: account),
             gridMedia: try fetchIGMedia(accountID: account.id), templates: try fetchIGTemplateLinks(),
             outcomes: try reelOutcomes(accountID: account.id))

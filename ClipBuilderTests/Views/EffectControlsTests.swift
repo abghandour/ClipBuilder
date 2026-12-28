@@ -191,7 +191,8 @@ struct EffectControlsTests {
             #expect(section.rawValue == value)
             #expect(SidebarSection(rawValue: value) == section)
         }
-        #expect(SidebarSection.allCases.count == existing.count + 3, "looks, text and recipes")
+        #expect(SidebarSection.allCases.count == existing.count + 9, "looks, text, recipes, the old schedule and five social pages")
+        #expect(SidebarSection.schedule.rawValue == "schedule" && SidebarSection.schedule.projectDestination == .instagramSchedule)
         #expect(SidebarSection.recipes.rawValue == "recipes")
         #expect(SidebarSection.looks.rawValue == "looks")
         #expect(SidebarSection.looks.projectDestination == .looks)
@@ -216,7 +217,7 @@ struct EffectControlsTests {
         #expect(SidebarSection.wizardMini.projectDestination == .wizard)
         #expect(SidebarSection.wizardMini.shortcut == nil)
         #expect(!SidebarSection.projectSections.contains(.wizardMini))
-        #expect(!SidebarSection.visibleSections.contains(.wizardMini))
+        #expect(!SidebarSection.visibleSections(social: []).contains(.wizardMini))
         #expect(SidebarSection.wizard.title == "AI Wizard")
         #expect(SidebarSection.wizard.systemImage == "wand.and.stars")
         #expect(SidebarSection.wizard.shortcut == "3")

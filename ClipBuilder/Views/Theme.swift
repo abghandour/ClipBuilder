@@ -25,6 +25,7 @@ enum Theme {
     static let assetsTint = Color.teal
     static let footageTint = Color.orange
     static let instagramTint = Color.pink
+    static let youTubeTint = Color.red
     static let createTint = Color.purple
     static let outputTint = Color.green
     static let projectTint = Color.blue
@@ -37,7 +38,8 @@ extension SidebarSection {
         case .timelines: Theme.createTint
         case .outputs: Theme.outputTint
         case .people: Theme.footageTint
-        case .instagram: Theme.instagramTint
+        case .instagram, .instagramSchedule: Theme.instagramTint
+        case .youTubePosts, .youTubeSchedule: Theme.youTubeTint
         case .resources: Theme.assetsTint
         case .projects: Theme.projectTint
         default: .secondary

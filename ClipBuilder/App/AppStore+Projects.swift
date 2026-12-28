@@ -144,6 +144,7 @@ extension AppStore {
         } catch {
             presentError("Could not open the project", error)
         }
+        settleSocialSection()
         Task { await refreshLanguageReadiness() }
         projectStateVersion &+= 1
     }
@@ -647,9 +648,14 @@ extension AppStore {
 
     func deleteProfile(named name: String) {
         guard name != "Default" else { return }
+        if let problem = publishing.deletionProblem(profile: name) {
+            presentError(problem)
+            return
+        }
         let keyScope = profiles.first { $0.profileName == name }.flatMap(ServiceKeyScope.init)
         try? ProfileStore.delete(name: name)
         try? FileManager.default.removeItem(at: SettingsStore.databaseURL(profileName: name))
+        Task { await youTube.forget(profile: name) }
         profiles = ProfileStore.listProfiles()
         // Its team's shared keys go with it.
         if let keyScope, !profiles.contains(where: { ServiceKeyScope($0) == keyScope }) {

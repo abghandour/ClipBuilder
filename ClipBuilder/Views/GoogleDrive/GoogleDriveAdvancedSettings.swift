@@ -55,6 +55,8 @@ struct GoogleDriveAdvancedSettings: View {
     private func save(clear: Bool) {
         Task {
             await model.save(clear: clear, drive: store.googleDrive, activeProfile: store.activeProfile.profileName)
+            // YouTube signs in through the same Google app.
+            await store.youTube.refreshKnown(including: store.activeProfile.profileName)
         }
     }
 }

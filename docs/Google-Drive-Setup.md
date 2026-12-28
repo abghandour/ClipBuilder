@@ -10,7 +10,8 @@ If this copy says Google Drive isn't available, ask the person who supplied
 Clip Builder for an updated copy. There are no configuration files to edit.
 Advanced setup in Settings is optional and hidden by default.
 
-Google may ask you to sign in again after seven days. Reconnect with the same
+Google may ask you to sign in again (every seven days for an app of your own
+that is still in Testing). Reconnect with the same
 account to continue paused transfers. Disconnect removes the saved connection
 for the current profile from this Mac. Projects, timelines, analysis, and
 settings stay on your Mac; only the media you choose is uploaded.

@@ -25,19 +25,15 @@ struct GoogleDriveSettingsView: View {
                 case .disconnected:
                     Text("Connect Google Drive for \(profile).")
                     connectButton("Connect")
-                case .connected(let email, let expires):
+                case .connected(let email):
                     LabeledContent("Connected account", value: email)
-                    Text("Expires \(expires.formatted(date: .abbreviated, time: .shortened))")
                     connectButton("Reconnect")
                     disconnectButton
-                case .reconnect(let email, let expires):
+                case .reconnect(let email):
                     LabeledContent("Account", value: email)
                     Label(
                         "Google asked us to sign in again.",
                         systemImage: "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90")
-                    if let expires {
-                        Text("Connection expired \(expires.formatted(date: .abbreviated, time: .shortened))")
-                    }
                     connectButton("Reconnect")
                     disconnectButton
                 }
@@ -52,7 +48,7 @@ struct GoogleDriveSettingsView: View {
             Section { GoogleDriveAdvancedSettings() }
             Section {
                 Text(
-                    "Google may ask you to sign in again after seven days. Use the same account to continue your transfers. Your connection is saved securely on this Mac."
+                    "If Google asks you to sign in again, use the same account to continue your transfers. Your connection is saved securely on this Mac."
                 )
                 if drive.assetHomes[profile] != nil {
                     Text(

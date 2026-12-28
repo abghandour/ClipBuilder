@@ -20,19 +20,41 @@ nonisolated struct DriveCredential: Codable, Sendable {
     var issuedAt: Date
     var email: String
     var applicationID: String? = nil
-    var expiresAt: Date { issuedAt.addingTimeInterval(7 * 24 * 3600) }
+    /// YouTube connections only.
+    var channel: YouTubeChannel? = nil
+    /// Google said this sign-in is over; only a new one helps.
+    var refusedAt: Date? = nil
+}
+
+/// What one Google connection asks for. Drive and YouTube sign in apart, so
+/// connecting or losing one never touches the other.
+nonisolated struct GoogleGrant: Sendable {
+    /// The first scope is the one the connection cannot do without.
+    var scopes: [String]
+    var service: String
+    var notGranted: GoogleDriveError
+
+    /// Full Drive access: the asset library lives in folders the user or their team created,
+    /// and `drive.file` cannot write into anything this app did not create itself.
+    static let drive = GoogleGrant(scopes: ["https://www.googleapis.com/auth/drive", "openid", "email"],
+                                   service: "Google Drive", notGranted: .driveAccessNotGranted)
+    /// Upload alone cannot move or withdraw a scheduled video.
+    static let youTube = GoogleGrant(scopes: ["https://www.googleapis.com/auth/youtube", "openid", "email"],
+                                     service: "YouTube", notGranted: .youTubeAccessNotGranted)
+
+    func isGranted(_ scope: String) -> Bool {
+        scope.split(separator: " ").map(String.init).contains(scopes[0])
+    }
 }
 
 nonisolated enum DriveConnectionState: Equatable, Sendable {
     case notConfigured, disconnected
-    case reconnect(email: String, expires: Date?)
-    case connected(email: String, expires: Date)
+    case reconnect(email: String)
+    case connected(email: String)
 }
 
 actor GoogleDriveAuth {
-    /// Full Drive access: the asset library lives in folders the user or their team created,
-    /// and `drive.file` cannot write into anything this app did not create itself.
-    static let scopes = ["https://www.googleapis.com/auth/drive", "openid", "email"]
+    nonisolated let grant: GoogleGrant
     private(set) var configuration: GoogleOAuthConfiguration
     private let configurationStore: GoogleDriveConfigurationStore?
     private let transport: any DriveTransport
@@ -46,8 +68,10 @@ actor GoogleDriveAuth {
         configuration: GoogleOAuthConfiguration? = nil,
         configurationStore: GoogleDriveConfigurationStore = GoogleDriveConfigurationStore(),
         transport: any DriveTransport = URLSessionDriveTransport(),
-        credentials: any DriveCredentialStore = DriveCredentialStores.store()
+        credentials: any DriveCredentialStore = DriveCredentialStores.store(),
+        grant: GoogleGrant = .drive
     ) {
+        self.grant = grant
         self.configurationStore = configuration == nil ? configurationStore : nil
         self.configuration = configuration ?? ((try? configurationStore.resolved()) ?? .bundled)
         self.transport = transport
@@ -60,28 +84,49 @@ actor GoogleDriveAuth {
         guard let configurationStore else { throw GoogleDriveError.notConfigured }
         try configurationStore.save(value)
         configuration = try configurationStore.resolved()
-        // Tokens belong to the previous application. Preserve account identity
-        // but require a fresh sign-in, including for profiles attached later.
+        // Preserve account identity but require a fresh sign-in, including
+        // for profiles attached later.
+        dropTokens()
+        invalidProfiles.formUnion(generations.keys)
+    }
+
+    /// Tokens, also ones on their way, belong to the previous application.
+    private func dropTokens() {
         for profile in Set(generations.keys).union(access.keys).union(refreshTasks.keys) {
             generations[profile, default: 0] += 1
         }
         for task in refreshTasks.values { task.cancel() }
         refreshTasks.removeAll()
-        invalidProfiles.formUnion(generations.keys)
         access.removeAll()
+    }
+
+    /// Picks up application credentials saved through the other connection.
+    func reloadConfiguration() {
+        if let configurationStore, let fresh = try? configurationStore.resolved(), fresh != configuration {
+            configuration = fresh
+            dropTokens()
+        }
+    }
+
+    func setChannel(_ channel: YouTubeChannel, profile: String) throws {
+        guard var saved = try credential(profile: profile) else { throw GoogleDriveError.reconnect }
+        saved.channel = channel
+        try credentials.write(JSONEncoder().encode(saved), profile: profile)
     }
 
     func credential(profile: String) throws -> DriveCredential? {
         try credentials.read(profile: profile).map { try JSONDecoder().decode(DriveCredential.self, from: $0) }
     }
 
-    func state(profile: String, now: Date = Date()) -> DriveConnectionState {
+    /// How long a sign-in lasts is Google's call (seven days while an app is in
+    /// Testing, no limit in production): a refused refresh asks to reconnect.
+    func state(profile: String) -> DriveConnectionState {
         guard configuration.isConfigured else { return .notConfigured }
         guard let saved = try? credential(profile: profile) else { return .disconnected }
-        if invalidProfiles.contains(profile) || saved.expiresAt <= now || !matchesApplication(saved) {
-            return .reconnect(email: saved.email, expires: saved.expiresAt)
+        if invalidProfiles.contains(profile) || saved.refusedAt != nil || !matchesApplication(saved) {
+            return .reconnect(email: saved.email)
         }
-        return .connected(email: saved.email, expires: saved.expiresAt)
+        return .connected(email: saved.email)
     }
 
     private func matchesApplication(_ saved: DriveCredential) -> Bool {
@@ -105,8 +150,8 @@ actor GoogleDriveAuth {
 
     func accessToken(profile: String, now: Date = Date()) async throws -> String {
         guard configuration.isConfigured else { throw GoogleDriveError.notConfigured }
-        guard let saved = try credential(profile: profile), saved.expiresAt > now,
-            !invalidProfiles.contains(profile),
+        guard let saved = try credential(profile: profile),
+            !invalidProfiles.contains(profile), saved.refusedAt == nil,
             matchesApplication(saved)
         else {
             invalidate(profile: profile)
@@ -127,26 +172,43 @@ actor GoogleDriveAuth {
             let token = try await tokenRequest(["grant_type": "refresh_token", "refresh_token": saved.refreshToken])
             try Task.checkCancellation()
             guard generations[profile, default: 0] == generation else { throw CancellationError() }
-            if let scopes = token.scope, !Self.hasDriveScopes(scopes) { throw GoogleDriveError.reconnect }
+            if let scopes = token.scope, !grant.isGranted(scopes) { throw GoogleDriveError.reconnect }
             access[profile] = (token.accessToken, now.addingTimeInterval(token.expiresIn))
-            // Refresh does not extend Google's seven-day testing lifetime.
             return token.accessToken
+        } catch is GrantRefused {
+            // Remembered, so the next launch does not show it as connected.
+            // A newer sign-in is left alone.
+            if generations[profile, default: 0] == generation, var current = try? credential(profile: profile),
+               current.refreshToken == saved.refreshToken {
+                current.refusedAt = now
+                if let data = try? JSONEncoder().encode(current) { try? credentials.write(data, profile: profile) }
+                invalidate(profile: profile)
+            }
+            throw GoogleDriveError.reconnect
         } catch GoogleDriveError.reconnect {
             invalidate(profile: profile)
             throw GoogleDriveError.reconnect
         }
     }
 
+    /// The sign-in itself was refused, not the application or the request.
+    private struct GrantRefused: Error {}
+
     func completeSignIn(code: String, verifier: String, redirectURI: String, profile: String) async throws {
         guard configuration.isConfigured else { throw GoogleDriveError.notConfigured }
         let generation = generations[profile, default: 0]
         generations[profile] = generation
-        let token = try await tokenRequest([
-            "grant_type": "authorization_code", "code": code,
-            "code_verifier": verifier, "redirect_uri": redirectURI,
-        ])
-        // Google lets the user untick Drive and still signs them in.
-        if let scope = token.scope, !Self.hasDriveScopes(scope) { throw GoogleDriveError.driveAccessNotGranted }
+        let token: Token
+        do {
+            token = try await tokenRequest([
+                "grant_type": "authorization_code", "code": code,
+                "code_verifier": verifier, "redirect_uri": redirectURI,
+            ])
+        } catch is GrantRefused {
+            throw GoogleDriveError.reconnect
+        }
+        // Google lets the user untick the service and still signs them in.
+        if let scope = token.scope, !grant.isGranted(scope) { throw grant.notGranted }
         guard let refresh = token.refreshToken, !refresh.isEmpty, token.scope != nil
         else { throw GoogleDriveError.reconnect }
         var request = URLRequest(url: URL(string: "https://www.googleapis.com/oauth2/v3/userinfo")!)
@@ -169,10 +231,6 @@ actor GoogleDriveAuth {
         access[profile] = (token.accessToken, Date().addingTimeInterval(token.expiresIn))
     }
 
-    nonisolated static func hasDriveScopes(_ scope: String) -> Bool {
-        let granted = Set(scope.split(separator: " ").map(String.init))
-        return granted.contains(scopes[0])
-    }
     nonisolated static func challenge(_ verifier: String) -> String {
         Data(SHA256.hash(data: Data(verifier.utf8))).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
@@ -207,6 +265,8 @@ actor GoogleDriveAuth {
         request.httpBody = Self.form(fields)
         let (data, response) = try await transport.send(request)
         guard response.statusCode == 200 else {
+            struct Refusal: Decodable { var error: String }
+            if (try? JSONDecoder().decode(Refusal.self, from: data))?.error == "invalid_grant" { throw GrantRefused() }
             if response.statusCode == 400 || response.statusCode == 401 { throw GoogleDriveError.reconnect }
             throw GoogleDriveError.server(response.statusCode)
         }

@@ -25,7 +25,8 @@ private struct ProjectWorkspacePages: View {
     /// Every project destination stays mounted once visited: memory is spent
     /// so switching back never rebuilds the page or reruns its appear-time work.
     private static let retainedDestinations: [SidebarSection] = [
-        .sources, .scenes, .wizard, .timelines, .outputs, .people, .instagram, .instagramReports,
+        .sources, .scenes, .wizard, .timelines, .outputs, .people, .socialReport, .instagram, .instagramReports, .instagramSchedule,
+        .youTubePosts, .youTubeReports, .youTubeSchedule,
         .screenCrops, .effects, .looks, .recipes, .bumpers, .text, .images, .music
     ]
 
@@ -59,6 +60,11 @@ private struct ProjectWorkspacePages: View {
         case .people: PeopleView()
         case .instagram: InstagramView(tab: .posts)
         case .instagramReports: InstagramView(tab: .reports)
+        case .instagramSchedule: ScheduleView(platform: .instagram)
+        case .youTubePosts: YouTubePostsView()
+        case .youTubeReports: YouTubeReportsView()
+        case .youTubeSchedule: ScheduleView(platform: .youtube)
+        case .socialReport: SocialReportView()
         case .screenCrops: ScreenCropsView()
         case .effects: TransitionsView()
         case .looks: LooksView()

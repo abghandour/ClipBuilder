@@ -469,6 +469,13 @@ struct LibraryView: View {
             if video.variantGroupID != nil {
                 hookBadge(video)
             }
+            ForEach(store.publishing.waitingPosts(for: video.id, profile: store.activeProfile.profileName)) { post in
+                Button { store.openSchedule(post.platform) } label: {
+                    ScheduledPostStatus(post: post).font(.caption)
+                }
+                .buttonStyle(.plain)
+                .help("Open Schedule")
+            }
 
             if !video.caption.isEmpty {
                 Text(video.caption)

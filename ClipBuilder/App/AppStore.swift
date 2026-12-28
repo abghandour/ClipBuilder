@@ -827,6 +827,11 @@ final class AppStore {
 
     // Instagram
     var igAccounts: [IGAccountRecord] = []
+    /// The profile generation `igAccounts` was read for.
+    var igAccountsGeneration: Int?
+    /// What the sidebar's Social group lists (AppStore+Social).
+    var socialMenu = SocialMenu()
+    @ObservationIgnored var settledSocialGeneration: Int?
     var igSelectedAccountID: Int64?
     var igMedia: [IGMediaRecord] = []
     var isFetchingInstagram = false
@@ -841,7 +846,9 @@ final class AppStore {
     var pendingIGAIReport: AIReportRecord?
     var igReportPeriod: ReportPeriod = ReportPeriod.from(
         id: UserDefaults.standard.string(forKey: "instagram.reportPeriod") ?? "last30")
-    var isLoadingIGReport = false
+    var isLoadingIGReport: Bool { igReportLoads > 0 }
+    /// Report builds under way for the open profile.
+    var igReportLoads = 0
     var isImportingPeaceGrappler = false
     /// Result line of the last peace-grappler history import, for Settings.
     var igImportStatus: String?
@@ -1053,6 +1060,18 @@ final class AppStore {
     let wizard: WizardEngine
     let multitrackRenderer: MultitrackRenderer
     let instagram: InstagramService
+    /// Posts waiting for their time, across every profile.
+    let publishing = PublishScheduler()
+    let youTube = YouTubeAccount()
+    @ObservationIgnored private(set) lazy var youTubeLibrary: YouTubeLibrary = {
+        let auth = youTube.auth
+        let library = YouTubeLibrary(
+            store: YouTubeCacheStore(folder: SettingsStore.dataDirectory.appendingPathComponent("youtube_cache", isDirectory: true)),
+            client: { .reader(auth: auth, profile: $0) })
+        youTube.onEnd = { [weak library] in library?.erase(profile: $0) }
+        library.onRefused = { [youTube] in await youTube.refresh(profile: $0) }
+        return library
+    }()
     let fightResearchService: FightResearchService
     private(set) var bumpers: [BumperAsset] = []
     private var bumperWatchers: [URL: FolderWatcher] = [:]
@@ -1185,6 +1204,7 @@ final class AppStore {
             ErrorLog.install { [weak self] line in
                 Task { @MainActor in self?.logEvent("error", line) }
             }
+            if !BugReporting.isTestHost { publishing.start(store: self) }
         }
     }
 
@@ -1404,6 +1424,7 @@ final class AppStore {
         SettingsStore.saveActiveProfileName(name)
         scriptPrerequisites?.cancelAll()
         profileGeneration &+= 1
+        youTubeLibrary.close()
         // Video ids are per profile database: cached rows and turns of the
         // old profile would read as the new profile's videos.
         blurbTranscripts = [:]
@@ -1509,6 +1530,7 @@ final class AppStore {
         igMedia = []
         igTemplatedMediaIDs = []
         igReport = nil
+        igReportLoads = 0
         pendingIGAIReport = nil
         pendingWizardAssistantRequest = nil
         assistant.reset()
@@ -2511,6 +2533,7 @@ final class AppStore {
         try saveToken(refresh.token, key)
         settings.instagram.connections[index].tokenRefreshedAt = refresh.refreshedAt
         settings.instagram.connections[index].tokenExpiresAt = refresh.expiresAt
+        settings.instagram.connections[index].refusedAt = nil
         saveSettings()
         return true
     }
@@ -2545,6 +2568,8 @@ final class AppStore {
         if let database {
             try? await database.markGeneratedVideoPublished(id: video.id,
                                                             instagramMediaID: result.mediaID)
+            try? await database.recordPostedReel(videoID: video.id, platform: .instagram, mediaID: result.mediaID,
+                                                 accountName: username, postedAt: Date())
             let recordedTraits = (try? await database.fetchGeneratedTraits()) ?? [:]
             if recordedTraits[video.id] == nil,
                let data = video.timelineJSON.data(using: .utf8),

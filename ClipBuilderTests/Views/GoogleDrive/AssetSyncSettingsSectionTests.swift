@@ -9,6 +9,6 @@ struct AssetSyncSettingsSectionTests {
         #expect(!AssetSyncSettingsSection.isVisible(connection: nil))
         #expect(!AssetSyncSettingsSection.isVisible(connection: .notConfigured))
         #expect(!AssetSyncSettingsSection.isVisible(connection: .disconnected))
-        #expect(AssetSyncSettingsSection.isVisible(connection: .connected(email: "a@example.com", expires: Date())))
+        #expect(AssetSyncSettingsSection.isVisible(connection: .connected(email: "a@example.com")))
     }
 }

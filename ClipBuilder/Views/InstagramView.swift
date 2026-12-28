@@ -68,6 +68,9 @@ struct InstagramView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            SocialReconnectNotice(platform: .instagram, inset: Theme.spaceM)
+        }
         .screenTitle(tab == .posts ? "Instagram — Posts" : "Instagram — Reports", subtitle: subtitle)
         .askAI(tab == .reports ? ReportAssistant() : InstagramPostsAssistant(),
                pageState: tab == .posts ? assistantState : nil)

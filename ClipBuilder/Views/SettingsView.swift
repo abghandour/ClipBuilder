@@ -29,6 +29,9 @@ struct SettingsView: View {
             InstagramSettingsTab()
                 .tabItem { Label("Instagram", systemImage: "play.rectangle.on.rectangle") }
                 .tag("instagram")
+            PublishingSettingsTab()
+                .tabItem { Label("Social", systemImage: "megaphone") }
+                .tag("publishing")
         }
         .safeAreaInset(edge: .top) {
             if let project = store.activeProject {
@@ -90,11 +93,16 @@ private struct InstagramSettingsTab: View {
                 ForEach(store.settings.instagram.connections) { connection in
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
-                            Label("@\(connection.username)", systemImage: "checkmark.seal.fill")
-                                .foregroundStyle(.green)
+                            let expired = connection.needsReconnect()
+                            Label("@\(connection.username)", systemImage: expired ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
+                                .foregroundStyle(expired ? .orange : .green)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: false, vertical: true)
-                            if connection.tokenFlavor == "instagram" {
+                            if expired {
+                                Text("The sign-in has expired. Paste a new token below to reconnect.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else if connection.tokenFlavor == "instagram" {
                                 // PLAN-VERIFY: automatic refresh and the initial 60-day expiry await the token spike.
                                 if let expiry = connection.tokenExpiresAt {
                                     Text("Instagram Login · refreshes automatically · expires \(expiry.formatted(.dateTime.month(.abbreviated).day()))")

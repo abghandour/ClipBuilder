@@ -111,12 +111,12 @@ struct ClipBuilderApp: App {
             // three profile-wide Studio screens.
             CommandGroup(after: .sidebar) {
                 Divider()
-                ForEach(SidebarSection.visibleSections) { section in
+                ForEach(SidebarSection.visibleSections(social: store.socialMenu.sections)) { section in
                     if let shortcut = section.shortcut {
-                        Button(section.title) { store.requestedSection = section }
+                        Button(section.menuTitle) { store.requestedSection = section }
                             .keyboardShortcut(shortcut, modifiers: .command)
                     } else {
-                        Button(section.title) { store.requestedSection = section }
+                        Button(section.menuTitle) { store.requestedSection = section }
                     }
                 }
                 Divider()
@@ -208,13 +208,18 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     case library
     case instagram          // Instagram → Posts (raw value kept for handoffs)
     case instagramReports
+    case schedule           // legacy: Schedule before it was split by platform
+    case instagramSchedule  // posts waiting for their time
+    case youTubePosts
+    case youTubeReports
+    case youTubeSchedule
+    case socialReport       // every connected account together
 
     var id: String { rawValue }
 
     /// People sit with the project: a project's People screen shows only
     /// people with footage in it (identities stay profile-wide).
     static let projectSections: [SidebarSection] = [.sources, .scenes, .wizard, .timelines, .outputs, .people]
-    static let studioSections: [SidebarSection] = [.instagram, .instagramReports]
     /// Every resource library is its own row: one click, one screen, as the
     /// app always had it — a tab strip inside one screen hid them.
     /// AI Lessons sits with the resources: like them it is profile-wide and
@@ -227,7 +232,10 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         .text, .images,
         .music, .learned,
     ]
-    static let visibleSections = projectSections + studioSections + resourceSections
+    /// `social` is what `SocialMenu` lists for the open profile.
+    static func visibleSections(social: [SidebarSection]) -> [SidebarSection] {
+        projectSections + social + resourceSections
+    }
 
     /// Project/studio shortcuts use ⌘1–⌘8; Bumpers uses the remaining ⌘9.
     private var shortcutDigit: Character? {
@@ -241,7 +249,8 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .people: return "6"
         case .instagram: return "7"
         case .instagramReports: return "8"
-        case .projects, .analyze, .builder, .library, .resources, .learned, .wizardMini,
+        case .projects, .analyze, .builder, .library, .resources, .learned, .wizardMini, .schedule,
+             .instagramSchedule, .youTubePosts, .youTubeReports, .youTubeSchedule, .socialReport,
              .music, .fonts, .images, .text, .overlays, .captions, .tags, .effects, .looks, .screenCrops, .recipes: return nil
         }
     }
@@ -266,8 +275,10 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .learned: return "AI Lessons"
         case .wizard: return "AI Wizard"
         case .wizardMini: return "AI Wizard Express"
-        case .instagram: return "Posts"
-        case .instagramReports: return "Reports"
+        case .instagram, .youTubePosts: return "Posts"
+        case .instagramReports, .youTubeReports: return "Reports"
+        case .schedule, .instagramSchedule, .youTubeSchedule: return "Schedule"
+        case .socialReport: return "Social Report"
         case .resources: return "Resources"
         case .music: return AssetKind.music.title
         case .fonts: return AssetKind.fonts.title
@@ -284,6 +295,9 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         }
     }
 
+    /// With the platform's name, where the sidebar's grouping is missing.
+    var menuTitle: String { platform.map { "\($0.name) \(title)" } ?? title }
+
     var systemImage: String {
         switch self {
         case .projects: return "square.grid.2x2"
@@ -295,8 +309,10 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .learned: return "graduationcap"
         case .wizard: return "wand.and.stars"
         case .wizardMini: return "wand.and.stars.inverse"
-        case .instagram: return "camera"
-        case .instagramReports: return "chart.bar.xaxis"
+        case .instagram, .youTubePosts: return "rectangle.stack"
+        case .instagramReports, .youTubeReports: return "chart.bar.xaxis"
+        case .schedule, .instagramSchedule, .youTubeSchedule: return "calendar.badge.clock"
+        case .socialReport: return "chart.pie"
         case .resources: return "line.3.horizontal"
         case .music: return AssetKind.music.systemImage
         case .fonts: return AssetKind.fonts.systemImage
@@ -325,6 +341,11 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .people: .people
         case .instagram: .instagram
         case .instagramReports: .instagramReports
+        case .schedule, .instagramSchedule: .instagramSchedule
+        case .youTubePosts: .youTubePosts
+        case .youTubeReports: .youTubeReports
+        case .youTubeSchedule: .youTubeSchedule
+        case .socialReport: .socialReport
         case .resources, .music: .music
         case .fonts: .text
         case .images: .images
@@ -341,6 +362,8 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         switch self {
         case .wizardMini: "Choose one analyzed video, review its footage, then set the look."
         case .text: "Captions, name tags, overlays, named text styles and the fonts library."
+        case .schedule, .instagramSchedule, .youTubeSchedule: "Posts waiting for their time, from every profile."
+        case .socialReport: "The numbers of every connected account together."
         default: title
         }
     }
@@ -386,6 +409,13 @@ struct MainWindowView: View {
         .onChange(of: dataFolder) {
             store.diagnosticsDataFolder = BugReporting.homeRelative(SettingsStore.dataDirectory)
         }
+        .task(id: store.profileGeneration) {
+            _ = store.youTubeLibrary   // takes note of a connection that ended
+            await store.youTube.refresh(profile: store.activeProfile.profileName)
+        }
+        .onChange(of: store.socialMenuNow, initial: true) { store.updateSocialMenu() }
+        // With the generation: a switch between two ready profiles counts too.
+        .onChange(of: store.isSocialMenuReady ? store.profileGeneration : nil) { store.updateSocialMenu() }
         .onChange(of: store.requestedSection) { _, requested in
             handleRequestedSection(requested)
         }

@@ -90,18 +90,16 @@ struct GoogleDriveTests {
         #expect(String(decoding: GoogleDriveAuth.form(["code": "a+b&x=1"]), as: UTF8.self) == "code=a%2Bb%26x%3D1")
     }
 
-    @Test("Refresh is cached and does not renew seven-day testing expiry")
+    @Test("Refresh is cached, and an old sign-in lasts until Google refuses it")
     func refreshToken() async throws {
         let transport = FakeDriveTransport { _, _ in (Self.token, 200, [:]) }
-        let issued = Date().addingTimeInterval(-3600)
+        let issued = Date().addingTimeInterval(-30 * 86400)
         let auth = try auth(transport, issued: issued)
         #expect(try await auth.accessToken(profile: profile) == "access")
         #expect(try await auth.accessToken(profile: profile) == "access")
         #expect(await transport.requests.count == 1)
         #expect(try await auth.credential(profile: profile)?.issuedAt == issued)
-        #expect(
-            await auth.state(profile: profile, now: issued.addingTimeInterval(7 * 86400))
-                == .reconnect(email: "test@example.com", expires: issued.addingTimeInterval(7 * 86400)))
+        #expect(await auth.state(profile: profile) == .connected(email: "test@example.com"))
     }
 
     @Test("Expired and revoked refresh tokens request reconnect")
@@ -109,12 +107,13 @@ struct GoogleDriveTests {
         let transport = FakeDriveTransport { _, _ in (Data(#"{"error":"invalid_grant"}"#.utf8), 400, [:]) }
         let expired = try auth(transport, issued: Date().addingTimeInterval(-8 * 86400))
         await #expect(throws: GoogleDriveError.reconnect) { try await expired.accessToken(profile: profile) }
-        #expect(await transport.requests.isEmpty)
+        #expect(await expired.state(profile: profile) == .reconnect(email: "test@example.com"))
+        #expect(await transport.requests.count == 1)
         let revoked = try auth(transport)
         await #expect(throws: GoogleDriveError.reconnect) { try await revoked.accessToken(profile: profile) }
         if case .reconnect = await revoked.state(profile: profile) {} else { Issue.record("Expected reconnect") }
         await #expect(throws: GoogleDriveError.reconnect) { try await revoked.accessToken(profile: profile) }
-        #expect(await transport.requests.count == 1)
+        #expect(await transport.requests.count == 2)
     }
 
     @Test("Empty configuration is visible and missing write scope requires reconnect")
@@ -424,7 +423,7 @@ struct GoogleDriveTests {
 
     @Test("Account mismatch names the required account and preserves the saved credentials")
     func mismatchedAccount() async throws {
-        let scopes = GoogleDriveAuth.scopes.joined(separator: " ")
+        let scopes = GoogleGrant.drive.scopes.joined(separator: " ")
         let transport = FakeDriveTransport { request, _ in
             if request.url?.path == "/token" {
                 return (

@@ -467,6 +467,15 @@ nonisolated struct GraphAPIProvider: InstagramProvider {
         } else {
             userID = try await resolveAccount(matching: username).id
         }
+        let containerID = try await prepareReel(userID: userID, file: file, caption: caption,
+                                                shareToFeed: shareToFeed, coverTime: coverTime, log: log)
+        return try await publishContainer(userID: userID, containerID: containerID, log: log)
+    }
+
+    /// Everything before the reel is public: container, upload, processing.
+    /// Returns the container to publish; unpublished ones expire in a day.
+    func prepareReel(userID: String, file: URL, caption: String, shareToFeed: Bool, coverTime: Double? = nil,
+                     log: @escaping @Sendable (String) -> Void) async throws -> String {
         let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
         let fileSize = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
         guard fileSize > 0 else {
@@ -529,6 +538,17 @@ nonisolated struct GraphAPIProvider: InstagramProvider {
             }
         }
 
+        return containerID
+    }
+
+    /// PUBLISHED, FINISHED, IN_PROGRESS, ERROR or EXPIRED.
+    func containerStatus(_ containerID: String) async throws -> String? {
+        try await getJSON(containerID, query: ["fields": "status_code"])["status_code"] as? String
+    }
+
+    /// Makes a prepared container public.
+    func publishContainer(userID: String, containerID: String,
+                          log: @escaping @Sendable (String) -> Void) async throws -> PublishedReel {
         log("Publishing the reel…")
         let published = try await postJSON("\(userID)/media_publish",
                                            form: ["creation_id": containerID])

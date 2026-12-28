@@ -16,6 +16,7 @@ final class GoogleDriveSignIn {
     private var continuation: CheckedContinuation<(String, String), Error>?
     private var timeout: Task<Void, Never>?
     private var state = ""
+    private var grant = GoogleGrant.drive
     private var redirectURI = ""
     /// The token exchange that follows the browser's callback.
     private var exchange: Task<Void, Error>?
@@ -34,6 +35,7 @@ final class GoogleDriveSignIn {
         guard configuration.isConfigured else { throw GoogleDriveError.notConfigured }
         guard continuation == nil, exchange == nil else { return }
         gaveUp = false
+        grant = auth.grant
         let verifier = try randomToken()
         state = try randomToken()
         let (code, redirect) = try await withTaskCancellationHandler {
@@ -141,17 +143,18 @@ final class GoogleDriveSignIn {
                 let code = url.queryItems?.first(where: { $0.name == "code" })?.value
                 // Google names what was granted: say so here, where the user is looking.
                 let granted = url.queryItems?.first(where: { $0.name == "scope" })?.value
-                let withoutDrive = code != nil && granted.map { !GoogleDriveAuth.hasDriveScopes($0) } == true
-                let body = withoutDrive
-                    ? "Google signed you in, but without access to Google Drive. Return to Clip Builder, choose Connect again and tick the Google Drive box on Google's permission page."
+                let service = self.grant.service
+                let withoutAccess = code != nil && granted.map { !self.grant.isGranted($0) } == true
+                let body = withoutAccess
+                    ? "Google signed you in, but without access to \(service). Return to Clip Builder, choose Connect again and tick the \(service) box on Google's permission page."
                     : code == nil ? "Google sign-in was not completed. You can close this tab and return to Clip Builder."
                     : "You can close this tab and return to Clip Builder."
                 let response =
                     "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
                 connection.send(
                     content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
-                if withoutDrive {
-                    self.finish(.failure(GoogleDriveError.driveAccessNotGranted))
+                if withoutAccess {
+                    self.finish(.failure(self.grant.notGranted))
                 } else if let code {
                     self.finish(.success((code, self.redirectURI)))
                 } else {
@@ -166,7 +169,7 @@ final class GoogleDriveSignIn {
         var url = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")!
         url.queryItems = [
             "client_id": configuration.clientID, "redirect_uri": redirectURI,
-            "response_type": "code", "scope": GoogleDriveAuth.scopes.joined(separator: " "),
+            "response_type": "code", "scope": grant.scopes.joined(separator: " "),
             "state": state, "code_challenge": GoogleDriveAuth.challenge(verifier),
             "code_challenge_method": "S256", "access_type": "offline", "prompt": "consent",
         ]

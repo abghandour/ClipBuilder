@@ -2,6 +2,57 @@ import SwiftUI
 
 struct ProjectSidebarView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.openSettings) private var openSettings
+    @AppStorage("settings.selectedTab") private var settingsTab = "profile"
+    @AppStorage("sidebar.instagramOpen") private var instagramOpen = true
+    @AppStorage("sidebar.youTubeOpen") private var youTubeOpen = true
+
+    private func isOpen(_ platform: ScheduledPost.Platform) -> Binding<Bool> {
+        platform == .instagram ? $instagramOpen : $youTubeOpen
+    }
+
+    private func row(_ section: SidebarSection) -> some View {
+        Label {
+            Text(section.title)
+        } icon: {
+            Image(systemName: section.systemImage)
+                .foregroundStyle(section.tint)
+        }
+        .padding(.leading, Theme.sidebarRowIndent)
+        .badge(section.shortcutLabel.map { Text($0).monospaced() })
+        .tag(section)
+        .help(section.help)
+        .accessibilityLabel(section.menuTitle)
+    }
+
+    @ViewBuilder
+    private var socialRows: some View {
+        if store.socialMenu.showsReport { row(.socialReport) }
+        ForEach(store.socialMenu.groups) { group in
+            DisclosureGroup(isExpanded: isOpen(group.platform)) {
+                ForEach(group.sections) { row($0) }
+            } label: {
+                Label {
+                    Text(group.platform.name)
+                } icon: {
+                    Image(systemName: group.platform.systemImage)
+                        .foregroundStyle(group.platform == .instagram ? Theme.instagramTint : Theme.youTubeTint)
+                }
+                // Level with Social Report; the arrow sits in the margin.
+                .padding(.leading, Theme.sidebarRowIndent)
+            }
+        }
+        if store.socialMenu.canConnectMore, store.isSocialMenuReady {
+            Button("Add Platform…", systemImage: "plus.circle") {
+                settingsTab = "publishing"
+                openSettings()
+            }
+            .buttonStyle(.borderlessHover)
+            .lineLimit(1)
+            .padding(.leading, Theme.sidebarRowIndent)
+            .help("Connect Instagram or YouTube in Settings → Social")
+        }
+    }
     /// The project group's header: the current project's name, so the rows
     /// below read as "inside this project". One click opens All Projects,
     /// where projects are switched and created.
@@ -68,19 +119,7 @@ struct ProjectSidebarView: View {
                     projectHeader
                 }
 
-                Section("Instagram") {
-                    ForEach(SidebarSection.studioSections) { section in
-                        Label {
-                            Text(section.title)
-                        } icon: {
-                            Image(systemName: section.systemImage)
-                                .foregroundStyle(section.tint)
-                        }
-                        .padding(.leading, Theme.sidebarRowIndent)
-                        .badge(section.shortcutLabel.map { Text($0).monospaced() })
-                        .tag(section)
-                    }
-                }
+                Section("Social") { socialRows }
 
                 Section("Resources") {
                     ForEach(SidebarSection.resourceSections) { section in
@@ -96,6 +135,10 @@ struct ProjectSidebarView: View {
                 }
             }
             .listStyle(.sidebar)
+            // A page opened from elsewhere shows where it lives.
+            .onChange(of: store.selectedSection) { _, section in
+                if let platform = section.platform { isOpen(platform).wrappedValue = true }
+            }
         }
         .padding(.horizontal, Theme.spaceS)
         .padding(.top, Theme.spaceS)

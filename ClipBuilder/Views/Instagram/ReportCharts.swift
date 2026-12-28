@@ -40,13 +40,15 @@ struct FollowerLineChart: View {
 /// New followers per day (day-over-day gains).
 struct NewFollowersChart: View {
     let series: [InstagramReport.DatedValue]
+    /// The one whose midnights the dates are.
+    var calendar: Calendar = .autoupdatingCurrent
 
     var body: some View {
         if series.isEmpty {
             EmptyNote(text: "No daily follower data for this period yet.")
         } else {
             Chart(series) { point in
-                BarMark(x: .value("Date", point.date, unit: .day), y: .value("New followers", point.value))
+                BarMark(x: .value("Date", point.date, unit: .day, calendar: calendar), y: .value("New followers", point.value))
                     .foregroundStyle(ReportColors.accent)
                     .cornerRadius(2)
             }
