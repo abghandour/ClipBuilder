@@ -57,16 +57,49 @@ jobs:
           plutil -replace GoogleOAuthClientSecret -string test-build GoogleDrive-Local.plist
           echo 'INFOPLIST_FILE = Configuration/GoogleDrive-Local.plist' > GoogleDrive-Local.xcconfig
 
+      # The first run took 52 minutes and GitHub lost the log after three, so
+      # the log goes to a file that is kept, with the memory use beside it.
       - name: Build the unsigned beta
         working-directory: ClipBuilder
         env:
           UNSIGNED: "1"
           CHANNEL: beta
         run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/report"
+          # Releases are Apple silicon only; without this the packages build for Intel too.
+          echo 'ARCHS = arm64' > "$RUNNER_TEMP/arm64.xcconfig"
+          export XCODE_XCCONFIG_FILE="$RUNNER_TEMP/arm64.xcconfig"
+          echo "$(sysctl -n hw.ncpu) cores, $(( $(sysctl -n hw.memsize) / 1073741824 )) GB" | tee "$RUNNER_TEMP/report/machine.txt"
+          while true; do
+            echo "$(date -u +%H:%M:%S) $(sysctl -n vm.swapusage) load $(sysctl -n vm.loadavg)"
+            ps -Axo rss=,etime=,comm= | sort -rn | head -4 | awk '{printf "  %d MB %s %s\n", $1/1024, $2, $3}' || true
+            sleep 30
+          done > "$RUNNER_TEMP/report/memory.log" 2>&1 &
+          watcher=$!
+          trap 'kill $watcher 2>/dev/null || true' EXIT
           start=$(date +%s)
-          scripts/make_pkg.sh
-          {
-            echo "Built in $(( ($(date +%s) - start) / 60 )) minutes with $(xcodebuild -version | tr '\n' ' ')"
-            echo
-            ls -lh dist/*.pkg | awk '{print $5, $NF}'
-          } >> "$GITHUB_STEP_SUMMARY"
+          scripts/make_pkg.sh 2>&1 | while IFS= read -r line; do printf '%s %s\n' "$(date -u +%H:%M:%S)" "$line"; done \
+            > "$RUNNER_TEMP/report/build.log"
+          echo "$(( ($(date +%s) - start) / 60 )) minutes" | tee "$RUNNER_TEMP/report/time.txt"
+
+      - name: Check the installer
+        working-directory: ClipBuilder
+        run: |
+          pkg=$(ls dist/ClipBuilder-Beta-*.pkg)
+          pkgutil --expand-full "$pkg" "$RUNNER_TEMP/expanded"
+          app=$(ls -d "$RUNNER_TEMP"/expanded/*/Payload/Applications/*.app)
+          version=$(defaults read "$app/Contents/Info" CFBundleShortVersionString)
+          arch=$(lipo -archs "$app/Contents/MacOS/$(defaults read "$app/Contents/Info" CFBundleExecutable)")
+          codesign --verify --deep "$app"
+          echo "$(basename "$pkg"): $(( $(stat -f %z "$pkg") / 1048576 )) MB, version $version, $arch, built in $(cat "$RUNNER_TEMP/report/time.txt") on $(cat "$RUNNER_TEMP/report/machine.txt")" \
+            | tee "$RUNNER_TEMP/report/result.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      # The log and the numbers only, never the installer.
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-report
+          path: ${{ runner.temp }}/report
+          retention-days: 7
