@@ -1,0 +1,72 @@
+# Builds releases on GitHub's Macs, so this project's installers are not
+# uploaded from a hotspot (docs/Remote-Release-Plan.md). Phase 1: a test
+# build of the beta, unsigned, with nothing kept or published. Started only
+# by hand. The build itself is scripts/make_pkg.sh, the same as on a Mac.
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test-build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      XCODE_VERSION: "27.3"
+    steps:
+      # The project refers to ../VerticalCorn, so the two sit side by side.
+      - name: Check out Clip Builder
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ClipBuilder
+          persist-credentials: false
+      - name: Check out VerticalCorn (private, read-only key)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: abghandour/VerticalCorn
+          ssh-key: ${{ secrets.VERTICALCORN_DEPLOY_KEY }}
+          path: VerticalCorn
+          persist-credentials: false
+
+      - name: Pick Xcode
+        run: |
+          app="/Applications/Xcode_${XCODE_VERSION}.app"
+          if [ ! -d "$app" ]; then
+            echo "::error::Xcode ${XCODE_VERSION} is not on this runner. It has: $(ls -d /Applications/Xcode*.app | tr '\n' ' ')"
+            exit 1
+          fi
+          echo "DEVELOPER_DIR=$app/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$app/Contents/Developer" xcodebuild -version
+          sw_vers
+
+      # Stand-in Google Drive settings: packaging refuses to run without any,
+      # and nothing built here is ever used.
+      - name: Write stand-in settings
+        working-directory: ClipBuilder/Configuration
+        run: |
+          cp GoogleDrive-Info.plist GoogleDrive-Local.plist
+          plutil -replace GoogleOAuthClientID -string test-build GoogleDrive-Local.plist
+          plutil -replace GoogleOAuthClientSecret -string test-build GoogleDrive-Local.plist
+          echo 'INFOPLIST_FILE = Configuration/GoogleDrive-Local.plist' > GoogleDrive-Local.xcconfig
+
+      - name: Build the unsigned beta
+        working-directory: ClipBuilder
+        env:
+          UNSIGNED: "1"
+          CHANNEL: beta
+        run: |
+          start=$(date +%s)
+          scripts/make_pkg.sh
+          {
+            echo "Built in $(( ($(date +%s) - start) / 60 )) minutes with $(xcodebuild -version | tr '\n' ' ')"
+            echo
+            ls -lh dist/*.pkg | awk '{print $5, $NF}'
+          } >> "$GITHUB_STEP_SUMMARY"
