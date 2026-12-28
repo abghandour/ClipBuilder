@@ -974,9 +974,8 @@ extension AppStore {
         let request = NanoReelRequest(projectID: projectID, video: video, clips: nano.draft.clips, settings: nano.settings,
             title: NanoPlan.title(clips: nano.draft.clips, words: nano.words, headline: headline), headline: headline,
             targets: languages, projectLanguages: projectLanguages ?? self.projectLanguages)
-        if mode == .render, isWizardRunning || nano.running != nil {
-            nano.queue.append(request)
-            if nano.running == nil { nanoStartQueueWhenFree() }
+        if mode == .render, isWizardRunning || nano.running != nil || nanoQueueIsWaiting {
+            nanoEnqueue(request)
         } else {
             nanoStart(request, mode: mode)
         }
@@ -1014,20 +1013,31 @@ extension AppStore {
         Task {
             await task?.value
             guard generation == profileGeneration else { return }
+            // After a failure or Stop the project's rest waits for the user,
+            // even when a language or the reel itself was already written.
+            if !nano.madeReel || task?.isCancelled == true { nano.queue = NanoReelQueue.holding(nano.queue, projectID: request.projectID, true) }
             nano.running = nil
-            // After a failure or Stop the rest waits for the user.
-            if nano.madeReel { nanoStartQueueWhenFree() }
         }
     }
 
     private func nanoShow(_ reels: [GeneratedVideoRecord], of request: NanoReelRequest, generation: Int) {
         guard generation == profileGeneration else { return }
         nano.madeReel = true
-        for reel in reels { nano.finishedVideoIDs[reel.id] = request.video.id }
+        for reel in reels {
+            nano.finishedVideoIDs[reel.id] = request.video.id
+            nano.finishedRequests[reel.id] = request
+        }
         let ids = Set(reels.map(\.id))
         let isNew = !nano.finished.contains { ids.contains($0.id) }
         nano.finished = reels + nano.finished.filter { !ids.contains($0.id) }
         guard isNew, let reel = reels.first else { return }
+        // Made again from the reel being watched: it takes that one's place.
+        if let retried = request.retryOf, let watched = nanoWatchingReel,
+           watched.id == retried || watched.languageGroupID != nil
+            && watched.languageGroupID == nano.finished.first(where: { $0.id == retried })?.languageGroupID {
+            nanoWatch(reel.id)
+            return
+        }
         // Show it only when that takes nothing away from the user.
         let idle = activeProjectID == request.projectID && nano.videoID == request.video.id
             && nano.draft.clips == request.clips && nano.settings == request.settings
@@ -1036,25 +1046,101 @@ extension AppStore {
         if idle { nanoWatch(reel.id); nano.readyID = nil } else { nano.readyID = reel.id }
     }
 
+    /// Whether Try Again can make this reel once more: it was made here, since the app opened.
+    func nanoCanRetryLipSync(_ reel: GeneratedVideoRecord) -> Bool {
+        nano.finishedRequests[reel.id]?.projectID == activeProjectID && reel.language != nil
+    }
+
+    /// Whether that is under way or waiting its turn. One left waiting after
+    /// a Stop or a failure is not: nothing starts it but Try Again.
+    func nanoIsRetryingLipSync(_ reel: GeneratedVideoRecord) -> Bool {
+        NanoReelQueue.isRetrying(reel.id, running: nano.running, queue: nano.queue)
+    }
+
+    /// A rough cut or another job holds the project: a reel cannot start and does not queue behind it.
+    var nanoRetryIsBlocked: Bool {
+        !isWizardRunning && nano.running == nil && !nanoQueueIsWaiting
+            && (isTalkingHeadRunning || isWizardBatchJobRunning(projectID: activeProjectID))
+    }
+
+    /// Makes one language of a finished reel again, as a new reel, from what
+    /// it was made from. Clips that were lip-synced are on disk and are
+    /// reused; only the ones that failed go to Sync Labs.
+    func nanoRetryLipSync(_ reel: GeneratedVideoRecord) {
+        guard nanoCanRetryLipSync(reel), !nanoIsRetryingLipSync(reel), !nanoRetryIsBlocked, let language = reel.language,
+              var request = nano.finishedRequests[reel.id] else { return }
+        guard request.video.isPresent else { presentError(VideoRecord.notPresentReason); return }
+        // As in `nanoMake`: never made from title words that are not saved.
+        if !nanoFlushTitleTranslations() {
+            presentError(Self.titleSaveProblem)
+            return
+        }
+        nano.queue.removeAll { $0.retryOf == reel.id }
+        request.id = UUID()
+        request.targets = [.dub(language)]
+        request.retryOf = reel.id
+        if isWizardRunning || nano.running != nil || nanoQueueIsWaiting {
+            nanoEnqueue(request)
+        } else {
+            nanoStart(request, mode: .render)
+        }
+    }
+
     /// Show a finished reel in step 4, in place of the preview.
     func nanoWatch(_ id: Int64) {
         cancelGenerateCheck(panels: [.nano])
         nanoStopReelPlay()
         nano.step = .preview
         nano.watchingID = id
-        if nano.readyID == id { nano.readyID = nil }
-    }
-
-    /// The next reel starts once nothing else is rendering.
-    func nanoStartQueueWhenFree() {
-        let generation = profileGeneration
-        Task {
-            while isWizardRunning, generation == profileGeneration { try? await Task.sleep(for: .seconds(1)) }
-            guard generation == profileGeneration, nano.running == nil, !isWizardRunning,
-                  let index = nano.queue.firstIndex(where: { $0.projectID == activeProjectID }) else { return }
-            nanoStart(nano.queue.remove(at: index), mode: .render)
+        let group = nano.finished.first { $0.id == id }?.languageGroupID
+        if nano.readyID == id || group != nil && nano.finished.first(where: { $0.id == nano.readyID })?.languageGroupID == group {
+            nano.readyID = nil
         }
     }
+
+    /// Starts the waiting reels that are not held, each once nothing else is
+    /// rendering and its project is open. A rough cut or another job of the
+    /// project counts: a reel started during one would be dropped.
+    private func nanoRunQueue() {
+        guard nano.queueTask == nil else { return }
+        let generation = profileGeneration
+        nano.queueTask = Task {
+            // A switch of profile empties the queue, cancels this and may have a new one.
+            while generation == profileGeneration, !Task.isCancelled {
+                guard nano.queue.contains(where: { !$0.held }) else {
+                    nano.queueTask = nil
+                    return
+                }
+                if nano.running == nil, !isWizardRunning, !isTalkingHeadRunning,
+                   !isWizardBatchJobRunning(projectID: activeProjectID),
+                   let index = NanoReelQueue.next(nano.queue, projectID: activeProjectID) {
+                    let request = nano.queue.remove(at: index)
+                    nanoStart(request, mode: .render)
+                    if nano.running?.id != request.id {
+                        // Refused, and the user was told why: the project's reels stay, for them to start.
+                        nano.queue.insert(request, at: min(index, nano.queue.count))
+                        nano.queue = NanoReelQueue.holding(nano.queue, projectID: request.projectID, true)
+                    }
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    /// Lines a reel up behind the work under way.
+    private func nanoEnqueue(_ request: NanoReelRequest) {
+        nano.queue.append(request)
+        nanoRunQueue()
+    }
+
+    /// "Make the Waiting Reels": lets go of the project's held ones.
+    func nanoResumeQueue() {
+        nano.queue = NanoReelQueue.holding(nano.queue, projectID: activeProjectID, false)
+        nanoRunQueue()
+    }
+
+    /// The project's waiting reels start by themselves once other work ends.
+    var nanoQueueIsWaiting: Bool { NanoReelQueue.isWaiting(nano.queue, projectID: activeProjectID) }
 }
 
 // MARK: - Steps (docs/Nano-Steps-Plan.md)

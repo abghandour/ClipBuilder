@@ -112,10 +112,42 @@ nonisolated struct NanoReelRequest: Identifiable, Sendable {
     /// Project's languages dubs into these, even if the project changes
     /// while the reel waits in the queue.
     var projectLanguages: ProjectLanguages? = nil
+    /// The finished reel this one makes again, for the clips that missed lip sync.
+    var retryOf: Int64? = nil
+    /// Waiting in the queue, but only until the user asks: a Stop or a
+    /// failure held it. Nothing starts it by itself.
+    var held = false
 
     /// Marks this reel's saved selection as Nano's, so the Full wizard never lists it.
     var tag: String { NanoReelRequest.tagPrefix + id.uuidString }
     static let tagPrefix = "neo:"
+}
+
+/// The reels waiting to be made, of every project of the profile. Pure.
+nonisolated enum NanoReelQueue {
+    /// The next reel that may start by itself in the open project; another
+    /// project's wait until the user is back in it.
+    static func next(_ queue: [NanoReelRequest], projectID: Int64?) -> Int? {
+        queue.firstIndex { $0.projectID == projectID && !$0.held }
+    }
+
+    /// Whether the project has reels that start by themselves.
+    static func isWaiting(_ queue: [NanoReelRequest], projectID: Int64?) -> Bool { next(queue, projectID: projectID) != nil }
+
+    /// Holds the project's reels, or lets them go.
+    static func holding(_ queue: [NanoReelRequest], projectID: Int64?, _ held: Bool) -> [NanoReelRequest] {
+        queue.map { request in
+            guard request.projectID == projectID else { return request }
+            var request = request
+            request.held = held
+            return request
+        }
+    }
+
+    /// Whether a reel is being made again: under way, or about to be.
+    static func isRetrying(_ reelID: Int64, running: NanoReelRequest?, queue: [NanoReelRequest]) -> Bool {
+        running?.retryOf == reelID || queue.contains { $0.retryOf == reelID && !$0.held }
+    }
 }
 
 nonisolated enum NanoPlan {

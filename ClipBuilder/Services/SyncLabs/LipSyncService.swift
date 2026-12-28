@@ -149,8 +149,9 @@ nonisolated struct LipSyncService: Sendable {
     /// The takes a render reads from, and why any are missing.
     struct Made: Sendable {
         var takes: [LipSyncTakes.Substitute] = []
-        /// The first failure, for the reel's `LipSyncReport`.
+        /// The first failure, for the reel's `LipSyncReport`, and what helps.
         var problem: String?
+        var remedy: LipSyncReport.Remedy?
     }
 
     /// Makes the takes that are missing and returns every one a render can
@@ -222,11 +223,11 @@ nonisolated struct LipSyncService: Sendable {
         do { saved = try key() } catch {
             // A locked keychain is not a missing key.
             log("Lip sync: \(missing.count) clips kept without it: \(error.localizedDescription)")
-            return Made(takes: ready, problem: error.localizedDescription)
+            return Made(takes: ready, problem: error.localizedDescription, remedy: LipSyncReport.remedy(for: error))
         }
         guard let key = saved?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
             log("Lip sync: \(missing.count) clips kept without it: \(SyncLabsError.missingKey.localizedDescription)")
-            return Made(takes: ready, problem: LipSyncReport.missingKey)
+            return Made(takes: ready, problem: LipSyncReport.missingKey, remedy: .settings)
         }
         let client = client(key)
         let limit: Double?
@@ -235,9 +236,10 @@ nonisolated struct LipSyncService: Sendable {
         } catch {
             try Task.checkCancellation()
             log("Lip sync: \(missing.count) clips kept without it: \(error.localizedDescription)")
-            return Made(takes: ready, problem: error.localizedDescription)
+            return Made(takes: ready, problem: error.localizedDescription, remedy: LipSyncReport.remedy(for: error))
         }
         var problem: String?
+        var remedy: LipSyncReport.Remedy?
         log("Lip sync with \(model.label): \(missing.count) of \(requests.count) clips to make, \(LipSync.length(owed)), "
             + "\(LipSync.estimateLabel(seconds: owed, model: model)) on your Sync Labs account"
             + (ready.isEmpty ? "" : "; \(ready.count) reuse earlier takes (\(LipSync.length(reused)))"))
@@ -251,7 +253,7 @@ nonisolated struct LipSyncService: Sendable {
                 }
                 log("Lip sync: clip \(index + 1) of \(missing.count) (\(LipSync.length(request.seconds)))…")
                 try await make(request, key: item.key, fingerprint: prints[request.sourcePath], model: model,
-                               client: client, scratch: scratch, directory: directory, dubs: dubs)
+                               client: client, scratch: scratch, directory: directory, dubs: dubs, log: log)
                 await sharing?.publish(item.key, directory)
                 ready.append(.init(sourcePath: request.sourcePath, sourceStart: request.sourceStart,
                                    sourceEnd: request.sourceEnd, path: LipSyncTakes.video(item.key, in: directory).path, key: item.key,
@@ -262,71 +264,122 @@ nonisolated struct LipSyncService: Sendable {
                 // Stop during an upload or download surfaces as URLError.cancelled.
                 try Task.checkCancellation()
                 log("Lip sync: clip \(index + 1) kept without it: \(error.localizedDescription)")
-                if problem == nil { problem = error.localizedDescription }
+                if problem == nil {
+                    problem = error.localizedDescription
+                    remedy = LipSyncReport.remedy(for: error)
+                }
             }
             log("PROGRESS: \(Double(index + 1) / Double(missing.count))")
         }
-        return Made(takes: ready, problem: problem)
+        return Made(takes: ready, problem: problem, remedy: remedy)
     }
 
     private func make(_ request: LipSyncTakes.Request, key: String, fingerprint: String?, model: LipSync.Model, client: SyncLabsClient,
-                      scratch: URL, directory: URL, dubs: URL) async throws {
+                      scratch: URL, directory: URL, dubs: URL, log: @Sendable (String) -> Void) async throws {
         let work = scratch.appendingPathComponent("lipsync-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: work) }
         let picture = work.appendingPathComponent("clip.mp4"), speech = work.appendingPathComponent("clip.wav")
+        // Sync Labs takes 4K at most: a larger recording is sent smaller and brought back to its size below.
+        let full = await dimensions(URL(fileURLWithPath: request.sourcePath))
+        let sent = LipSyncTakes.sentSize(width: full.width, height: full.height)
+        if let sent {
+            log("Lip sync: the recording is \(full.width)×\(full.height), so the clip is sent at \(sent.width)×\(sent.height)")
+        }
         try await ffmpeg(LipSyncTakes.pictureArguments(source: request.sourcePath, start: request.sourceStart,
-            seconds: request.seconds, output: picture.path, encoder: encoder()))
-        try await ffmpeg(LipSyncTakes.speechArguments(
-            cues: request.cues.map { (dubs.appendingPathComponent($0.audio).path, $0) },
-            seconds: request.seconds, output: speech.path))
+            seconds: request.seconds, output: picture.path, encoder: encoder(), scaledTo: sent))
         try Task.checkCancellation()
         let seconds = await pictureDuration(picture)
         guard seconds > 0 else { throw SyncLabsError.failed("The clip could not be cut for lip sync.") }
-        let size = await dimensions(picture)
-        let speaker = await LipSyncFaces.detection(picture: picture, request: request, frames: await frameCount(picture),
-                                                   seconds: seconds, width: size.width, height: size.height)
-        // Generic names: no title, profile or person leaves this Mac.
-        let videoAsset = try await client.upload(picture, as: "clip.mp4", contentType: "video/mp4", type: "VIDEO")
-        try Task.checkCancellation()
-        let audioAsset = try await client.upload(speech, as: "clip.wav", contentType: "audio/wav", type: "AUDIO")
-        try Task.checkCancellation()
-        // The take's key is the idempotency key: a retry after a dropped connection is not billed twice.
-        var generation = try await client.generate(LipSync.request(videoAsset: videoAsset, audioAsset: audioAsset, model: model,
-                                                                   speaker: speaker),
-                                                   idempotencyKey: key)
-        let started = Date()
-        var synced: URL?
-        waiting: while true {
-            switch LipSync.outcome(generation) {
-            case .done(let url):
-                synced = url
-                break waiting
-            case .unchanged(let reason):
-                throw SyncLabsError.failed("Sync Labs changed nothing: \(reason)")
-            case .failed(let reason):
-                throw SyncLabsError.failed("Sync Labs could not lip-sync this clip: \(reason)")
-            case .waiting:
-                guard Date().timeIntervalSince(started) < timeoutSeconds else { throw SyncLabsError.timedOut }
-                try await Task.sleep(for: .seconds(pollSeconds))
-                generation = try await client.generation(generation.id)
+
+        /// Uploads the clip and saves the request before it is sent, so an interrupted one can be collected.
+        func fresh() async throws -> LipSyncPending {
+            try await ffmpeg(LipSyncTakes.speechArguments(
+                cues: request.cues.map { (dubs.appendingPathComponent($0.audio).path, $0) },
+                seconds: request.seconds, output: speech.path))
+            try Task.checkCancellation()
+            let size = await dimensions(picture)
+            let speaker = await LipSyncFaces.detection(picture: picture, request: request, frames: await frameCount(picture),
+                                                       seconds: seconds, width: size.width, height: size.height)
+            // Generic names: no title, profile or person leaves this Mac.
+            let videoAsset = try await client.upload(picture, as: "clip.mp4", contentType: "video/mp4", type: "VIDEO")
+            try Task.checkCancellation()
+            let audioAsset = try await client.upload(speech, as: "clip.wav", contentType: "audio/wav", type: "AUDIO")
+            try Task.checkCancellation()
+            let pending = LipSyncPending(idempotencyKey: UUID().uuidString,
+                                         body: try JSONEncoder().encode(LipSync.request(
+                                             videoAsset: videoAsset, audioAsset: audioAsset, model: model, speaker: speaker)),
+                                         created: Date())
+            try pending.write(key, in: directory)
+            return pending
+        }
+        /// The finished video's address, or nil when nothing came of `pending`
+        /// and `startingOver` allows a new request in its place.
+        func result(of pending: LipSyncPending, startingOver: Bool) async throws -> URL? {
+            func settle(_ verdict: LipSyncPending.Verdict, _ error: Error) throws {
+                // Starting over writes the new request over this one once its
+                // uploads are through: until then this one stays, in case the
+                // key was the problem and the job is there after all.
+                if verdict == .startOver, startingOver { return }
+                if verdict != .keep { LipSyncPending.remove(key, in: directory) }
+                throw error
+            }
+            var generation: LipSync.Generation
+            do {
+                generation = try await client.generate(body: pending.body, idempotencyKey: pending.idempotencyKey)
+            } catch {
+                try settle(LipSyncPending.verdict(onStarting: error), error)
+                return nil
+            }
+            let started = Date()
+            while true {
+                switch LipSync.outcome(generation) {
+                case .done(let url):
+                    return url
+                case .unchanged(let reason):
+                    try settle(.forget, SyncLabsError.failed("Sync Labs changed nothing: \(reason)"))
+                    return nil
+                case .failed(let reason):
+                    try settle(.startOver, SyncLabsError.failed("Sync Labs could not lip-sync this clip: \(reason)"))
+                    return nil
+                case .waiting:
+                    guard Date().timeIntervalSince(started) < timeoutSeconds else { throw SyncLabsError.timedOut }
+                    try await Task.sleep(for: .seconds(pollSeconds))
+                    do {
+                        generation = try await client.generation(generation.id)
+                    } catch {
+                        try settle(LipSyncPending.verdict(onPolling: error), error)
+                        return nil
+                    }
+                }
             }
         }
-        guard let synced else { throw SyncLabsError.failed("Sync Labs finished without a video to download.") }
+        var finished: URL?
+        if let earlier = LipSyncPending.read(key, in: directory) {
+            log("Lip sync: collecting this clip from an earlier try…")
+            finished = try await result(of: earlier, startingOver: true)
+        }
+        if finished == nil { finished = try await result(of: try await fresh(), startingOver: false) }
+        guard let synced = finished else { throw SyncLabsError.failed("Sync Labs finished without a video to download.") }
         let downloaded = work.appendingPathComponent("synced.mp4")
+        // Kept on file until the video is here: a failed download is not paid for again.
         try await client.download(synced, to: downloaded)
         try Task.checkCancellation()
         // A take stands in for the source frame for frame: a different length would slide every later frame.
         guard LipSync.sameLength(await pictureDuration(downloaded), as: seconds, tolerance: 0.1) else {
+            LipSyncPending.remove(key, in: directory)
             throw SyncLabsError.failed("the synced clip came back a different length")
         }
         // Crops and cameras are measured on the source frame.
         guard await dimensions(downloaded) == dimensions(picture) else {
+            LipSyncPending.remove(key, in: directory)
             throw SyncLabsError.failed("the synced clip came back at a different size")
         }
         let take = work.appendingPathComponent("take.mp4")
         try await ffmpeg(LipSyncTakes.takeArguments(synced: downloaded.path, source: request.sourcePath,
-            start: request.sourceStart, seconds: request.seconds, output: take.path))
+            start: request.sourceStart, seconds: request.seconds, output: take.path,
+            // Even sides: 4:2:0 video has no others.
+            restoredTo: sent == nil ? nil : .init(width: full.width / 2 * 2, height: full.height / 2 * 2)))
         guard LipSync.sameLength(await pictureDuration(take), as: seconds, tolerance: 0.1) else {
             throw SyncLabsError.failed("the synced clip could not be joined with its sound")
         }
@@ -336,6 +389,7 @@ nonisolated struct LipSyncService: Sendable {
         try FileManager.default.moveItem(at: take, to: destination)
         try LipSyncTakes.write(.init(key: key, sourcePath: request.sourcePath, sourceStart: request.sourceStart,
             sourceEnd: request.sourceEnd, model: model.rawValue, created: Date(), cues: request.cues, fingerprint: fingerprint), in: directory)
+        LipSyncPending.remove(key, in: directory)
         NotificationCenter.default.post(name: LipSyncTakes.changed, object: nil)
     }
 }

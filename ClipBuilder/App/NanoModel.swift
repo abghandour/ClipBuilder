@@ -97,11 +97,15 @@ final class NanoModel {
     var finished: [GeneratedVideoRecord] = []
     /// The video each finished reel was made from, by reel id.
     var finishedVideoIDs: [Int64: Int64] = [:]
+    /// What each finished reel was made from, by reel id: Try Again makes it once more.
+    var finishedRequests: [Int64: NanoReelRequest] = [:]
     /// The finished reel step 4 shows in place of the preview.
     var watchingID: Int64?
     /// A reel that finished while the user was working on something else.
     var readyID: Int64?
     @ObservationIgnored var madeReel = false
+    /// Starts the reels in `queue` that are not held, one by one.
+    @ObservationIgnored var queueTask: Task<Void, Never>?
 
     let playback = PodcastHighlightTrimPlayback()
     @ObservationIgnored var loadedVideoPath: String?
@@ -246,8 +250,11 @@ final class NanoModel {
         settingsBefore = nil
         running = nil
         queue = []
+        queueTask?.cancel()
+        queueTask = nil
         finished = []
         finishedVideoIDs = [:]
+        finishedRequests = [:]
         watchingID = nil
         readyID = nil
         step = .video

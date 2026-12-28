@@ -5490,7 +5490,7 @@ actor WizardEngine {
             let requests = LipSyncTakes.requests(document: document, places: places, sourcePath: sourcePath)
             if requests.isEmpty {
                 emit("Lip sync: no dubbed speech to sync in this reel")
-                lipSyncReport = LipSyncReport(clips: 0, synced: 0, reason: LipSyncReport.nothingToSync)
+                lipSyncReport = LipSyncReport(clips: 0, synced: 0, reason: LipSyncReport.nothingToSync, remedy: .nothing)
             } else {
                 // Paid and remote: a failure keeps the reel, without lip sync where it failed.
                 do {
@@ -5499,14 +5499,16 @@ actor WizardEngine {
                                                          scratch: scratch, sharing: .drive(database), log: emit)
                     }
                     lipSyncTakes = made.takes
-                    lipSyncReport = LipSyncReport(clips: requests.count, synced: made.takes.count, reason: made.problem)
+                    lipSyncReport = LipSyncReport(clips: requests.count, synced: made.takes.count, reason: made.problem,
+                                                  remedy: made.remedy)
                     emit("Lip sync: \(lipSyncTakes.count) of \(requests.count) clips use lip-synced picture")
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
                     try Task.checkCancellation()
                     emit("Lip sync skipped, the reel is made without it: \(error.localizedDescription)")
-                    lipSyncReport = LipSyncReport(clips: requests.count, synced: 0, reason: error.localizedDescription)
+                    lipSyncReport = LipSyncReport(clips: requests.count, synced: 0, reason: error.localizedDescription,
+                                                  remedy: LipSyncReport.remedy(for: error))
                 }
             }
         }

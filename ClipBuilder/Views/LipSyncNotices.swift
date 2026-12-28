@@ -75,6 +75,12 @@ struct LipSyncReportNotice: View {
     let report: LipSyncReport
     /// Names the version when the reel has several.
     var language: String?
+    /// The reel is being made again.
+    var retrying = false
+    /// Another job of the project is running, so it cannot start now.
+    var blocked = false
+    /// Makes the reel again; nil when this page cannot.
+    var retry: (() -> Void)?
 
     var body: some View {
         if let warning = report.warning {
@@ -83,9 +89,30 @@ struct LipSyncReportNotice: View {
                     Label(language.map { "\($0): \(warning.prefix(1).lowercased() + warning.dropFirst())" } ?? warning, systemImage: "exclamationmark.triangle.fill")
                         .font(.callout.weight(.semibold)).foregroundStyle(.orange).lineLimit(1)
                     Spacer(minLength: 0)
-                    LipSyncSettingsButton(title: "Settings…")
-                        .controlSize(.small).lineLimit(1).fixedSize()
-                        .help("The Sync Labs key and model, in Settings › AI › Lip Sync")
+                    if retrying {
+                        HStack(spacing: Theme.spaceXS) {
+                            ProgressView().controlSize(.small)
+                            Text("Making it again…").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .lineLimit(1).fixedSize()
+                    } else {
+                        switch report.remedy ?? .settings {
+                        case .settings:
+                            LipSyncSettingsButton(title: "Settings…")
+                                .controlSize(.small).lineLimit(1).fixedSize()
+                                .help("The Sync Labs key and model, in Settings › AI › Lip Sync")
+                        case .retry:
+                            if let retry {
+                                Button("Try Again", action: retry)
+                                    .controlSize(.small).lineLimit(1).fixedSize()
+                                    .disabled(blocked)
+                                    .help(blocked ? "Another job in this project is running. Try again when it is done."
+                                          : "Make this version again as a new reel. Clips already lip-synced are reused; the others are paid to Sync Labs.")
+                            }
+                        case .nothing:
+                            EmptyView()
+                        }
+                    }
                 }
                 if let reason = report.reason {
                     Text(reason).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)

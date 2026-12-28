@@ -25,7 +25,7 @@ edit that keeps its range and its dubbed lines.
   `<cache>/lip-sync/<key>.mp4` with a `<key>.json` sidecar (source path,
   range, model, date, cues). The key hashes the source's content
   fingerprint, the range, the model and each dubbed line's audio file,
-  offset and stretch; it is also the Sync Labs idempotency key.
+  offset and stretch.
 - Planning: `LipSyncTakes.requests(document:)` joins the pieces of one kept
   clip that continue each other in the source (a pause splits a clip) into
   one stretch, and places each dubbed line where it is heard.
@@ -54,6 +54,20 @@ edit that keeps its range and its dubbed lines.
   Keys match between teammates because they hash the recording's content
   and each line's identity (dub take id, text, voice, span, rate), not the
   local cut file's name.
+
+- Recordings over 4K (December 28, 2026, after Sync Labs refused a clip with
+  "The video resolution is too high"): Sync Labs takes 4096 × 2160 pixels in
+  total. `LipSyncTakes.sentSize` sends a larger clip at 4K's pixel count and
+  `takeArguments(restoredTo:)` brings the take back to the recording's size
+  (HEVC, since H.264 hardware stops at 4K), so crops and cameras still fit.
+  Not yet run against the live service.
+- Trying again (December 28, 2026): the idempotency key is no longer the
+  take's key. Sync Labs answers a reused key only for the same body, and each
+  upload has new asset ids, so a second try got a 409. `LipSyncPending` saves
+  the exact request beside the takes: an interrupted try is collected, a
+  refused or failed one starts over with a new key. `LipSyncReport.remedy`
+  picks the notice's button: Settings… for the key, Try Again for the rest
+  (`nanoRetryLipSync`, one language as a new reel; finished takes are reused).
 
 - Saying so (December 24, 2026): Nano shows a Lip sync row in steps 2 and 4
   (model, estimated cost, Add Key… when this Mac has none), Generate asks
@@ -225,8 +239,8 @@ video's content hash, the source range and speed, each line's audio leaf
 name, offset and stretch, the model and the options. No database table and
 no schema change: the file's existence is the state.
 
-The key is also the `Idempotency-Key`, so a retry after a dropped
-connection never pays twice.
+A retry after a dropped connection never pays twice (see "Trying again"
+under Takes; the take's key itself was the `Idempotency-Key` at first).
 
 ### The render never spends
 

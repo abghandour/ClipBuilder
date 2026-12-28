@@ -291,10 +291,38 @@ nonisolated enum LipSyncTakes {
     // MARK: Media
 
     /// The raw stretch as Sync Labs sees it: full frame, no sound, re-encoded
-    /// so its first frame is exactly the frame at `start`.
-    static func pictureArguments(source: String, start: Double, seconds: Double, output: String, encoder: [String]) -> [String] {
+    /// so its first frame is exactly the frame at `start`. `scaledTo` is
+    /// set for a source larger than Sync Labs takes.
+    static func pictureArguments(source: String, start: Double, seconds: Double, output: String, encoder: [String],
+                                 scaledTo size: Size? = nil) -> [String] {
         ["-y", "-ss", String(format: "%.3f", start), "-t", String(format: "%.3f", seconds), "-i", source,
-         "-map", "0:v:0", "-an"] + encoder + [output]
+         "-map", "0:v:0", "-an"] + (size.map { ["-vf", "scale=\($0.width):\($0.height):flags=lanczos"] } ?? [])
+            + encoder + [output]
+    }
+
+    struct Size: Equatable, Sendable {
+        var width: Int
+        var height: Int
+    }
+
+    /// Sync Labs refuses a frame of more than 4096 × 2160 pixels in total.
+    static let maximumPixels = 4096 * 2160
+
+    /// The size to send a source too large for Sync Labs at: its own shape
+    /// with 4K's pixel count, so 8K becomes 3840 × 2160. Nil sends it as it is.
+    static func sentSize(width: Int, height: Int) -> Size? {
+        guard width > 0, height > 0, width * height > maximumPixels else { return nil }
+        let scale = (Double(3840 * 2160) / Double(width * height)).squareRoot()
+        func even(_ side: Int) -> Int { max(2, Int((Double(side) * scale / 2).rounded()) * 2) }
+        return Size(width: even(width), height: even(height))
+    }
+
+    /// Encodes a take back at the size of a source larger than 4K. H.264
+    /// hardware stops at 4K; HEVC goes to 8K. The detail is 4K's, so the bitrate is too.
+    static func restoredEncoder(_ size: Size, hardware: Bool = FFmpeg.hasVideoToolbox) -> [String] {
+        hardware && max(size.width, size.height) <= 8192
+            ? ["-c:v", "hevc_videotoolbox", "-b:v", "60M", "-allow_sw", "1", "-tag:v", "hvc1", "-pix_fmt", "yuv420p"]
+            : ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p"]
     }
 
     /// The dubbed lines on silence at their places in the stretch: speech only, 16-bit WAV.
@@ -315,10 +343,16 @@ nonisolated enum LipSyncTakes {
     }
 
     /// The synced picture with the stretch's own sound back under it, so the
-    /// take stands in for the source in sound as well as picture.
-    static func takeArguments(synced: String, source: String, start: Double, seconds: Double, output: String) -> [String] {
+    /// take stands in for the source in sound as well as picture. A clip
+    /// that was sent smaller is `restoredTo` the source's size, because crops
+    /// and cameras are measured on the source frame.
+    static func takeArguments(synced: String, source: String, start: Double, seconds: Double, output: String,
+                              restoredTo size: Size? = nil, hardware: Bool = FFmpeg.hasVideoToolbox) -> [String] {
         ["-y", "-i", synced, "-ss", String(format: "%.3f", start), "-t", String(format: "%.3f", seconds), "-i", source,
-         "-map", "0:v:0", "-map", "1:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+         "-map", "0:v:0", "-map", "1:a:0?"]
+            + (size.map { ["-vf", "scale=\($0.width):\($0.height):flags=lanczos", "-fps_mode", "passthrough"]
+                + restoredEncoder($0, hardware: hardware) } ?? ["-c:v", "copy"])
+            + ["-c:a", "aac", "-b:a", "192k",
          "-t", String(format: "%.3f", seconds), "-movflags", "+faststart", output]
     }
 }

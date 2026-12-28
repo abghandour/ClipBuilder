@@ -10,6 +10,8 @@ nonisolated enum SyncLabsError: LocalizedError, Equatable {
     case tooLong(seconds: Double, limit: Double)
     case tooManyRequests
     case rejected(String)
+    /// 409: the idempotency key was already used for a different request.
+    case requestConflict
     case http(Int, String?)
     /// The generation ended without a usable video.
     case failed(String)
@@ -32,6 +34,8 @@ nonisolated enum SyncLabsError: LocalizedError, Equatable {
             "Sync Labs is busy with other videos from this account. Wait for them to finish and try again."
         case .rejected(let message):
             "Sync Labs rejected this video: \(message)"
+        case .requestConflict:
+            "Sync Labs already has a different request for this clip. Try again."
         case .http(let status, let message):
             "Sync Labs returned HTTP \(status)" + (message.map { ": \($0)" } ?? ". Try again in a moment.")
         case .failed(let message):
@@ -106,8 +110,13 @@ nonisolated struct SyncLabsClient: Sendable {
 
     /// Starts a generation. `idempotencyKey` makes a resent request the same job, never a second bill.
     func generate(_ request: LipSync.GenerateRequest, idempotencyKey: String) async throws -> LipSync.Generation {
+        try await generate(body: JSONEncoder().encode(request), idempotencyKey: idempotencyKey)
+    }
+
+    /// The same, with the exact bytes: a key is replayed only for the body it came with.
+    func generate(body: Data, idempotencyKey: String) async throws -> LipSync.Generation {
         try JSONDecoder().decode(LipSync.Generation.self, from: await send(path: "/v2/generate",
-            body: JSONEncoder().encode(request), headers: ["Idempotency-Key": idempotencyKey]))
+            body: body, headers: ["Idempotency-Key": idempotencyKey]))
     }
 
     func generation(_ id: String) async throws -> LipSync.Generation {
@@ -144,6 +153,7 @@ nonisolated struct SyncLabsClient: Sendable {
         switch status {
         case 401, 403: return .keyRejected(message)
         case 402: return .billing(message)
+        case 409 where String(decoding: body, as: UTF8.self).contains("IDEMPOTENCY_KEY_CONFLICT"): return .requestConflict
         case 429: return .tooManyRequests
         case 400, 413, 422: return .rejected(message ?? "the request was not accepted (HTTP \(status)).")
         default: return .http(status, message)

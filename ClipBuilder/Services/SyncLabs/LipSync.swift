@@ -77,7 +77,7 @@ nonisolated enum LipSync {
     }
 
     /// Whose mouth is redrawn: Sync Labs' guess, a point on one face, or a box on every frame.
-    struct SpeakerDetection: Encodable, Equatable {
+    struct SpeakerDetection: Codable, Equatable, Sendable {
         var autoDetect = true
         var frameNumber: Int?
         /// Pixels in the sent picture, x then y.
@@ -92,12 +92,12 @@ nonisolated enum LipSync {
         }
     }
 
-    struct GenerateRequest: Encodable, Equatable {
-        struct Input: Encodable, Equatable {
+    struct GenerateRequest: Codable, Equatable, Sendable {
+        struct Input: Codable, Equatable, Sendable {
             var type: String
             var assetId: String
         }
-        struct Options: Encodable, Equatable {
+        struct Options: Codable, Equatable, Sendable {
             /// The reel and its audio are the same length; `cut_off` never
             /// loops or stretches the picture if they differ by a frame.
             var syncMode = "cut_off"

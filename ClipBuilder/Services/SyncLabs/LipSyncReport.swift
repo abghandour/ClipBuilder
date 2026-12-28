@@ -9,6 +9,18 @@ nonisolated struct LipSyncReport: Codable, Sendable, Hashable {
     var synced: Int
     /// The first thing that went wrong; nil when every clip was synced.
     var reason: String?
+    /// What helps with `reason`. Nil in reports saved before it existed.
+    var remedy: Remedy? = nil
+
+    enum Remedy: String, Codable, Sendable { case settings, retry, nothing }
+
+    /// Only the key is in Settings; anything else is worth another try.
+    static func remedy(for error: Error) -> Remedy {
+        switch error as? SyncLabsError {
+        case .missingKey, .keyRejected: .settings
+        default: .retry
+        }
+    }
 
     static let missingKey = "The Mac that made it has no Sync Labs key."
     static let nothingToSync = "None of its clips could be lip-synced. Clips that are sped up, slowed down or drawn on keep their own picture."

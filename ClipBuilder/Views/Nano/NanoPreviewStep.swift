@@ -485,7 +485,11 @@ private struct NanoMakeBar: View {
                 }
             }
             if !queue.isEmpty, nano.running == nil, !store.isWizardRunning {
-                Button("Make the Waiting Reels") { store.nanoStartQueueWhenFree() }.controlSize(.small)
+                if store.nanoQueueIsWaiting {
+                    Text("Starts when the current job is done").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                } else {
+                    Button("Make the Waiting Reels") { store.nanoResumeQueue() }.controlSize(.small)
+                }
             }
             ReviewedGenerateBar(panel: .nano, videoIDs: [video.id])
             if options.effectiveDubLanguages.isEmpty, store.nanoDubsFollowProject, !options.muteSource { NoProjectDubLanguagesNotice() }
@@ -607,10 +611,23 @@ private struct NanoFinishedPanel: View {
                         }.joined(separator: " · "))
                             .font(.callout).foregroundStyle(.secondary).lineLimit(2)
                     }
+                    // Finished while this one is watched, such as a second Try Again.
+                    if let ready = store.nano.finished.first(where: { $0.id == store.nano.readyID && $0.projectID == store.activeProjectID }),
+                       !versions.contains(where: { $0.id == ready.id }) {
+                        HStack(spacing: Theme.spaceS) {
+                            Label(OutputLanguageGroups.languageName(ready).map { "Another reel is ready: \($0)" } ?? "Another reel is ready",
+                                  systemImage: "checkmark.circle.fill")
+                                .font(.callout).lineLimit(1).truncationMode(.tail)
+                            Spacer(minLength: 0)
+                            Button("Watch") { store.nanoWatch(ready.id) }.controlSize(.small).fixedSize()
+                        }
+                    }
                     // Every language's, so a dub's shows while the original is watched.
                     ForEach(versions) { version in
                         if let report = version.qualityReport?.lipSync, report.warning != nil {
-                            LipSyncReportNotice(report: report, language: versions.count > 1 ? OutputLanguageGroups.languageName(version) : nil)
+                            LipSyncReportNotice(report: report, language: versions.count > 1 ? OutputLanguageGroups.languageName(version) : nil,
+                                                retrying: store.nanoIsRetryingLipSync(version), blocked: store.nanoRetryIsBlocked,
+                                                retry: store.nanoCanRetryLipSync(version) ? { store.nanoRetryLipSync(version) } : nil)
                         }
                     }
                     VStack(alignment: .leading, spacing: Theme.spaceS) {
