@@ -53,7 +53,7 @@ struct RecipeShelf: View {
     var previewBlocked: String? = nil
     static let previewSeconds: Double = 10
     @AppStorage("recipes.snapshotSource") private var snapshotSource: RecipeSnapshotSource = .profile
-    @State private var saveSheet: RecipeSaveSheet.Mode?
+    @State private var saveSheet = false
     @State private var loadSheet = false
     @State private var confirmReset = false
     /// The recipe picked in the Load sheet; nil shows the one in use.
@@ -221,9 +221,9 @@ struct RecipeShelf: View {
         .onChange(of: runVideoIDs) { cancelFill() }
         .onChange(of: store.activeProfile.profileName) { cancelFill() }
         .onDisappear { cancelFill() }
-        .sheet(item: $saveSheet) { mode in
+        .sheet(isPresented: $saveSheet) {
             // A new recipe is for the type of the footage it was saved from.
-            RecipeSaveSheet(mode: mode, express: express, current: current, runVideoIDs: runVideoIDs,
+            RecipeSaveSheet(express: express, current: current, runVideoIDs: runVideoIDs,
                             replaceable: active?.id, presetKind: contextType.map(VideoRecipes.kind(for:))) { saved in
                 store.setActiveRecipe(saved, express: express)
             }
@@ -362,7 +362,7 @@ struct RecipeShelf: View {
             .help("Add the Talking Head starter recipe (captions and an AI title) to this profile and load it")
         }
         if !handChanges.isEmpty || reference == nil || recipes.isEmpty {
-            Button { saveSheet = .new } label: {
+            Button { saveSheet = true } label: {
                 Label("Save as Recipe…", systemImage: "plus.rectangle.on.rectangle").lineLimit(1).fixedSize()
             }
             .buttonStyle(.borderedProminent)

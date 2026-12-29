@@ -20,6 +20,8 @@ struct PageTabs<Tab: Hashable, Content: View>: View {
     var help: ((Tab) -> String)? = nil
     /// A control at the right end of the tab row, level with the tabs.
     var accessory: AnyView? = nil
+    /// Tabs with a dot after their label, e.g. ones holding unsaved changes.
+    var marked: Set<Tab> = []
     @ViewBuilder let content: (Tab) -> Content
 
     private var panel: AnyShapeStyle { surface }
@@ -30,8 +32,13 @@ struct PageTabs<Tab: Hashable, Content: View>: View {
                 ForEach(tabs, id: \.self) { tab in
                     let open = tab == selection
                     Button { selection = tab } label: {
-                        Text(label(tab))
-                            .lineLimit(1).fixedSize()
+                        HStack(spacing: Theme.spaceXS) {
+                            Text(label(tab)).lineLimit(1).fixedSize()
+                            if marked.contains(tab) {
+                                Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+                                    .accessibilityLabel("Unsaved changes")
+                            }
+                        }
                             .foregroundStyle(open ? .primary : .secondary)
                             .padding(.horizontal, Theme.spaceL)
                             .padding(.vertical, Theme.spaceS - 1)

@@ -75,9 +75,8 @@ struct RecipesView: View {
             newRecipeKind = NewRecipeKind(kind: kind)
         }
         .sheet(item: $newRecipeKind) { request in
-            RecipeSaveSheet(mode: .new,
-                            // This profile's answers: the live wizard keys may hold another profile's.
-                            current: WizardMemory.answers(profile: store.activeProfile),
+            // This profile's answers: the live wizard keys may hold another profile's.
+            RecipeSaveSheet(current: WizardMemory.answers(profile: store.activeProfile),
                             presetKind: request.kind) { saved in selectedID = saved.id }
         }
         .onChange(of: selectedID) { _, _ in seed = 0; compareID = nil }

@@ -1,41 +1,16 @@
 import SwiftUI
 
-/// Save as Recipe (from a run: a new recipe, or these settings written into
-/// an existing one as its next version) and Edit Recipe (from
-/// the gallery): name, kind, a description written from the settings,
-/// snapshots on the run's footage, and per setting whether the recipe sets
-/// it, asks it each run, or leaves it out. Rendering is background work in
-/// the snapshot cache; the sheet only shows what has landed.
+/// Save as Recipe: a run's settings as a new recipe, or written into an
+/// existing one as its next version. Name, kinds, a description written from
+/// the settings, snapshots on the run's footage, and per setting whether the
+/// recipe sets it, asks it each run, or leaves it out. Changing a recipe
+/// that exists is the recipe editor's (`RecipeEditorSheet`). Rendering is
+/// background work in the snapshot cache; the sheet only shows what has landed.
 struct RecipeSaveSheet: View {
-    enum Mode: Identifiable, Hashable {
-        case new
-        case edit(String)
-
-        var id: String {
-            switch self {
-            case .new: "new"
-            case .edit(let id): "edit-" + id
-            }
-        }
-    }
-
-    enum Choice: String, CaseIterable, Identifiable {
-        case set, ask, omit
-        var id: String { rawValue }
-        var label: String {
-            switch self {
-            case .set: "Set"
-            case .ask: "Ask"
-            case .omit: "Leave out"
-            }
-        }
-    }
-
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    let mode: Mode
     var express = false
-    /// The settings to save (new) in the Full wizard's shape; ignored when editing.
+    /// The settings to save, in the Full wizard's shape.
     var current: [String: JSONSetting] = [:]
     var runVideoIDs: Set<Int64> = []
     /// Save as Recipe: the recipe "Replace an existing recipe" starts on (the one in use).
@@ -47,17 +22,13 @@ struct RecipeSaveSheet: View {
     @State private var name = ""
     /// The video types the recipe is for; empty is "Not sorted by type".
     @State private var kinds: [String] = []
-    @State private var otherKind = ""
     @State private var description = ""
     @State private var descriptionEdited = false
-    @State private var choices: [String: Choice] = [:]
+    @State private var choices: [String: RecipeChoice] = [:]
     @State private var fields: [String: JSONSetting] = [:]
     @State private var loaded = false
     /// A new recipe's id, fixed for the sheet so its snapshots keep their keys.
     @State private var draftID = UUID().uuidString.lowercased()
-    /// The recipe being edited as the sheet opened: a sync deleting it
-    /// meanwhile does not turn the edit into a new recipe.
-    @State private var original: VideoRecipe?
     @State private var saved = false
     /// Save as Recipe into this existing recipe instead of a new one.
     @State private var replaceID: String?
@@ -69,25 +40,20 @@ struct RecipeSaveSheet: View {
     @State private var seed = 0
     /// The new-recipe draft while "Replace" is chosen, to go back to.
     @State private var newDraft: (name: String, kinds: [String], description: String, edited: Bool,
-                                  choices: [String: Choice], fields: [String: JSONSetting])?
+                                  choices: [String: RecipeChoice], fields: [String: JSONSetting])?
     /// The new-recipe draft's Another Moment while "Replace" is chosen: a
     /// replaced recipe shows its own saved moment.
     @State private var newDraftSeed = 0
 
-    private var existing: VideoRecipe? {
-        guard case .edit(let id) = mode else { return nil }
-        return store.videoRecipe(id: id) ?? original
-    }
-
     /// The recipe Save as Recipe replaces, when that is chosen.
     private var replacing: VideoRecipe? {
-        guard existing == nil, let replaceID else { return nil }
+        guard let replaceID else { return nil }
         return store.videoRecipe(id: replaceID) ?? replaceOriginal
     }
 
     /// Saving writes a new version only when what the recipe sets or asks changes.
     private var bumpsVersion: Bool {
-        guard let target = existing ?? replacing else { return false }
+        guard let target = replacing else { return false }
         // Dropping a retired key alone is not a new version.
         return VideoRecipes.bumpsVersion(from: target, to: draft)
     }
@@ -95,7 +61,7 @@ struct RecipeSaveSheet: View {
     private var nextVersion: Int { (replacing?.version ?? 0) + (bumpsVersion ? 1 : 0) }
 
     private var draft: VideoRecipe {
-        var recipe = existing ?? replacing ?? VideoRecipe(id: draftID, name: name, settings: [:])
+        var recipe = replacing ?? VideoRecipe(id: draftID, name: name, settings: [:])
         recipe.name = VideoRecipes.cleaned(name)
         recipe.setKinds(kinds)
         // A retired key (`RecipeFields.retiredKeys`) is not listed, so it is
@@ -110,24 +76,35 @@ struct RecipeSaveSheet: View {
 
     private var nameTaken: Bool {
         let wanted = VideoRecipes.cleaned(name).lowercased()
-        return store.videoRecipes.contains { $0.name.lowercased() == wanted && $0.id != (existing ?? replacing)?.id }
+        return store.videoRecipes.contains { $0.name.lowercased() == wanted && $0.id != replacing?.id }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.spaceM) {
-            Text(existing == nil ? "Save as Recipe" : "Edit Recipe").font(.title3.weight(.semibold))
-            if existing == nil { target }
+            Text("Save as Recipe").font(.title3.weight(.semibold))
+            target
             HStack(alignment: .top, spacing: Theme.spaceL) {
                 form.frame(minWidth: 320)
                 snapshots
             }
-            ingredients
+            RecipeChoiceList(fields: fields, choice: { choices[$0] ?? .set }, choose: { choice, key in
+                // One control's keys are set or left out together;
+                // the dub row takes the language, list and source.
+                for linked in RecipeSaveRules.linkedChoiceKeys(key, fields: fields) { choices[linked] = choice }
+            }, followProjectDubs: { useProject in
+                let from = WizardPresetBridge.dubLanguagesFromKey
+                fields[from] = useProject ? .string(LanguageTarget.fromProject) : nil
+                choices[from] = useProject ? choices[RecipeSaveRules.dubRowKey(fields) ?? "dubLanguage"] ?? .set : nil
+                // `choices` may not change (the source was already set): the
+                // written description follows the switch here.
+                refreshDescription()
+            }, summary: "\(draft.settings.count) set · \(draft.asks?.count ?? 0) asked")
             HStack {
                 if nameTaken { FormCaption("Another recipe has this name.", tone: .warning) }
                 if !store.videoRecipesReady { FormCaption("The team's recipes have not arrived yet; sync first.", tone: .warning) }
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(existing != nil ? "Save Changes" : replacing != nil ? "Replace Recipe…" : "Save Recipe") {
+                Button(replacing != nil ? "Replace Recipe…" : "Save Recipe") {
                     if replacing != nil { confirmReplace = true } else { save() }
                 }
                     .keyboardShortcut(.defaultAction)
@@ -196,9 +173,9 @@ struct RecipeSaveSheet: View {
             // mixed with the recipe's source or list.
             let next = RecipeSaveRules.replacingFields(run: newDraft?.fields ?? fields, recipe: recipe.settings)
             fields = next
-            var picked: [String: Choice] = [:]
+            var picked: [String: RecipeChoice] = [:]
             for key in RecipeFields.shownKeys(next.keys) {
-                let choice: Choice = recipe.settings[key] == nil ? .omit
+                let choice: RecipeChoice = recipe.settings[key] == nil ? .omit
                     : recipe.askedKeys.contains(key) && RecipeFields.askable(key, next[key] ?? recipe.settings[key]) ? .ask : .set
                 for linked in RecipeDiff.choiceGroup(key) where linked == key || next[linked] != nil {
                     picked[linked] = choice
@@ -232,7 +209,7 @@ struct RecipeSaveSheet: View {
     private var form: some View {
         VStack(alignment: .leading, spacing: Theme.spaceS) {
             TextField("Name", text: $name, prompt: Text("Fight Impact"))
-            kindsRow
+            RecipeKindsField(kinds: $kinds)
             HStack {
                 Text("Description").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer()
@@ -251,123 +228,6 @@ struct RecipeSaveSheet: View {
         }
     }
 
-    // MARK: - Kinds (docs/Recipe-Kinds-Plan.md)
-
-    /// Every kind the menu offers: the video types' kinds, then every kind
-    /// already used in the profile.
-    private var knownKinds: [String] {
-        VideoRecipes.cleanedKinds(VideoType.allCases.map(VideoRecipes.kind(for:))
-            + store.videoRecipes.flatMap(\.kindList) + kinds)
-    }
-
-    private func hasKind(_ value: String) -> Bool {
-        kinds.contains { $0.caseInsensitiveCompare(value) == .orderedSame }
-    }
-
-    private func toggleKind(_ value: String) {
-        if hasKind(value) { kinds.removeAll { $0.caseInsensitiveCompare(value) == .orderedSame } }
-        else { kinds = VideoRecipes.cleanedKinds(kinds + [value]) }
-    }
-
-    /// The chosen kinds as removable tokens, a Kinds menu with a checkmark
-    /// per known kind, and a field for another.
-    private var kindsRow: some View {
-        VStack(alignment: .leading, spacing: Theme.spaceXS) {
-            // The tokens wrap onto more lines; the Kinds menu stays at the end of the first.
-            HStack(alignment: .top, spacing: Theme.spaceS) {
-                Text("For").foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                FlowLayout(spacing: Theme.spaceS, rowSpacing: Theme.spaceXS) {
-                    if kinds.isEmpty {
-                        Text("Not sorted by type").foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                    }
-                    ForEach(kinds, id: \.self) { value in
-                        HStack(spacing: 2) {
-                            Text(value).lineLimit(1).fixedSize()
-                            Button { toggleKind(value) } label: {
-                                Image(systemName: "xmark").font(.caption2)
-                            }
-                            .buttonStyle(.borderlessHover)
-                            .help("Remove \(value)")
-                            .accessibilityLabel("Remove \(value)")
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Menu("Kinds") {
-                    ForEach(knownKinds, id: \.self) { value in
-                        Toggle(value, isOn: Binding(get: { hasKind(value) }, set: { _ in toggleKind(value) }))
-                    }
-                }
-                .fixedSize()
-                .help("The video types this recipe is for; it is offered for each of them")
-            }
-            TextField("Other kind", text: $otherKind, prompt: Text("Other… (press Return to add)"))
-                .onSubmit {
-                    let value = otherKind.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !value.isEmpty else { return }
-                    if !hasKind(value) { kinds = VideoRecipes.cleanedKinds(kinds + [value]) }
-                    otherKind = ""
-                }
-        }
-    }
-
-    // MARK: - Dub languages (docs/Dub-Project-Languages-Plan.md)
-
-    private static let fromKey = WizardPresetBridge.dubLanguagesFromKey
-
-    /// The row that carries the dub languages editor: the list, else the
-    /// one language; nil when the recipe does not dub.
-    private var dubRowKey: String? { RecipeSaveRules.dubRowKey(fields) }
-
-    /// The source the dub row holds. Leave out on the row leaves the whole
-    /// row out (`draft` drops it) but keeps the source for Set to bring back.
-    private var dubsFollowProject: Bool {
-        LanguageTarget.followsProject(fields[Self.fromKey]?.string)
-    }
-
-    private var dubRowOmitted: Bool { choices[dubRowKey ?? "dubLanguage"] == .omit }
-
-    private var projectDubNames: [String] {
-        LanguageTarget.runDubLanguages(from: LanguageTarget.fromProject, fixed: [], project: store.projectLanguages)
-            .map(DubLanguageChoices.languageName)
-    }
-
-    private var fixedDubNames: [String] {
-        RecipeDescription.dubLanguages(fields).map(DubLanguageChoices.languageName)
-    }
-
-    /// "Project's languages (Spanish, Portuguese)" or the fixed list.
-    private func dubDisplay() -> String {
-        if dubsFollowProject {
-            let names = projectDubNames
-            return names.isEmpty ? "Project's languages (none set)" : "Project's languages (\(names.joined(separator: ", ")))"
-        }
-        return fixedDubNames.joined(separator: ", ")
-    }
-
-    /// Project's languages, or the fixed list the recipe stores.
-    private var dubSourcePicker: some View {
-        Picker("Dub languages", selection: Binding(get: { dubsFollowProject }, set: { useProject in
-            if useProject {
-                fields[Self.fromKey] = .string(LanguageTarget.fromProject)
-                choices[Self.fromKey] = choices[dubRowKey ?? "dubLanguage"] ?? .set
-            } else {
-                fields[Self.fromKey] = nil
-                choices[Self.fromKey] = nil
-            }
-            // `choices` may not change (the source was already set): the
-            // written description follows the switch here.
-            refreshDescription()
-        })) {
-            Text("Project's languages").tag(true)
-            Text("Fixed: " + (fixedDubNames.isEmpty ? "none" : fixedDubNames.joined(separator: ", "))).tag(false)
-        }
-        .pickerStyle(.menu).labelsHidden().fixedSize()
-        .disabled(dubRowOmitted)
-        .help(dubRowOmitted ? "The recipe leaves dubbing out; choose Set to pick where its languages come from"
-              : "Project's languages: each Generate dubs into the languages of the project it runs in")
-    }
-
     private var snapshots: some View {
         // `draft` follows the Set / Leave out choices, so the steps do too.
         VStack(alignment: .leading, spacing: Theme.spaceXS) {
@@ -377,69 +237,17 @@ struct RecipeSaveSheet: View {
         }
     }
 
-    private var ingredients: some View {
-        VStack(alignment: .leading, spacing: Theme.spaceXS) {
-            HStack {
-                Text("What the recipe sets").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer()
-                Text("\(draft.settings.count) set · \(draft.asks?.count ?? 0) asked").font(.caption).foregroundStyle(.secondary)
-            }
-            List {
-                ForEach(WizardSettingsTab.allCases, id: \.self) { tab in
-                    let keys = RecipeSaveRules.listedKeys(fields.keys.filter { RecipeFields.field($0).tab == tab }, fields: fields)
-                        .sorted { RecipeFields.field($0).label.localizedCaseInsensitiveCompare(RecipeFields.field($1).label) == .orderedAscending }
-                    if !keys.isEmpty {
-                        Section(tab.label) {
-                            ForEach(keys, id: \.self) { key in
-                                HStack(spacing: Theme.spaceS) {
-                                    Text(RecipeFields.field(key).label).lineLimit(1)
-                                    Text(key == dubRowKey ? dubDisplay() : RecipeFields.display(fields[key], key: key, names: RecipeFields.names(profile: store.activeProfile))).foregroundStyle(.secondary)
-                                        .lineLimit(1).truncationMode(.tail)
-                                    Spacer(minLength: Theme.spaceS)
-                                    if key == dubRowKey { dubSourcePicker }
-                                    Picker("", selection: Binding(get: { choices[key] ?? .set }, set: { choice in
-                                        // One control's keys are set or left out together;
-                                        // the dub row takes the language, list and source.
-                                        for linked in RecipeSaveRules.linkedChoiceKeys(key, fields: fields) {
-                                            choices[linked] = choice
-                                        }
-                                    })) {
-                                        ForEach(Choice.allCases.filter { $0 != .ask || RecipeFields.askable(key, fields[key]) }) {
-                                            Text($0.label).tag($0)
-                                        }
-                                    }
-                                    .pickerStyle(.segmented).labelsHidden().fixedSize()
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            .listStyle(.inset)
-        }
-    }
-
     // MARK: - Actions
 
     private func load() {
         guard !loaded else { return }
         loaded = true
-        original = existing
-        if let existing {
-            name = existing.name
-            kinds = existing.kindList
-            fields = existing.settings
-            for key in fields.keys { choices[key] = existing.askedKeys.contains(key) ? .ask : .set }
-            description = existing.shownDescription
-            descriptionEdited = existing.description != nil
-        } else {
-            fields = VideoRecipes.recipeFields(current)
-            if fields["targetDurationSeconds"] != nil { choices["targetDurationSeconds"] = .ask }
-            name = VideoRecipes.uniqueName(store.activeRecipe(express: express).map { $0.name + " 2" } ?? "My Recipe",
-                                           in: store.videoRecipes)
-            kinds = VideoRecipes.cleanedKinds([presetKind ?? RecipeMigration.kind(fields) ?? ""])
-            refreshDescription()
-        }
+        fields = VideoRecipes.recipeFields(current)
+        if fields["targetDurationSeconds"] != nil { choices["targetDurationSeconds"] = .ask }
+        name = VideoRecipes.uniqueName(store.activeRecipe(express: express).map { $0.name + " 2" } ?? "My Recipe",
+                                       in: store.videoRecipes)
+        kinds = VideoRecipes.cleanedKinds([presetKind ?? RecipeMigration.kind(fields) ?? ""])
+        refreshDescription()
     }
 
     private func refreshDescription() {
@@ -450,7 +258,7 @@ struct RecipeSaveSheet: View {
     private func save() {
         var recipe = draft
         let now = Date()
-        if let existing = existing ?? replacing {
+        if let existing = replacing {
             // The same rule the confirmation shows (`bumpsVersion`).
             if VideoRecipes.bumpsVersion(from: existing, to: recipe) {
                 recipe.version = existing.version + 1

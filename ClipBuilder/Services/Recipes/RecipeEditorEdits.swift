@@ -35,6 +35,16 @@ nonisolated enum RecipeEditorEdits {
             }
         }
         guard !changed.isEmpty else { return fields }
+        // A dub shown from the profile's default, not set by the recipe: its
+        // list or source alone would leave the recipe without a dub language.
+        let fromKey = WizardPresetBridge.dubLanguagesFromKey
+        if new.dub, changed["dubLanguage"] == nil, fields["dubLanguage"] == nil,
+           changed["dubLanguages"] != nil || changed[fromKey] != nil {
+            changed["dubLanguage"] = after["dubLanguage"]
+            if changed["dubLanguages"] == nil, fields["dubLanguages"] == nil, let list = after["dubLanguages"], list != .null {
+                changed["dubLanguages"] = list
+            }
+        }
         // Laying keys over the recipe drops their linked copies (a dub
         // language's list and "project" choice, a contact effect's switch)
         // unless they come along: a changed key brings its whole group as
@@ -49,7 +59,16 @@ nonisolated enum RecipeEditorEdits {
                 }
             }
         }
-        return WizardPresetBridge.overlaying(changed, on: fields)
+        return overlaying(changed, on: fields)
+    }
+
+    /// `WizardPresetBridge.overlaying`, which clears where the dub languages
+    /// come from with a null: one the recipe never had stays out.
+    private static func overlaying(_ changed: [String: JSONSetting], on fields: [String: JSONSetting]) -> [String: JSONSetting] {
+        let fromKey = WizardPresetBridge.dubLanguagesFromKey
+        var result = WizardPresetBridge.overlaying(changed, on: fields)
+        if fields[fromKey] == nil, result[fromKey] == .null { result[fromKey] = nil }
+        return result
     }
 
     /// The Full key an Express copy repeats; nil for any other key.
@@ -71,11 +90,16 @@ nonisolated enum RecipeEditorEdits {
     }
 
     /// The keys whose value differs between the recipe and the edit; a key
-    /// either side leaves unset reads as unset (null) on both.
+    /// either side leaves unset reads as unset (null) on both. Dub off is an
+    /// empty language: unlike a dub left unset, it does not take the
+    /// profile's, so the two differ.
     static func changedKeys(from original: [String: JSONSetting], to edited: [String: JSONSetting]) -> Set<String> {
         Set(original.keys).union(edited.keys).filter { key in
-            !RecipeFields.retiredKeys.contains(key)
-                && !RecipeDiff.same(normalized(original[key] ?? .null, key: key), normalized(edited[key] ?? .null, key: key))
+            if RecipeFields.retiredKeys.contains(key) { return false }
+            if key == "dubLanguage", (original[key] == nil) != (edited[key] == nil) {
+                return (original[key] ?? edited[key]) != .null
+            }
+            return !RecipeDiff.same(normalized(original[key] ?? .null, key: key), normalized(edited[key] ?? .null, key: key))
         }
     }
 
@@ -98,25 +122,52 @@ nonisolated enum RecipeEditorEdits {
     // MARK: Saving
 
     enum SaveOutcome: Equatable {
-        /// The recipe to save: `latest` with the edited keys written, one version up.
+        /// The recipe to save: `latest` with the draft's changes written in.
         case save(VideoRecipe)
-        /// Someone saved a newer version since the editor opened: ask first.
+        /// Someone changed the recipe since the editor opened: ask first.
         case conflict(VideoRecipe)
         /// Nothing changed.
         case unchanged
     }
 
-    /// Saving the edit made on `original` when the recipe is `latest` now.
-    /// A newer `latest` is a conflict unless `replacing` says to go ahead; the
-    /// edited keys are then written over theirs and every other key keeps
-    /// their version.
-    static func save(original: VideoRecipe, latest: VideoRecipe, edited: [String: JSONSetting],
+    /// Writes `value`; with none, clears what the recipe has and adds
+    /// nothing to one that leaves the setting out.
+    static func put(_ value: JSONSetting?, _ key: String, in fields: inout [String: JSONSetting]) {
+        if let value { fields[key] = value } else if fields[key] != nil { fields[key] = .null }
+    }
+
+    /// Saving `draft`, made on `original`, when the recipe is `latest` now.
+    /// A newer version of what the draft changes is a conflict, as is a name,
+    /// kinds or description both sides changed, unless `replacing` says to
+    /// go ahead; the draft's changes then go over theirs and everything else
+    /// keeps their version. The version goes up only when what the recipe
+    /// sets or asks changes.
+    static func save(original: VideoRecipe, latest: VideoRecipe, draft: RecipeDraft,
                      replacing: Bool = false, now: Date = Date()) -> SaveOutcome {
-        let keys = changedKeys(from: original.settings, to: edited)
-        guard !keys.isEmpty else { return .unchanged }
-        if latest.version != original.version, !replacing { return .conflict(latest) }
+        let changes = draft.changes(from: original)
+        guard !changes.isEmpty else { return .unchanged }
+        if !replacing {
+            let current = RecipeDraft(latest), theirs = current.changes(from: original)
+            let mine = RecipeDraft(updated(latest, with: changes, of: draft, from: original))
+            let newer = changes.bumpsVersion && latest.version != original.version
+            let renamed = changes.name && theirs.name && mine.name != VideoRecipes.cleaned(latest.name)
+            let resorted = changes.kinds && theirs.kinds && mine.kinds != current.kinds
+            let rewritten = changes.description && theirs.description && mine.description != current.description
+            if newer || renamed || resorted || rewritten { return .conflict(latest) }
+        }
+        var saved = updated(latest, with: changes, of: draft, from: original)
+        saved.version = latest.version + (VideoRecipes.bumpsVersion(from: latest, to: saved) ? 1 : 0)
+        saved.updatedAt = now
+        return .save(saved)
+    }
+
+    /// `latest` with the draft's changes written in.
+    private static func updated(_ latest: VideoRecipe, with changes: RecipeDraft.Changes, of draft: RecipeDraft,
+                                from original: VideoRecipe) -> VideoRecipe {
+        let edited = draft.settings
         var updated = latest
-        for key in keys {
+        var changed: [String: JSONSetting] = [:]
+        for key in changes.settings {
             // The render settings object: only the entries this edit changed,
             // so a teammate's other entries stay.
             if case .object(let mine)? = edited[key], case .object(let theirs)? = latest.settings[key] {
@@ -125,22 +176,56 @@ nonisolated enum RecipeEditorEdits {
                 var merged = theirs
                 for (entry, value) in mine where before[entry] != value { merged[entry] = value }
                 for entry in before.keys where mine[entry] == nil { merged[entry] = nil }
-                updated.settings[key] = .object(merged)
+                changed[key] = .object(merged)
+            } else if let value = edited[key] {
+                changed[key] = value
             } else {
-                updated.settings[key] = edited[key]
+                updated.settings[key] = nil
             }
         }
-        updated.version = latest.version + 1
-        updated.updatedAt = now
-        return .save(updated)
+        // One answer kept under several keys (a dub's languages, a contact
+        // effect) goes over theirs whole: a copy only they have would undo it.
+        for group in linkedGroups where !changes.settings.isDisjoint(with: group) {
+            for key in group where changed[key] == nil {
+                guard let value = edited[key], value != .null || updated.settings[key] != nil else { continue }
+                changed[key] = value
+            }
+        }
+        if !changed.isEmpty { updated.settings = overlaying(changed, on: updated.settings) }
+        // Left out goes with every key its one row stands for, theirs too.
+        var touched = changes.settings.union(changes.leftOut).union(changes.asks)
+        for key in changes.leftOut {
+            for linked in RecipeSaveRules.linkedChoiceKeys(key, fields: latest.settings) where edited[linked] == nil {
+                updated.settings[linked] = nil
+                touched.insert(linked)
+            }
+        }
+        if changes.bumpsVersion {
+            // Read as the editor shows them: a stale mark does not come alive with this save.
+            var asks = RecipeDraft(latest).asked
+            for key in changes.asks { if draft.asked.contains(key) { asks.insert(key) } else { asks.remove(key) } }
+            // Only a setting the recipe still has, with a value that can be left open, is asked.
+            for key in touched where updated.settings[key] == nil || !RecipeFields.askable(key, updated.settings[key]) { asks.remove(key) }
+            if asks != latest.askedKeys { updated.asks = asks.isEmpty ? nil : asks.sorted() }
+        }
+        if changes.name { updated.name = VideoRecipes.cleaned(draft.name) }
+        if changes.kinds { updated.setKinds(draft.kinds) }
+        if changes.description { updated.description = RecipeDraft.own(draft.description, settings: updated.settings) }
+        return updated
     }
 
-    /// A new recipe from the edit: `original`'s name and kinds with "copy",
-    /// the edited settings, version 1.
-    static func newRecipe(from original: VideoRecipe, edited: [String: JSONSetting], in recipes: [VideoRecipe],
+    /// A new recipe from the draft, version 1: under its new name, or
+    /// `original`'s with "copy" when the name was left alone.
+    static func newRecipe(from original: VideoRecipe, draft: RecipeDraft, in recipes: [VideoRecipe],
                           now: Date = Date()) -> VideoRecipe {
         var copy = VideoRecipes.duplicate(original, in: recipes, now: now)
-        copy.settings = edited.filter { !RecipeFields.retiredKeys.contains($0.key) }
+        let name = VideoRecipes.cleaned(draft.name)
+        if !name.isEmpty, name != VideoRecipes.cleaned(original.name) { copy.name = VideoRecipes.uniqueName(name, in: recipes) }
+        copy.setKinds(draft.kinds)
+        copy.settings = draft.settings
+        copy.description = RecipeDraft.own(draft.description, settings: copy.settings)
+        let asks = draft.asked.filter { copy.settings[$0] != nil }.sorted()
+        copy.asks = asks.isEmpty ? nil : asks
         return copy
     }
 

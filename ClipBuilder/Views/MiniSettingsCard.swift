@@ -17,6 +17,9 @@ struct MiniSettingsCard: View {
     /// Rows the recipe editor puts at the top of the Overlays tab (the
     /// headline card, which Express does not make).
     var overlaysLead: AnyView? = nil
+    /// Off: only the open tab's rows, for a page with its own tab row (the
+    /// recipe editor's, which has a Details tab too).
+    var showsTabs = true
     /// Presets the local ffmpeg can render. Probing ffmpeg spawns a process,
     /// so it runs once off the main thread; until then every look is listed.
     @State private var availableLookIDs: Set<String>?
@@ -28,24 +31,13 @@ struct MiniSettingsCard: View {
         let current = tab.effective(in: tabs)
         // No rules between rows: the gap alone separates them.
         VStack(alignment: .leading, spacing: SettingsRowMetrics.plainRowSpacing) {
-            PageTabs(tabs: tabs, selection: Binding(get: { current }, set: { tab = $0 }),
-                     label: \.label, rowSpacing: SettingsRowMetrics.plainRowSpacing) { tab in
-                switch tab {
-                case .picture: pictureRows
-                case .audio: audioRows
-                case .overlays:
-                    if let overlaysLead { overlaysLead }
-                    MiniOverlayRows(settings: $settings, videoIDs: [run.video.id],
-                                    showsNameTags: flow.showsNameTags,
-                                    showsStrikeActions: flow.showsStrikeActions)
-                case .package: packageRows
-                case .voiceOver:
-                    VoiceOverPanel(owner: .init(projectID: run.projectID, videoIDs: [run.video.id],
-                                                library: store.database?.path.path ?? ""),
-                                   captionLanguage: settings.voiceCaptionLanguage)
-                }
+            if showsTabs {
+                PageTabs(tabs: tabs, selection: Binding(get: { current }, set: { tab = $0 }),
+                         label: \.label, rowSpacing: SettingsRowMetrics.plainRowSpacing) { rows($0) }
+                    .accessibilityLabel("Settings")
+            } else {
+                rows(current)
             }
-            .accessibilityLabel("Settings")
         }
         .fillsOverlayWords(fillsWords ? MiniOverlayRows.wordsKey(settings: settings, videoIDs: [run.video.id], profile: store.activeProfile.profileName) : nil,
                            texts: settings.overlayTexts) { settings.overlayTexts = $0 }
@@ -53,6 +45,24 @@ struct MiniSettingsCard: View {
         .environment(\.settingsRowDividers, false)
         .environment(\.settingsDetailBelow, true)
         .disabled(store.isWizardRunning)
+    }
+
+    @ViewBuilder
+    private func rows(_ tab: MiniWizardFlow.SettingsTab) -> some View {
+        switch tab {
+        case .picture: pictureRows
+        case .audio: audioRows
+        case .overlays:
+            if let overlaysLead { overlaysLead }
+            MiniOverlayRows(settings: $settings, videoIDs: [run.video.id],
+                            showsNameTags: flow.showsNameTags,
+                            showsStrikeActions: flow.showsStrikeActions)
+        case .package: packageRows
+        case .voiceOver:
+            VoiceOverPanel(owner: .init(projectID: run.projectID, videoIDs: [run.video.id],
+                                        library: store.database?.path.path ?? ""),
+                           captionLanguage: settings.voiceCaptionLanguage)
+        }
     }
 
     /// How the footage itself is encoded, framed and graded.
@@ -196,21 +206,26 @@ struct MiniSettingsCard: View {
         }
         MiniRow("Dub") {
             Toggle("Dub", isOn: Binding(get: { settings.dub }, set: { on in
-                if on, settings.dubLanguages == nil {
+                // One write: the recipe editor records each one as a change.
+                var next = settings
+                if on, next.dubLanguages == nil {
                     let list = LanguageTarget.defaultDubLanguages(project: store.projectLanguages,
-                                                                  profileDubLanguages: settings.dubLanguage.map { [$0] }
+                                                                  profileDubLanguages: next.dubLanguage.map { [$0] }
                                                                       ?? store.editingDefaults.footage.profileDubLanguages)
-                    settings.dubLanguages = list
-                    settings.dubLanguage = list.first
+                    next.dubLanguages = list
+                    next.dubLanguage = list.first
                 }
-                settings.dub = on
+                next.dub = on
+                settings = next
             }))
         }
         if settings.dub {
             MiniDependents {
                 DubLanguagesPicker(languages: Binding(get: { settings.effectiveDubLanguages }, set: { list in
-                    settings.dubLanguages = list
-                    settings.dubLanguage = list.first
+                    var next = settings
+                    next.dubLanguages = list
+                    next.dubLanguage = list.first
+                    settings = next
                 }), from: $settings.dubLanguagesFrom,
                    spoken: store.runSpokenLanguages(videos: flow.video.map { [$0] } ?? []))
                 // Reviewing a dub runs on Express's clips: not in the recipe editor.

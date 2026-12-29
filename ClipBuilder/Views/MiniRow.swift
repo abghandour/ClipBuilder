@@ -5,6 +5,7 @@ struct MiniRow<Control: View>: View {
     @Environment(\.settingsLabelWidth) private var labelWidth
     @Environment(\.settingsDetailBelow) private var detailBelow
     @Environment(\.settingsRowDividers) private var dividers
+    @Environment(\.settingsRowMarks) private var marks
     let label: String
     /// One line to the right of the control, truncated before it squeezes the control.
     var detail: String?
@@ -35,6 +36,12 @@ struct MiniRow<Control: View>: View {
                     .frame(maxWidth: detail == nil || detailBelow ? SettingsRowMetrics.controlWidth : nil, alignment: .leading)
                 if let detail, !detailBelow {
                     SettingsRowDetail(detail)
+                }
+                if let mark = marks[label] {
+                    Text(mark == .leftOut ? "Left out" : "Asked each run")
+                        .font(.badge).foregroundStyle(.orange).lineLimit(1).fixedSize()
+                        .help(mark == .leftOut ? "The recipe leaves this out; changing it here puts it back"
+                              : "The recipe asks for this each run, starting from this value")
                 }
                 Spacer(minLength: 0)
             }
@@ -117,6 +124,8 @@ extension EnvironmentValues {
     /// themselves (a design or track that is gone, a missing key): the
     /// recipe editor, where only what the user changes is an edit.
     @Entry var settingsKeptAsGiven = false
+    /// Rows the recipe leaves out or asks for, by label (the recipe editor).
+    @Entry var settingsRowMarks: [String: RecipeEditorRows.Mark] = [:]
 }
 
 /// The widest natural label width among the rows in a subtree.

@@ -3,25 +3,27 @@ import SwiftUI
 /// Edit Recipe (docs/Recipe-Editor-Plan.md): the recipe's look on one of
 /// your videos on the left, where captions, name tags, the headline, the
 /// logo and each overlay text or image are dragged into place or sent to a
-/// spot from their position menus; every setting on the right, with
-/// Express's controls. Only what is changed here is written, as the
-/// recipe's next version.
+/// spot from their position menus. On the right, Details (name, kinds,
+/// description, and what the recipe sets, asks or leaves out) and every
+/// setting, with Express's controls. One draft holds it all: one undo, and
+/// one Save, which writes only what is changed here.
 struct RecipeEditorSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let request: RecipeEditorRequest
 
-    /// The recipe as the editor opened it (or as Details last saved it).
+    /// The recipe as the editor opened it.
     @State private var original: VideoRecipe?
-    /// The recipe's settings as edited.
-    @State private var fields: [String: JSONSetting] = [:]
-    /// The same, as Express's controls hold them.
+    /// The recipe as edited.
+    @State private var draft = RecipeDraft(VideoRecipe(id: "", name: "", settings: [:]))
+    /// The draft's settings, as Express's controls hold them.
     @State private var mini = MiniWizardSettings()
-    @State private var undoStack: [[String: JSONSetting]] = []
-    @State private var redoStack: [[String: JSONSetting]] = []
-    /// When the last undo step was taken: a slider's run of changes is one step.
+    @State private var undoStack: [RecipeDraft] = []
+    @State private var redoStack: [RecipeDraft] = []
+    /// When the last undo step was taken: a slider's run of changes, or a
+    /// run of typing, is one step.
     @State private var lastStep = Date.distantPast
-    @AppStorage("recipeEditor.tab") private var tab: WizardSettingsTab = .overlays
+    @AppStorage("recipeEditor.tab") private var tab: EditorTab = .details
     @State private var videoID: Int64?
     @State private var clips: [WizardPreviewClip] = []
     @State private var momentIndex = 0
@@ -29,7 +31,6 @@ struct RecipeEditorSheet: View {
     @State private var ordinals: [String: Int] = [:]
     @State private var problem: SaveProblem?
     @State private var confirmClose = false
-    @State private var details = false
 
     private enum SaveProblem: Identifiable {
         case newer(VideoRecipe)
@@ -42,23 +43,47 @@ struct RecipeEditorSheet: View {
         }
     }
 
+    /// The editor's tabs: Details, then the settings' own.
+    private enum EditorTab: String, CaseIterable {
+        case details, picture, audio, overlays, package
+
+        init(_ tab: WizardSettingsTab) { self = EditorTab(rawValue: tab.rawValue) ?? .details }
+        /// nil for Details.
+        var settings: WizardSettingsTab? { WizardSettingsTab(rawValue: rawValue) }
+        var label: String { settings?.label ?? "Details" }
+    }
+
+    /// What the recipe would hold if saved now.
+    private var fields: [String: JSONSetting] { draft.settings }
+
     private var video: VideoRecord? { store.videos.first { $0.id == videoID } }
     private var canvas: CGSize {
         let render = previewOptions.renderSettings
         return CGSize(width: render.width, height: render.height)
     }
-    /// "2 changes: Caption position, Headline position", for the footer.
+    private var changes: RecipeDraft.Changes { original.map(draft.changes) ?? .init() }
+
+    /// "2 changes: Caption position, Length asked each run", for the footer.
     private var changeLine: String {
-        guard let original else { return "" }
-        let labels = Set(RecipeEditorEdits.shownChanges(RecipeEditorEdits.changedKeys(from: original.settings, to: fields)).map { RecipeFields.field($0).label })
-            .sorted()
+        guard original != nil else { return "" }
+        let labels = changes.labels(asked: draft.asked)
         guard !labels.isEmpty else { return "No changes yet." }
         return (labels.count == 1 ? "1 change: " : "\(labels.count) changes: ") + labels.joined(separator: ", ")
     }
 
-    private var changed: Bool {
-        guard let original else { return false }
-        return !RecipeEditorEdits.changedKeys(from: original.settings, to: fields).isEmpty
+    private var changed: Bool { !changes.isEmpty }
+
+    /// Why Save is off; nil when the draft can be saved.
+    private var saveProblem: String? {
+        guard let original else { return nil }
+        if let problem = draft.nameProblem(original: original, in: store.videoRecipes) { return problem }
+        return fields.isEmpty && !original.settings.isEmpty ? "The recipe needs at least one setting." : nil
+    }
+
+    /// The tabs with unsaved changes in them.
+    private var changedTabs: Set<EditorTab> {
+        let changes = self.changes
+        return Set(RecipeEditorRows.changedTabs(changes).map(EditorTab.init) + (changes.touchesDetails ? [.details] : []))
     }
 
     var body: some View {
@@ -70,14 +95,17 @@ struct RecipeEditorSheet: View {
                     .frame(width: 400)
                     .padding(Theme.spaceL)
                 Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Theme.spaceL) {
-                        reelRows
-                        settingsCard
+                PageTabs(tabs: EditorTab.allCases, selection: $tab, label: \.label, fills: true, marked: changedTabs) { tab in
+                    if let settings = tab.settings {
+                        ScrollView {
+                            settingsRows(settings)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else {
+                        detailsTab
                     }
-                    .padding(Theme.spaceL)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .padding(Theme.spaceL)
                 .frame(minWidth: 0, maxWidth: .infinity)
             }
             Divider()
@@ -86,11 +114,6 @@ struct RecipeEditorSheet: View {
         .frame(width: 1200, height: 860)
         .task { load() }
         .task(id: videoID) { await loadClips() }
-        .sheet(isPresented: $details) {
-            if let original {
-                RecipeSaveSheet(mode: .edit(original.id)) { saved in adoptDetails(saved) }
-            }
-        }
         .alert(problemTitle, isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } }),
                presenting: problem) { problem in
             if case .newer = problem {
@@ -101,7 +124,7 @@ struct RecipeEditorSheet: View {
         } message: { problem in
             switch problem {
             case .newer(let recipe):
-                Text("Version \(recipe.version) was saved while you were editing. Your changes can go on top of it (the settings you changed take your values, the rest stay as they are), or into a new recipe.")
+                Text("\(recipe.version == original?.version ? "Its details were" : "Version \(recipe.version) was") saved while you were editing. Your changes can go on top of it (what you changed takes your values, the rest stays as it is), or into a new recipe.")
             case .deleted:
                 Text("The recipe was deleted while you were editing. Your changes can be saved as a new recipe.")
             }
@@ -128,14 +151,14 @@ struct RecipeEditorSheet: View {
         HStack(spacing: Theme.spaceS) {
             Text("Edit Recipe").font(.title3.weight(.semibold)).lineLimit(1).fixedSize()
             if let original {
-                Text(original.name).font(.title3).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-                Text("v\(original.version)").font(.badge).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                Text(VideoRecipes.cleaned(draft.name).isEmpty ? original.name : VideoRecipes.cleaned(draft.name))
+                    .font(.title3).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                Text(changes.bumpsVersion ? "v\(original.version) → v\(original.version + 1)" : "v\(original.version)")
+                    .font(.badge).foregroundStyle(changes.bumpsVersion ? Color.accentColor : .secondary).lineLimit(1).fixedSize()
+                    .help(changes.bumpsVersion ? "Saving makes the recipe's next version" : "The recipe's version")
             }
             Spacer(minLength: Theme.spaceS)
-            Button("Name and Kinds…") { details = true }
-                .lineLimit(1).fixedSize()
-                .help("The recipe's name, video types, description, and which settings it asks each run")
-                .disabled(original == nil)
+            RecipeChipsRow(chips: RecipeDescription.chips(fields)).fixedSize()
         }
         .padding(.horizontal, Theme.spaceL).padding(.vertical, Theme.spaceM)
     }
@@ -148,21 +171,27 @@ struct RecipeEditorSheet: View {
             Button { redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward").lineLimit(1).fixedSize() }
                 .keyboardShortcut("z", modifiers: [.command, .shift])
                 .disabled(redoStack.isEmpty)
-            Text(changeLine)
-                .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-                .help(changeLine)
+            if let saveProblem {
+                FormCaption(saveProblem, tone: .warning)
+            } else if !store.videoRecipesReady {
+                FormCaption("The team's recipes have not arrived yet; sync first.", tone: .warning)
+            } else {
+                Text(changeLine)
+                    .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                    .help(changeLine)
+            }
             Spacer(minLength: Theme.spaceS)
             Button("Cancel") { changed ? (confirmClose = true) : dismiss() }
                 .keyboardShortcut(.cancelAction)
             Button("Save as New Recipe") { saveAsNew() }
                 .lineLimit(1).fixedSize()
-                .disabled(original == nil || !store.videoRecipesReady)
+                .disabled(original == nil || fields.isEmpty || !store.videoRecipesReady)
                 .help("Keep the recipe as it is and save these settings as a new one")
             Button("Save") { save(replacing: false) }
                 .keyboardShortcut("s", modifiers: .command)
                 .buttonStyle(.borderedProminent)
-                .disabled(!changed || !store.videoRecipesReady)
-                .help("Save as the recipe's next version (for the whole team when the profile is shared)")
+                .disabled(!changed || saveProblem != nil || !store.videoRecipesReady)
+                .help("Save the changes in every tab (for the whole team when the profile is shared)")
         }
         .padding(.horizontal, Theme.spaceL).padding(.vertical, Theme.spaceM)
     }
@@ -316,14 +345,91 @@ struct RecipeEditorSheet: View {
         return elements
     }
 
+    // MARK: Details
+
+    /// The name, kinds and description, then what the recipe sets, asks or leaves out.
+    private var detailsTab: some View {
+        VStack(alignment: .leading, spacing: Theme.spaceM) {
+            Grid(alignment: .topLeading, horizontalSpacing: Theme.spaceM, verticalSpacing: Theme.spaceM) {
+                GridRow {
+                    detailLabel("Name")
+                    TextField("Name", text: Binding(get: { draft.name }, set: { name in revise { $0.name = name } }),
+                              prompt: Text("Fight Impact"))
+                        .labelsHidden()
+                }
+                GridRow {
+                    detailLabel("For")
+                    RecipeKindsField(kinds: Binding(get: { draft.kinds }, set: { kinds in revise { $0.kinds = kinds } }),
+                                     showsLabel: false)
+                }
+                GridRow {
+                    detailLabel("Description")
+                    VStack(alignment: .leading, spacing: Theme.spaceXS) {
+                        TextEditor(text: Binding(get: { draft.shownDescription }, set: { text in
+                            guard text != draft.shownDescription else { return }
+                            revise { $0.description = text }
+                        }))
+                            .font(.callout).frame(height: 72)
+                            .scrollContentBackground(.hidden)
+                            .padding(4).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                            .accessibilityLabel("Description")
+                        HStack {
+                            let own = draft.description != nil
+                            FormCaption(!own ? "Written from the settings, and follows them."
+                                : draft.shownDescription.allSatisfy(\.isWhitespace) ? "Left blank, it is written from the settings."
+                                : "Your own words; they stay as written.")
+                            Spacer(minLength: Theme.spaceS)
+                            Button("Write from Settings") { revise { $0.description = nil } }
+                                .controlSize(.small).lineLimit(1).fixedSize()
+                                .disabled(!own)
+                                .help("Replace the description with a sentence written from what the recipe sets")
+                        }
+                    }
+                }
+            }
+            .environment(\.formCaptionIndent, 0)
+            RecipeChoiceList(fields: draft.fields, choice: draft.choice, choose: { choice, key in
+                lastStep = .distantPast
+                revise(rederive: true) { $0.choose(choice, for: key) }
+            }, followProjectDubs: { useProject in
+                change { $0[WizardPresetBridge.dubLanguagesFromKey] = useProject ? .string(LanguageTarget.fromProject) : nil }
+            }, summary: "\(fields.count) set · \(draft.asked.count) asked",
+               // Under the tab that changes it, whichever video is previewed.
+               group: { RecipeEditorRows.tab($0, shown: .init()) ?? RecipeFields.field($0).tab },
+               editTab: { RecipeEditorRows.tab($0, shown: shownRows) }, onEdit: { tab = EditorTab($0) })
+        }
+        .disabled(original == nil)
+    }
+
+    private func detailLabel(_ text: String) -> some View {
+        Text(text).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+            .accessibilityHidden(true)
+    }
+
     // MARK: Settings
+
+    /// The rows the previewed video brings: without a video, the settings
+    /// tabs show only the reel's own.
+    private var shownRows: RecipeEditorRows.Shown {
+        guard let video else { return .init(video: false) }
+        let flow = flow(video)
+        return .init(nameTags: flow.showsNameTags, strikes: flow.showsStrikeActions,
+                     audio: flow.showsAudioOptions, bRoll: flow.isPodcastOrInterview)
+    }
+
+    private func settingsRows(_ tab: WizardSettingsTab) -> some View {
+        VStack(alignment: .leading, spacing: SettingsRowMetrics.plainRowSpacing) {
+            if tab == .package { reelRows }
+            settingsCard(tab)
+        }
+        .environment(\.settingsRowMarks, RecipeEditorRows.marks(draft))
+    }
 
     /// What Express has no control for: the reel's length and the end card.
     /// (The headline card leads the Overlays tab.)
     @ViewBuilder
     private var reelRows: some View {
         VStack(alignment: .leading, spacing: SettingsRowMetrics.plainRowSpacing) {
-            SectionLabel("Reel")
             MiniRow("Length") {
                 Picker("Length", selection: Binding(
                     get: { fields["targetDurationSeconds"]?.number.flatMap { $0 > 0 ? Int($0.rounded()) : nil } ?? 0 },
@@ -431,13 +537,13 @@ struct RecipeEditorSheet: View {
     }
 
     @ViewBuilder
-    private var settingsCard: some View {
+    private func settingsCard(_ tab: WizardSettingsTab) -> some View {
         if let video {
-            MiniSettingsCard(settings: miniBinding, tab: $tab, flow: flow(video),
+            MiniSettingsCard(settings: miniBinding, tab: .constant(tab), flow: flow(video),
                              run: MiniWizardRun(projectID: store.activeProjectID ?? 0, video: video, footageKind: .transcript,
                                                 length: .automatic, batchID: "", candidates: [], options: previewOptions),
                              tabs: WizardSettingsTab.available(audio: true, voiceOver: false), fillsWords: false,
-                             overlaysLead: AnyView(headlineRows))
+                             overlaysLead: AnyView(headlineRows), showsTabs: false)
                 // Only what the user changes is an edit: the rows never
                 // correct a missing design, track or key by themselves.
                 .environment(\.settingsKeptAsGiven, true)
@@ -462,8 +568,9 @@ struct RecipeEditorSheet: View {
         Binding(get: { mini }, set: { new in
             let old = mini
             guard new != old else { return }
-            change(rederive: false) { $0 = RecipeEditorEdits.applying(new, over: old, to: $0) }
-            mini = new
+            var shown = new
+            revise { shown = $0.apply(new, over: old) }
+            mini = shown
         })
     }
 
@@ -480,17 +587,22 @@ struct RecipeEditorSheet: View {
 
     // MARK: Changes
 
-    /// One step of the edit: undoable, and Express's controls follow it
+    /// A change to the settings: undoable, and Express's controls follow it
     /// unless they made it.
     private func change(rederive: Bool = true, _ edit: (inout [String: JSONSetting]) -> Void) {
-        var next = fields
+        revise(rederive: rederive) { $0.edit(edit) }
+    }
+
+    /// One step of the edit, whatever it changes.
+    private func revise(rederive: Bool = false, _ edit: (inout RecipeDraft) -> Void) {
+        var next = draft
         edit(&next)
-        guard next != fields else { return }
+        guard next != draft else { return }
         let now = Date()
-        if now.timeIntervalSince(lastStep) > 0.6 || undoStack.isEmpty { undoStack.append(fields) }
+        if now.timeIntervalSince(lastStep) > 0.6 || undoStack.isEmpty { undoStack.append(draft) }
         lastStep = now
         redoStack.removeAll()
-        fields = next
+        draft = next
         if rederive { rederiveMini() }
     }
 
@@ -502,16 +614,16 @@ struct RecipeEditorSheet: View {
 
     private func undo() {
         guard let previous = undoStack.popLast() else { return }
-        redoStack.append(fields)
-        fields = previous
+        redoStack.append(draft)
+        draft = previous
         lastStep = .distantPast
         rederiveMini()
     }
 
     private func redo() {
         guard let next = redoStack.popLast() else { return }
-        undoStack.append(fields)
-        fields = next
+        undoStack.append(draft)
+        draft = next
         lastStep = .distantPast
         rederiveMini()
     }
@@ -544,8 +656,8 @@ struct RecipeEditorSheet: View {
                                                       captionPosition: fields["captionPosition"]?.string,
                                                       speakerPositions: speakers)
         change {
-            $0["captionPosition"] = result.captionPosition.map(JSONSetting.string) ?? .null
-            $0["speakerCaptionPositions"] = result.speakerPositions.map(JSONSetting.dictionaryValue) ?? .null
+            RecipeEditorEdits.put(result.captionPosition.map(JSONSetting.string), "captionPosition", in: &$0)
+            RecipeEditorEdits.put(result.speakerPositions.map(JSONSetting.dictionaryValue), "speakerCaptionPositions", in: &$0)
         }
     }
 
@@ -565,8 +677,8 @@ struct RecipeEditorSheet: View {
         }
         edits.place(component, at: placed)
         change {
-            $0["fixedOverlayEdits"] = edits.trimmed.map { .string($0.joined) } ?? .null
-            $0["fixedOverlayPosition"] = .null
+            RecipeEditorEdits.put(edits.trimmed.map { .string($0.joined) }, "fixedOverlayEdits", in: &$0)
+            RecipeEditorEdits.put(nil, "fixedOverlayPosition", in: &$0)
         }
     }
 
@@ -583,8 +695,8 @@ struct RecipeEditorSheet: View {
         let moving = CGPoint(x: position.x - rect.midX / canvas.width, y: position.y - rect.midY / canvas.height)
         let edits = WizardFixedOverlay.bakedEdits(options: previewOptions, template: template, moving: moving)
         change {
-            $0["fixedOverlayEdits"] = edits.trimmed.map { .string($0.joined) } ?? .null
-            $0["fixedOverlayPosition"] = .null
+            RecipeEditorEdits.put(edits.trimmed.map { .string($0.joined) }, "fixedOverlayEdits", in: &$0)
+            RecipeEditorEdits.put(nil, "fixedOverlayPosition", in: &$0)
         }
     }
 
@@ -603,7 +715,7 @@ struct RecipeEditorSheet: View {
     private func reset(_ element: Element) {
         lastStep = .distantPast
         change { fields in
-            for key in element.keys { fields[key] = .null }
+            for key in element.keys { RecipeEditorEdits.put(nil, key, in: &fields) }
         }
     }
 
@@ -612,8 +724,8 @@ struct RecipeEditorSheet: View {
     private func load() {
         guard original == nil, let recipe = store.videoRecipe(id: request.recipeID) else { return }
         original = recipe
-        fields = recipe.settings.filter { !RecipeFields.retiredKeys.contains($0.key) }
-        mini = WizardPresetBridge.miniSettings(from: fields, base: MiniWizardSettings.defaults(profile: store.activeProfile))
+        draft = RecipeDraft(recipe)
+        rederiveMini()
         let videos = store.videos.filter(\.isPresent)
         videoID = request.videoID.flatMap { id in videos.first { $0.id == id }?.id }
             ?? videos.first { video in video.type.map { recipe.matches(kind: VideoRecipes.kind(for: $0)) } ?? false }?.id
@@ -638,7 +750,7 @@ struct RecipeEditorSheet: View {
     private func save(replacing: Bool) {
         guard let original else { return }
         guard let latest = store.videoRecipe(id: original.id) else { problem = .deleted; return }
-        switch RecipeEditorEdits.save(original: original, latest: latest, edited: fields, replacing: replacing) {
+        switch RecipeEditorEdits.save(original: original, latest: latest, draft: draft, replacing: replacing) {
         case .unchanged:
             dismiss()
         case .conflict(let newer):
@@ -652,28 +764,10 @@ struct RecipeEditorSheet: View {
 
     private func saveAsNew() {
         guard let original else { return }
-        let recipe = RecipeEditorEdits.newRecipe(from: store.videoRecipe(id: original.id) ?? original, edited: fields,
+        let recipe = RecipeEditorEdits.newRecipe(from: store.videoRecipe(id: original.id) ?? original, draft: draft,
                                                  in: store.videoRecipes)
         guard store.saveVideoRecipe(recipe) else { return }
         store.requestedRecipeID = request.source == .recipes ? recipe.id : nil
         dismiss()
-    }
-
-    /// Name and Kinds saved: the edit goes on from that version, with the
-    /// settings changed here kept.
-    private func adoptDetails(_ saved: VideoRecipe) {
-        guard let original else { return }
-        let keys = RecipeEditorEdits.changedKeys(from: original.settings, to: fields)
-        var next = saved.settings.filter { !RecipeFields.retiredKeys.contains($0.key) }
-        for key in keys { next[key] = fields[key] }
-        self.original = saved
-        fields = next
-        rederiveMini()
-        // The saved version is the new starting point: undo cannot bring
-        // back what Name and Kinds just left out.
-        undoStack.removeAll()
-        redoStack.removeAll()
-        lastStep = .distantPast
-        store.recipeEditorSaved(saved, source: request.source)
     }
 }

@@ -12,6 +12,13 @@ struct RecipeEditorEditsTests {
                     createdAt: Date(timeIntervalSince1970: 0))
     }
 
+    /// The editor's draft of `original` with its settings as `edited`.
+    private func draft(_ original: VideoRecipe, _ edited: [String: JSONSetting]) -> RecipeDraft {
+        var draft = RecipeDraft(original)
+        draft.edit { $0 = edited }
+        return draft
+    }
+
     @Test func expressControlsWriteOnlyWhatTheyChange() {
         let fields: [String: JSONSetting] = ["addCaptions": .bool(true), "targetDurationSeconds": .number(45),
                                              "pacing": .object(["cutRate": .number(2)])]
@@ -41,23 +48,23 @@ struct RecipeEditorEditsTests {
     @Test func savingWritesTheEditedKeysAsTheNextVersion() {
         let original = recipe(["addCaptions": .bool(true)])
         let edited: [String: JSONSetting] = ["addCaptions": .bool(true), "headlinePosition": .string("custom:0.5000,0.2000")]
-        guard case .save(let saved) = RecipeEditorEdits.save(original: original, latest: original, edited: edited) else {
+        guard case .save(let saved) = RecipeEditorEdits.save(original: original, latest: original, draft: draft(original, edited)) else {
             Issue.record("expected a save"); return
         }
         #expect(saved.version == 4)
         #expect(saved.settings["headlinePosition"] == .string("custom:0.5000,0.2000"))
-        #expect(RecipeEditorEdits.save(original: original, latest: original, edited: original.settings) == .unchanged)
+        #expect(RecipeEditorEdits.save(original: original, latest: original, draft: draft(original, original.settings)) == .unchanged)
         // A null the recipe never set is no change.
         #expect(RecipeEditorEdits.save(original: original, latest: original,
-                                       edited: original.settings.merging(["nameTagPlacement": .null]) { $1 }) == .unchanged)
+                                       draft: draft(original, original.settings.merging(["nameTagPlacement": .null]) { $1 })) == .unchanged)
     }
 
     @Test func aNewerVersionIsAConflictUntilTheChangesGoOnTopOfIt() {
         let original = recipe(["addCaptions": .bool(true), "useMusic": .bool(false)])
         let theirs = recipe(["addCaptions": .bool(true), "useMusic": .bool(true)], version: 4)
         let edited: [String: JSONSetting] = ["addCaptions": .bool(false), "useMusic": .bool(false)]
-        #expect(RecipeEditorEdits.save(original: original, latest: theirs, edited: edited) == .conflict(theirs))
-        guard case .save(let merged) = RecipeEditorEdits.save(original: original, latest: theirs, edited: edited, replacing: true) else {
+        #expect(RecipeEditorEdits.save(original: original, latest: theirs, draft: draft(original, edited)) == .conflict(theirs))
+        guard case .save(let merged) = RecipeEditorEdits.save(original: original, latest: theirs, draft: draft(original, edited), replacing: true) else {
             Issue.record("expected a save"); return
         }
         #expect(merged.version == 5)
@@ -144,7 +151,7 @@ struct RecipeEditorEditsTests {
         let original = recipe(["renderSettings": .object(["preset": .string("vertical"), "quality": .string("balanced")])])
         let theirs = recipe(["renderSettings": .object(["preset": .string("landscape"), "quality": .string("balanced")])], version: 4)
         let edited: [String: JSONSetting] = ["renderSettings": .object(["preset": .string("vertical"), "quality": .string("compact")])]
-        guard case .save(let merged) = RecipeEditorEdits.save(original: original, latest: theirs, edited: edited, replacing: true) else {
+        guard case .save(let merged) = RecipeEditorEdits.save(original: original, latest: theirs, draft: draft(original, edited), replacing: true) else {
             Issue.record("expected a save"); return
         }
         #expect(merged.settings["renderSettings"] == .object(["preset": .string("landscape"), "quality": .string("compact")]))
