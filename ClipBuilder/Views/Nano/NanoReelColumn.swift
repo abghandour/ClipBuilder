@@ -83,7 +83,7 @@ private struct NanoPassagePanel: View {
                                     close: { prompting = false },
                                     run: { store.nanoSuggestPassages(direction: NanoAIDirection(prompt: $0)) })
                 }
-                explanation(whole: whole)
+                explanation(whole: whole && !clips.isEmpty)
                 meter(whole: whole)
                 if store.nanoIsFindingAllMoods {
                     HStack(spacing: Theme.spaceXS) {
@@ -98,6 +98,7 @@ private struct NanoPassagePanel: View {
             }
             if clips.isEmpty {
                 Text(store.nanoIsSuggesting ? "The AI is reading the transcript…"
+                     : whole ? "The reel is empty. Press Whole Clip to use all of it, or drag across words in the transcript."
                      : "No passages yet. Drag across words in the transcript, or press Suggest Passages.")
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -182,10 +183,11 @@ private struct NanoPassagePanel: View {
                 }
                 if whole {
                     Button { store.nanoSuggestPassages() } label: {
-                        Label("Whole Clip Again", systemImage: "sparkles").lineLimit(1).fixedSize()
+                        Label(empty ? "Whole Clip" : "Whole Clip Again", systemImage: "sparkles").lineLimit(1).fixedSize()
                     }
                     .disabled(nano.draftKey == nil || nano.content.rows.isEmpty)
-                    .help("Keep the whole clip again, without the small talk at the start and end")
+                    .help(empty ? "Use the whole clip, without the small talk at the start and end"
+                          : "Keep the whole clip again, without the small talk at the start and end")
                 } else {
                     NanoAIDirectionMenu(
                         title: fit == .noMood || !fit.reached(.shortTitle) ? (empty ? "Suggest Passages" : "Suggest Again")
@@ -214,7 +216,7 @@ private struct NanoPassagePanel: View {
         if whole {
             Label("Uses the whole clip, small talk at the start and end left out.", systemImage: "sparkles")
                 .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-                .help("The \(store.nanoRecipe?.name ?? "Talking Head") recipe uses the whole clip. Small talk at the start and end is left out.")
+                .help("Talking Head reels use the whole clip. Small talk at the start and end is left out.")
         }
     }
 

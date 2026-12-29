@@ -115,6 +115,19 @@ struct NanoStepsTests {
         #expect(NanoRecipeFilter.offered([both], type: .podcast).isEmpty)
     }
 
+    @Test func theVideosTypeDecidesTheWholeClip() {
+        let both = VideoRecipe(name: "Both", kind: "Interview", kinds: ["Interview", "Talking head"], settings: [:])
+        let interview = VideoRecipe(name: "Hook", kind: "Interview", settings: [:])
+        #expect(!NanoRecipeFilter.usesWholeClip(type: .interview, recipe: both))
+        #expect(!NanoRecipeFilter.usesWholeClip(type: .podcast, recipe: both))
+        #expect(NanoRecipeFilter.usesWholeClip(type: .talkingHead, recipe: interview))
+        #expect(NanoRecipeFilter.usesWholeClip(type: .talkingHead, recipe: nil))
+        // No type: the recipe's kinds decide.
+        #expect(NanoRecipeFilter.usesWholeClip(type: nil, recipe: both))
+        #expect(!NanoRecipeFilter.usesWholeClip(type: nil, recipe: interview))
+        #expect(!NanoRecipeFilter.usesWholeClip(type: nil, recipe: nil))
+    }
+
     @Test func recipesForOtherTypesAreNamedNotHidden() {
         let podcast = VideoRecipe(name: "YT Videos", kind: "Podcast", settings: [:])
         let fight = VideoRecipe(name: "Fight Promo", kind: "Fight", settings: [:])

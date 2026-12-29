@@ -1277,10 +1277,9 @@ extension AppStore {
 
     // MARK: Passages
 
-    /// The recipe uses the whole clip (Talking Head): no AI pick.
+    /// The reel is the whole clip (Talking Head): no AI pick.
     var nanoUsesWholeClip: Bool {
-        nano.video?.type == .talkingHead
-            || nanoRecipe?.matches(kind: VideoRecipes.talkingHeadKind) == true
+        NanoRecipeFilter.usesWholeClip(type: nano.video?.type, recipe: nanoRecipe)
     }
 
     private func nanoSuggestJobID(_ videoID: Int64) -> String { "nano-\(videoID)" }
@@ -1291,8 +1290,8 @@ extension AppStore {
         return jobs.latest(.soundbites, subjectID: nanoSuggestJobID(id))?.status == .running
     }
 
-    /// Step 3 on a reel never saved: a Talking Head recipe starts on the
-    /// whole clip (no AI). Other recipes start empty: the user drags
+    /// Step 3 on a reel never saved: a Talking Head video starts on the
+    /// whole clip (no AI). Other videos start empty: the user drags
     /// passages or presses Suggest Passages (user rule 2026-12-16).
     func nanoSuggestIfNew() {
         guard nanoUsesWholeClip, nano.sourcesProjectID == activeProjectID, nano.draftIsNew, nano.draft.clips.isEmpty,

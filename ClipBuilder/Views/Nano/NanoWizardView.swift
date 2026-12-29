@@ -181,7 +181,7 @@ private struct NanoFooter: View {
             let brolls = NanoBRollRules.numbered(clips).count
             let extra = brolls == 0 ? "" : " · \(brolls) B-roll"
             if clips.isEmpty {
-                Text("Drag across the transcript, or press Suggest Passages.")
+                Text("Drag across the transcript, or press \(store.nanoUsesWholeClip ? "Whole Clip" : "Suggest Passages").")
             } else if store.nanoUsesWholeClip {
                 Text("Whole clip · \(nano.draft.duration.timecode)\(extra)")
             } else {

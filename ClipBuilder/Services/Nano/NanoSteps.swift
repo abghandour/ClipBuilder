@@ -174,6 +174,15 @@ nonisolated enum NanoRecipeFilter {
         }
     }
 
+    /// Whether a reel is the whole clip instead of picked passages. The
+    /// video's type decides: a recipe for several types must not make an
+    /// interview a whole-clip reel. The recipe's kinds count only for a
+    /// video with no type.
+    static func usesWholeClip(type: VideoType?, recipe: VideoRecipe?) -> Bool {
+        if let type { return type == .talkingHead }
+        return recipe?.matches(kind: VideoRecipes.talkingHeadKind) == true
+    }
+
     /// Every recipe Nano offers, in section order.
     static func offered(_ recipes: [VideoRecipe], type: VideoType?) -> [VideoRecipe] {
         sections(recipes, type: type).flatMap(\.recipes)
