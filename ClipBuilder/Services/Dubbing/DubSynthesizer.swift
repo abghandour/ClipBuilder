@@ -154,6 +154,8 @@ actor DubSynthesizer {
             && lhs.takeID == rhs.takeID && lhs.takeSource == rhs.takeSource
             && lhs.sourceStart == rhs.sourceStart && lhs.sourceEnd == rhs.sourceEnd
             && lhs.takeIsOverride == rhs.takeIsOverride && lhs.draft == rhs.draft
+            && lhs.pacing?.spoken == rhs.pacing?.spoken && lhs.pacing?.speed == rhs.pacing?.speed
+            && lhs.pacing?.made?.identity == rhs.pacing?.made?.identity
     }
 
     /// Reviewed lines retain text, voice and rate. A cleared cache does not
@@ -172,17 +174,19 @@ actor DubSynthesizer {
                 guard name == URL(fileURLWithPath: name).lastPathComponent else { return nil }
                 return directory.appendingPathComponent(name)
             }
-            let url: URL
+            var url: URL
             // The document owns this text/file pairing, including undo snapshots.
             // A durable row can already contain a newer take for the same line.
             if let cached, FileManager.default.fileExists(atPath: cached.path) {
                 url = cached
             } else if let database, let take = try await DubTakeStore.shared.audio(for: line, database: database, directory: directory, reuseOnly: !allowSynthesis) {
                 url = line.rate > 1 ? try await DubTakeStore.fitted(take.url, rate: line.rate, directory: directory) : take.url
+                (url, result[index].pacing) = try await DubPacing.restored(url, pacing: line.pacing, in: directory)
                 result[index].takeID = take.line.takeID
             } else {
                 guard allowSynthesis else { throw ScriptError.invalid("Prepare the dub again to hear it live") }
                 url = try await synthesize(text: line.text, voice: line.voice, rate: line.rate)
+                (url, result[index].pacing) = try await DubPacing.restored(url, pacing: line.pacing, in: directory)
             }
             result[index].audio = url.lastPathComponent
             result[index].duration = try duration(of: url) / min(1.15, max(1, line.stretch))

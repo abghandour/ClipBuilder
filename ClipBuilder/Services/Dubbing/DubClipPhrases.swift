@@ -217,7 +217,8 @@ nonisolated enum DubClipPhrases {
         context: never add what is said outside HEARD. Do not end on a word that leaves the listener hanging, such as \
         "that's where I": when the HEARD words trail off, drop the trailing words so the phrase sounds finished, \
         but always give at least one word. \
-        Keep names and meaning, and keep it short enough to say in the seconds given.
+        Keep names and meaning. The speaker is seen talking for the seconds given: keep it short enough to say in them, \
+        and do not summarize or drop what is said, so the voice lasts about as long.
 
         \(items)
 

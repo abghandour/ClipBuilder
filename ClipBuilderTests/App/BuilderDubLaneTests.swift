@@ -123,6 +123,87 @@ struct BuilderDubLaneTests {
         #expect(abs(restored.duration - 1.25) < 1e-9)
     }
 
+    @Test("Undo and redo keep a paced voice and the same voice unpaced apart")
+    func pacedAndUnpacedStayApart() throws {
+        let scope = try DataFolderOverride(); _ = scope
+        let model = BuilderTimelineModel()
+        let undo = UndoManager(); undo.groupsByEvent = false; model.undoManager = undo
+        let clip = Fixtures.timelineClip(sceneID: nil, duration: 8)
+        var paced = DubLine(clipUID: clip.uid, speakerKey: "host", voice: "fixture", text: "First",
+            sourceStart: 0, sourceEnd: 6, start: 0, duration: 6, audio: "paced.caf")
+        paced.pacing = DubPacing(spoken: [0..<6], made: .init(source: "raw.caf", sourceSeconds: 4, tempo: 0.9, pieces: [.init(from: 0, to: 4, at: 0)]))
+        var document = Fixtures.timelineDocument(clips: [clip]); document.dubLines = [paced]
+        model.loadTimeline(id: 54, document: document)
+        model.onTimelineAutosave = { _, _ in }
+        // Another performance came back, paced anew.
+        var anew = paced
+        anew.audio = "anew.caf"; anew.duration = 5.5
+        anew.pacing?.made = .init(source: "raw2.caf", sourceSeconds: 4.2, tempo: 0.95, pieces: [.init(from: 0, to: 4.2, at: 0)])
+        let plain = paced.unpaced
+        model.setDub(settings: nil, lines: [plain])
+        undo.undo()
+        model.restoreDubAudio([anew], missingAudio: [])
+        undo.redo()
+        #expect(model.document.dubLines == [plain])
+        undo.undo()
+        #expect(model.document.dubLines == [anew])
+        // Restored once more: long enough now to need no pacing.
+        var last = anew
+        last.audio = "last.caf"; last.duration = 5.8; last.pacing?.made = nil
+        model.restoreDubAudio([last], missingAudio: [])
+        undo.redo()
+        #expect(model.document.dubLines == [plain])
+        undo.undo()
+        #expect(model.document.dubLines == [last])
+    }
+
+    @Test("A snapshot from before two restorations gets the newest file")
+    func snapshotsFollowEveryRestoration() throws {
+        let scope = try DataFolderOverride(); _ = scope
+        let model = BuilderTimelineModel()
+        let undo = UndoManager(); undo.groupsByEvent = false; model.undoManager = undo
+        let clip = Fixtures.timelineClip(sceneID: nil, duration: 8)
+        func made(_ tempo: Double) -> DubPacing.Made { .init(source: "raw.caf", sourceSeconds: 4, tempo: tempo, pieces: [.init(from: 0, to: 4, at: 0)]) }
+        var line = DubLine(clipUID: clip.uid, speakerKey: "host", voice: "fixture", text: "First",
+            sourceStart: 0, sourceEnd: 5, start: 0, duration: 5, audio: "one.caf")
+        line.pacing = DubPacing(spoken: [0..<5], made: made(0.9))
+        var document = Fixtures.timelineDocument(clips: [clip]); document.dubLines = [line]
+        model.loadTimeline(id: 54, document: document)
+        model.onTimelineAutosave = { _, _ in }
+        var moved = line; moved.start = 2
+        model.setDub(settings: nil, lines: [moved])
+        undo.undo()
+        for (name, tempo) in [("two.caf", 0.92), ("three.caf", 0.95)] {
+            line.audio = name; line.pacing?.made = made(tempo)
+            model.restoreDubAudio([line], missingAudio: [])
+        }
+        undo.redo()
+        let redone = try #require(model.document.dubLines?.first)
+        #expect(redone.start == 2 && redone.audio == "three.caf" && redone.pacing == line.pacing)
+    }
+
+    @Test("A voice restored for a sped-up clip never lands on the clip at normal speed")
+    func restoredPacingStaysWithItsSpeed() throws {
+        let scope = try DataFolderOverride(); _ = scope
+        let model = BuilderTimelineModel()
+        let undo = UndoManager(); undo.groupsByEvent = false; model.undoManager = undo
+        let clip = Fixtures.timelineClip(sceneID: nil, duration: 6)
+        var line = DubLine(clipUID: clip.uid, speakerKey: "host", voice: "fixture", text: "First",
+            sourceStart: 0, sourceEnd: 6, start: 0, duration: 5.6, audio: "paced.caf")
+        line.pacing = DubPacing(spoken: [0..<6], made: .init(source: "raw.caf", sourceSeconds: 4, tempo: 0.9, pieces: [.init(from: 0, to: 4, at: 0)]))
+        var document = Fixtures.timelineDocument(clips: [clip]); document.dubLines = [line]
+        model.loadTimeline(id: 54, document: document)
+        model.onTimelineAutosave = { _, _ in }
+        var sped = line; sped.pacing = line.pacing?.at(speed: 2)
+        model.setDub(settings: nil, lines: [sped])
+        var restored = sped; restored.audio = "raw2.caf"; restored.duration = 4; restored.pacing?.made = nil
+        model.restoreDubAudio([restored], missingAudio: [])
+        undo.undo()
+        #expect(model.document.dubLines == [line])
+        undo.redo()
+        #expect(model.document.dubLines == [restored])
+    }
+
     @Test("Snapshot hydration requires every take input, but permits placement edits",
           arguments: ["text", "voice", "speaker", "rate", "stretch", "take", "source", "placement"])
     func hydrationMatchesTakeInputs(edit: String) throws {

@@ -5553,6 +5553,15 @@ actor WizardEngine {
         }
         // Even generated title/outro videos wait for the approved dub review.
         try await materializeCards(prepared)
+        // Lip sync paid for before short lines were paced is not bought again for the pacing alone.
+        if options.lipSync == true, prepared.document.dub?.enabled == true,
+           prepared.document.dubLines?.contains(where: { $0.pacing?.made != nil }) == true {
+            let sourcePath = { (clip: TimelineClip) in clip.videoFile ?? clip.sceneID.flatMap { sceneMap[$0]?.videoPath } }
+            let places = await LipSyncFaces.places(paths: Set(prepared.document.videoTrack.compactMap(sourcePath)), database: database)
+            prepared.document.dubLines = LipSyncTakes.keepingPaid(prepared.document, places: places,
+                model: LipSyncService.chosenModel(), in: LipSyncTakes.all(),
+                fingerprint: { try? SourceIdentityCache.shared.fingerprint(of: URL(fileURLWithPath: $0)) }, sourcePath: sourcePath)
+        }
         // Express voice over: where each recording sits, and its caption lines per cut.
         let voice = await voiceOverPlan(prepared, options: options, database: database, emit: emit)
         // Every caption's words and times are known now, so the overlay can be moved clear of them.

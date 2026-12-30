@@ -13,6 +13,9 @@ nonisolated enum DubLineEdits {
         var base: String
         /// Written by Shorten to Fit, not typed.
         var shortened: Bool?
+        /// Written by Lengthen to Fit, not typed.
+        var lengthened: Bool?
+        var isTyped: Bool { shortened != true && lengthened != true }
     }
     typealias Stored = [String: Edit]
 
@@ -113,6 +116,7 @@ nonisolated enum DubLineEdits {
                   let key = key(line), var known = edits[key] else { continue }
             known.text = DubTakeCutter.normalized(line.text)
             known.shortened = nil
+            known.lengthened = nil
             result[key] = known
         }
         return result

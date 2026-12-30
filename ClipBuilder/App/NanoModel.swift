@@ -185,8 +185,9 @@ final class NanoModel {
     var wordsDraft: NanoWordsDraft?
     /// How often each title translation was changed here, by its key.
     @ObservationIgnored var titleEdits: [String: Int] = [:]
-    /// Why Shorten to Fit failed, by passage.
-    var shortenProblems: [UUID: String] = [:]
+    /// Why Shorten or Lengthen to Fit failed, by language and passage (`shortenKey`).
+    var shortenProblems: [String: String] = [:]
+    nonisolated static func shortenKey(_ passage: UUID, language: String) -> String { "\(language.lowercased())|\(passage)" }
     @ObservationIgnored private var readings: [String: (key: ReadingKey, value: NanoLanguageReading)] = [:]
 
     private struct ReadingKey: Equatable {

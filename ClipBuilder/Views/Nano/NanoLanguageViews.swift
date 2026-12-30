@@ -391,7 +391,7 @@ struct NanoDubPassages: View {
                     .overlay {
                         if checking || shortening {
                             ProgressView().controlSize(.small)
-                                .accessibilityLabel(shortening ? "Shortening the words" : "Checking this passage")
+                                .accessibilityLabel(shortening ? "Rewriting the words" : "Checking this passage")
                         }
                     }
                 }
@@ -402,8 +402,10 @@ struct NanoDubPassages: View {
             }
             HStack(spacing: Theme.spaceS) {
                 if lines.contains(where: { $0.edit != nil }) {
-                    let typed = lines.contains { $0.edit != nil && $0.edit?.shortened != true }
-                    Label(typed ? "Edited by you" : "Shortened to fit", systemImage: "pencil")
+                    let typed = lines.contains { $0.edit?.isTyped == true }
+                    let both = lines.contains { $0.edit?.shortened == true } && lines.contains { $0.edit?.lengthened == true }
+                    Label(typed ? "Edited by you" : both ? "Rewritten to fit"
+                            : lines.contains { $0.edit?.lengthened == true } ? "Lengthened to fit" : "Shortened to fit", systemImage: "pencil")
                         .font(.caption).foregroundStyle(Color.accentColor).lineLimit(1).fixedSize()
                         .help("The transcript's translation says: \(lines.map(\.base).joined(separator: " "))")
                 }
@@ -432,19 +434,21 @@ struct NanoDubPassages: View {
     /// Words that do not fit their time, and what to do about it.
     @ViewBuilder
     private func timing(_ entry: NanoLanguageReading.Entry, lines: [NanoDubWords.Line], busy: Bool) -> some View {
-        if let problem = NanoDubWords.problem(lines.map { ($0.text, $0.seconds) }) {
+        if let problem = NanoDubWords.problem(lines) {
+            let longer = NanoDubWords.tooLong(lines).isEmpty
             HStack(alignment: .firstTextBaseline, spacing: Theme.spaceS) {
                 Text(problem).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                Button { store.nanoShortenWords(entry.id, language: language, lines: lines) } label: {
-                    Label("Shorten to Fit", systemImage: "sparkles").lineLimit(1).fixedSize()
+                Button { store.nanoFitWords(entry.id, language: language, lines: lines, longer: longer) } label: {
+                    Label(longer ? "Lengthen to Fit" : "Shorten to Fit", systemImage: "sparkles").lineLimit(1).fixedSize()
                 }
                 .controlSize(.small).disabled(busy)
-                .help("Let the AI say the same in fewer words. You can edit the result or go back.")
+                .help(longer ? "Let the AI say the same more fully, as long as the speaker talks. You can edit the result or go back."
+                      : "Let the AI say the same in fewer words. You can edit the result or go back.")
             }
         }
-        if let problem = store.nano.shortenProblems[entry.id], !busy {
-            Text("Could not shorten: \(problem)").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        if let problem = store.nano.shortenProblems[NanoModel.shortenKey(entry.id, language: language)], !busy {
+            Text(problem).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -520,7 +524,7 @@ private struct NanoWordsEditor: View {
                     let text = draft.text(line)
                     if DubTakeCutter.normalized(text).isEmpty {
                         Text("A line needs words. To drop the passage, use Leave Out.").foregroundStyle(.orange)
-                    } else if let problem = NanoDubWords.message(NanoDubWords.fit(text, in: line.seconds)) {
+                    } else if let problem = NanoDubWords.message(NanoDubWords.fit(text, in: line.seconds, spoken: line.spoken)) {
                         Text(problem).foregroundStyle(.orange)
                     } else {
                         Text(NanoDubWords.fitting(text, in: line.seconds))

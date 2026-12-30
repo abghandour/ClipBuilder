@@ -348,7 +348,9 @@ final class BuilderTimelineModel {
 
     private(set) var dubAudioGeneration = 0
     private var savedDubAudioGeneration = 0
-    private var restoredDubAudio: [UUID: [DubLine]] = [:]
+    /// Each line as it was and as it came back last: undo snapshots still
+    /// name the file from before.
+    private var restoredDubAudio: [UUID: [(source: DubLine, restored: DubLine)]] = [:]
     var hasPendingDubAudioSave: Bool { dubAudioGeneration != savedDubAudioGeneration }
 
     func acknowledgeDubAudioSave(_ generation: Int) {
@@ -359,12 +361,13 @@ final class BuilderTimelineModel {
         var snapshot = snapshot
         snapshot.dubLines = snapshot.dubLines?.map { original in
             guard let restored = restoredDubAudio[original.id]?.last(where: {
-                DubSynthesizer.sameAudioTake(original, $0)
-            }) else { return original }
+                original.audio == $0.source.audio && DubSynthesizer.sameAudioTake(original, $0.source)
+            })?.restored else { return original }
             var line = original
             line.audio = restored.audio
             line.duration = restored.duration
             line.takeID = restored.takeID
+            line.pacing = restored.pacing
             return line
         }
         return snapshot
@@ -374,9 +377,14 @@ final class BuilderTimelineModel {
     /// playback-invalidating revision. The Live caller checks its revision first.
     func restoreDubAudio(_ lines: [DubLine], missingAudio: Set<String>) {
         if document.dubLines != lines {
+            let sources = Dictionary((document.dubLines ?? []).map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
             for line in lines {
-                restoredDubAudio[line.id, default: []].removeAll { DubSynthesizer.sameAudioTake($0, line) }
-                restoredDubAudio[line.id, default: []].append(line)
+                guard let source = sources[line.id], source != line else { continue }
+                func isSource(_ other: DubLine) -> Bool { other.audio == source.audio && DubSynthesizer.sameAudioTake(other, source) }
+                // Restored before: the older snapshots follow to the newest file.
+                var entries = restoredDubAudio[line.id, default: []].filter { !isSource($0.source) }
+                for index in entries.indices where isSource(entries[index].restored) { entries[index].restored = line }
+                restoredDubAudio[line.id] = entries + [(source, line)]
             }
             dubAudioGeneration += 1
             installingExactSnapshot = true

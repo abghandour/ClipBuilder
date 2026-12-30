@@ -1022,6 +1022,7 @@ extension Database {
                 line.audio = value.audio
                 line.duration = value.duration
                 line.takeID = value.takeID
+                line.pacing = value.pacing
                 return line
             }
             let json = String(decoding: try JSONEncoder().encode(document), as: UTF8.self)

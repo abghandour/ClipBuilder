@@ -112,13 +112,7 @@ nonisolated enum LipSyncTakes {
             var origin: String
         }
         var runs: [Run] = []
-        // Sped or slowed clips play their dub on the reel's clock, not the
-        // source's, and clips with strike highlights are drawn on the source:
-        // neither can read a take, so neither is paid for.
-        let clips = document.videoTrack.filter {
-            !$0.bumper && !$0.isCutaway && !$0.muted && $0.duration > 0
-                && abs($0.effectiveSpeed - 1) < 0.0005 && $0.strikeHighlights != true
-        }.sorted { $0.startTime < $1.startTime }
+        let clips = document.videoTrack.filter(readsTakes).sorted { $0.startTime < $1.startTime }
         let owners = Dictionary(clips.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
         for clip in clips {
             guard let path = sourcePath(clip), let start = clip.sourceStart, start.isFinite else { continue }
@@ -155,11 +149,55 @@ nonisolated enum LipSyncTakes {
         })
     }
 
+    /// Sped or slowed clips play their dub on the reel's clock, not the
+    /// source's, and clips with strike highlights are drawn on the source:
+    /// neither can read a take, so neither is paid for.
+    private static func readsTakes(_ clip: TimelineClip) -> Bool {
+        !clip.bumper && !clip.isCutaway && !clip.muted && clip.duration > 0
+            && abs(clip.effectiveSpeed - 1) < 0.0005 && clip.strikeHighlights != true
+    }
+
     /// What a paid line says and how; nil for one with no take behind it.
     static func identity(_ line: DubLine) -> String? {
         line.takeID.map {
             DubTake.digest([$0, line.takeSource?.text ?? "", line.text, line.voice, String(rounded(line.sourceStart)),
-                            String(rounded(line.sourceEnd)), String(line.rate)])
+                            String(rounded(line.sourceEnd)), String(line.rate)] + (line.pacing?.made.map { ["paced:" + $0.identity] } ?? []))
+        }
+    }
+
+    /// The document's lines, with the voices a take on this Mac was paid for:
+    /// a short line lip-synced before voices were paced stays as it was
+    /// where only the pacing would ask for a new take.
+    static func keepingPaid(_ document: TimelineDocument, places: [String: [String: LipSyncFaces.Place]] = [:],
+                            model: LipSync.Model, in takes: [Take], fingerprint: (String) -> String?,
+                            sourcePath: (TimelineClip) -> String?) -> [DubLine] {
+        let lines = document.dubLines ?? []
+        guard !takes.isEmpty, lines.contains(where: { $0.pacing?.made != nil }) else { return lines }
+        func isPaid(_ request: Request) -> Bool {
+            guard let print = fingerprint(request.sourcePath) else { return false }
+            let key = key(request, sourceFingerprint: print, model: model)
+            return covering(request, fingerprint: print, model: model, in: takes) != nil || takes.contains { $0.key == key }
+        }
+        var before = document
+        before.dubLines = lines.map(\.unpaced)
+        let earlier = requests(document: before, places: places, sourcePath: sourcePath)
+        var kept: [Request] = []
+        for request in requests(document: document, places: places, sourcePath: sourcePath) where !isPaid(request) {
+            guard let old = earlier.first(where: {
+                $0.sourcePath == request.sourcePath && $0.sourceStart == request.sourceStart && $0.sourceEnd == request.sourceEnd
+            }), isPaid(old) else { continue }
+            kept.append(request)
+        }
+        guard !kept.isEmpty else { return lines }
+        let owners = Dictionary(document.videoTrack.filter(readsTakes).map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+        return lines.map { line in
+            // Another clip may say the very same words; its own take decides there.
+            guard let owner = owners[line.clipUID], let path = sourcePath(owner), let spoken = identity(line) ?? line.audio else { return line }
+            let heard = (owner.sourceStart ?? line.sourceStart) + (line.start - owner.startTime) * owner.effectiveSpeed
+            return kept.contains { request in
+                request.sourcePath == path && heard >= request.sourceStart - 0.002 && heard < request.sourceEnd
+                    && request.cues.contains { $0.spoken == spoken }
+            } ? line.unpaced : line
         }
     }
 

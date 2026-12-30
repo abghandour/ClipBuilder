@@ -90,6 +90,24 @@ struct DubPreparationTests {
         #expect(second.tight && second.stretch == 1.15)
     }
 
+    /// Every line knows when its original speaks, found by its transcript row.
+    @Test func linesKnowWhenTheOriginalSpeaks() async throws {
+        let clip = Fixtures.timelineClip(sourceStart: 1, duration: 6)
+        let row = TranscriptRow(id: 1, videoID: 1, language: "pt-BR", isTranslation: true,
+            startTime: 1, endTime: 7, text: "Olá", originalText: nil, wordsJSON: nil, provider: nil, model: nil)
+        let words = [TranscriptWord(word: "Hello", start: 1, end: 2), TranscriptWord(word: "there", start: 4, end: 6)]
+        let original = TranscriptRow(id: 2, videoID: 1, language: "en", isTranslation: false,
+            startTime: 1, endTime: 7, text: "Hello there", originalText: nil,
+            wordsJSON: String(decoding: try JSONEncoder().encode(words), as: UTF8.self), provider: nil, model: nil)
+        let stub = SpeechStub(normal: 2, accelerated: 2)
+        func lines(_ originals: [UUID: [TranscriptRow]]) async throws -> [DubLine] {
+            try await DubPreparation.synthesize(document: Fixtures.timelineDocument(clips: [clip]), rows: [clip.uid: [row]], turns: [:],
+                settings: .init(language: "pt-BR"), speech: stub.speech, originals: originals).lines
+        }
+        #expect(try await lines([clip.uid: [original]]).first?.pacing == DubPacing(spoken: [0..<1, 3..<5]))
+        #expect(try await lines([:]).first?.pacing == nil)
+    }
+
     @Test func shortSpeechNeedsOnlyOneSynthesisAndOverlapStaysTight() async throws {
         let stub = SpeechStub(normal: 1, accelerated: 0.5)
         let result = try await DubPreparation.fit(line(), slot: 2, overlapping: true, speech: stub.speech)

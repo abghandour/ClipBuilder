@@ -1,6 +1,6 @@
 import Foundation
 
-/// The dub words of Nano's step 3: edited by hand or shortened to fit
+/// The dub words of Nano's step 3: edited by hand, shortened or lengthened to fit
 /// (`NanoDubWords`, `DubLineEdits`).
 extension AppStore {
     /// Opens a passage's words for editing. Words typed on another card are saved first.
@@ -39,7 +39,7 @@ extension AppStore {
         }
     }
 
-    // MARK: Shorten to Fit
+    // MARK: Shorten and Lengthen to Fit
 
     private func nanoShortenJobID(_ videoID: Int64, _ language: String, _ passage: UUID) -> String {
         "nano-shorten-\(videoID)-\(language)-\(passage)"
@@ -50,35 +50,41 @@ extension AppStore {
         return jobs.latest(.passageCheck, subjectID: nanoShortenJobID(id, language, passage))?.status == .running
     }
 
-    /// Asks the AI for shorter words for the lines that do not fit. Nothing
-    /// is bought; the result shows on the card, to edit or take back.
-    func nanoShortenWords(_ passage: UUID, language: String, lines: [NanoDubWords.Line]) {
-        let long = NanoDubWords.tooLong(lines)
+    /// Asks the AI for shorter words for the lines that do not fit, or fuller
+    /// ones for those over before the speaker is (`longer`). Nothing is bought; the result shows on the card, to edit or take back.
+    func nanoFitWords(_ passage: UUID, language: String, lines: [NanoDubWords.Line], longer: Bool) {
+        let long = longer ? NanoDubWords.tooShort(lines) : NanoDubWords.tooLong(lines)
         guard let video = nano.video, database != nil, !long.isEmpty, !nanoIsShortening(passage, language: language) else { return }
         let generation = profileGeneration, ai = ai
         let before = nano.lineEdits
-        nano.shortenProblems[passage] = nil
-        jobs.start(.passageCheck, title: "Shorten \(DubLanguageChoices.languageName(language)) words — \(video.filename)", project: activeProject,
+        let problem = NanoModel.shortenKey(passage, language: language)
+        nano.shortenProblems[problem] = nil
+        jobs.start(.passageCheck, title: "\(longer ? "Lengthen" : "Shorten") \(DubLanguageChoices.languageName(language)) words — \(video.filename)", project: activeProject,
                    profileGeneration: generation, subjectID: nanoShortenJobID(video.id, language, passage), reportsFailure: false) { [weak self] log in
             do {
-                let reply = try await ai.call(prompt: NanoDubWords.shortenPrompt(long, passage: lines.map(\.text).joined(separator: " "),
-                                                                                 language: language),
+                let whole = lines.map(\.text).joined(separator: " ")
+                let reply = try await ai.call(prompt: longer ? NanoDubWords.lengthenPrompt(long, passage: whole, language: language)
+                                                  : NanoDubWords.shortenPrompt(long, passage: whole, language: language),
                                               task: .translate, timeout: 120, maximumAttempts: 2, log: log)
-                guard let texts = NanoDubWords.shortened(reply.text, lines: long) else {
-                    throw AIError.unusableResponse("the AI found no shorter way to say it")
+                guard let texts = longer ? NanoDubWords.lengthened(reply.text, lines: long)
+                    : NanoDubWords.shortened(reply.text, lines: long) else {
+                    throw AIError.unusableResponse("the AI found no \(longer ? "fuller" : "shorter") way to say it")
                 }
                 guard let self, generation == self.profileGeneration else { return nil }
                 // Words typed meanwhile are newer.
                 let changes: [String: DubLineEdits.Edit?] = Dictionary(long.compactMap { line in
                     guard let text = texts[line.id], self.nano.lineEdits[line.id] == before[line.id] else { return nil }
-                    return (line.id, DubLineEdits.Edit(text: text, base: DubTakeCutter.normalized(line.base), shortened: true))
+                    return (line.id, DubLineEdits.Edit(text: text, base: DubTakeCutter.normalized(line.base),
+                                                      shortened: longer ? nil : true, lengthened: longer ? true : nil))
                 }, uniquingKeysWith: { first, _ in first })
                 self.nanoSaveLineEdits(changes)
-                log("Shortened \(changes.count) line\(changes.count == 1 ? "" : "s")")
+                log("\(longer ? "Lengthened" : "Shortened") \(changes.count) line\(changes.count == 1 ? "" : "s")")
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                if let self, generation == self.profileGeneration { self.nano.shortenProblems[passage] = error.userMessage }
+                if let self, generation == self.profileGeneration, self.nano.videoID == video.id {
+                    self.nano.shortenProblems[problem] = "Could not \(longer ? "lengthen" : "shorten"): \(error.userMessage)"
+                }
                 throw error
             }
             return nil

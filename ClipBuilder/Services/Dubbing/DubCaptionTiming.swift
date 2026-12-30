@@ -23,9 +23,10 @@ nonisolated enum DubCaptionTiming {
         // A partial take is cut where its first word starts; a whole one plays from the top.
         let origin = full ? 0 : spoken[range.lowerBound].lowerBound
         let pace = max(1, line.rate) * min(1.15, max(1, line.stretch))
+        // A paced voice says its phrases later than the take does.
+        func clock(_ time: Double) -> Double { (line.pacing?.made?.clock(max(0, time - origin))).map { $0 / min(1.15, max(1, line.stretch)) } ?? (time - origin) / pace }
         let words = zip(tokens, spoken[range]).map { token, span in
-            TranscriptWord(word: token, start: max(0, (span.lowerBound - origin) / pace),
-                           end: max(0, (span.upperBound - origin) / pace))
+            TranscriptWord(word: token, start: max(0, clock(span.lowerBound)), end: max(0, clock(span.upperBound)))
         }
         // A re-recorded take whose clock outlasts the audio is not this audio.
         guard let last = words.last, last.end <= line.duration + 0.25 else { return nil }

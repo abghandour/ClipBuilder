@@ -73,6 +73,9 @@ nonisolated struct DubLine: Codable, Sendable, Identifiable, Equatable {
     var wordsEdit: String?
     /// What its edit is kept under (`DubLineEdits.key`).
     var wordsKey: String?
+    /// When the original speaks inside this line, and how a voice shorter
+    /// than that was slowed and spread over it (`DubPacing`).
+    var pacing: DubPacing?
     /// Timeline extent is derived from the document, never persisted on a line.
     func timelineDuration(freezes: [Range<Double>]) -> Double {
         DubPauseRules.layout(self, freezes: freezes).end - start

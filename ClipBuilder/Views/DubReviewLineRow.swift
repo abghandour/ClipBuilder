@@ -19,7 +19,7 @@ struct DubReviewLineRow: View {
     /// How much the voice was sped up or slowed to fit the line's slot;
     /// nil when it plays at its natural pace.
     private var fitNote: String? {
-        let factor = line.rate * line.stretch
+        let factor = line.rate * line.stretch * (line.pacing?.made?.tempo ?? 1)
         guard abs(factor - 1) >= 0.01 else { return nil }
         let amount = factor.formatted(.number.precision(.fractionLength(2)))
         return factor > 1 ? "Sped up \(amount)× to fit" : "Slowed to \(amount)× to fit"

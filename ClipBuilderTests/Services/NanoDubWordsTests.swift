@@ -206,6 +206,39 @@ struct NanoDubWordsTests {
         #expect(NanoDubWords.shortened(#"{"texts": []}"#, lines: [one]) == nil)
     }
 
+    @Test func aDubOverTooSoonIsSaidMoreFully() {
+        let text = "I just want to be the best in my category"
+        var short = line("a", text, seconds: 6)
+        // How long the original speaks is not known: no opinion.
+        #expect(NanoDubWords.problem([short]) == nil && NanoDubWords.tooShort([short]).isEmpty)
+        short.spoken = DubPacing(spoken: [0..<5.5])
+        guard case .short(let left) = NanoDubWords.fit(text, in: 6, spoken: short.spoken) else { Issue.record("not short"); return }
+        #expect(left > 2 && left < 3.5)
+        #expect(NanoDubWords.problem([short]) == NanoDubWords.message(.short(left)))
+        #expect(NanoDubWords.tooShort([short]).map(\.id) == ["a"] && NanoDubWords.tooLong([short]).isEmpty)
+        // Slowing makes up for a little.
+        #expect(NanoDubWords.fit(text, in: 6, spoken: DubPacing(spoken: [0..<3.5])) == .fits)
+        // A pause of the original is filled by one of the dub, when it has one.
+        let paused = DubPacing(spoken: [0..<1.8, 4..<5.8])
+        #expect(NanoDubWords.fit(text, in: 6, spoken: paused) != .fits)
+        #expect(NanoDubWords.fit("I just want to be the best, in my category", in: 6, spoken: paused) == .fits)
+        #expect(NanoDubWords.wordGoal(short) > text.split(separator: " ").count)
+        #expect(NanoDubWords.wordGoal(short) <= NanoDubWords.wordLimit(short))
+        // Too long is said first.
+        let long = line("b", "I know that it is not, that a beer does not throw away a week", seconds: 1)
+        #expect(NanoDubWords.problem([short, long]) == NanoDubWords.problem([long]))
+        let fuller = "I just want to be the best fighter there is in my category"
+        #expect(NanoDubWords.lengthened(#"{"texts": ["\#(fuller)"]}"#, lines: [short]) == ["a": fuller])
+        // Not longer, or too long to say.
+        #expect(NanoDubWords.lengthened(#"{"texts": ["I want to be the best"]}"#, lines: [short]) == nil)
+        let endless = Array(repeating: fuller, count: 4).joined(separator: " ")
+        #expect(NanoDubWords.lengthened(#"{"texts": ["\#(endless)"]}"#, lines: [short]) == nil)
+        // One of two is better than none.
+        var other = short
+        other.id = "c"
+        #expect(NanoDubWords.lengthened(#"{"texts": ["Me", "\#(fuller)"]}"#, lines: [short, other]) == ["c": fuller])
+    }
+
     @Test func onlyChangedLinesAreSaved() {
         var draft = NanoWordsDraft(passage: UUID(), language: "en-US", file: URL(fileURLWithPath: "/tmp/none.json"), lines: [line("a", "One", seconds: 3), line("b", "Two", seconds: 3)])
         #expect(draft.changes.isEmpty && draft.isComplete)

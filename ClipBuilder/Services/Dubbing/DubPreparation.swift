@@ -151,7 +151,7 @@ nonisolated enum DubPreparation {
         let genders = Dictionary(uniqueKeysWithValues: people.map { ($0.key, DubVoiceGender.inferred(from: $0.descriptor)) })
         var prepared = try await synthesize(document: document, rows: rows, turns: turns,
                                              settings: settings, speech: speech, genders: genders, database: database,
-                                             phrases: phrases, log: log)
+                                             phrases: phrases, originals: originals, log: log)
         prepared.speakerNames = Dictionary(uniqueKeysWithValues: people.map { ($0.key, $0.displayName) })
         prepared.speakerChoices = choices
         prepared.settings.ownSpeechClips = ownSpeechClips.isEmpty ? nil : ownSpeechClips
@@ -222,8 +222,10 @@ nonisolated enum DubPreparation {
                            turns: [UUID: [SpeakerTurn]], settings: DubSettings, speech: Speech = .mac,
                            genders: [String: DubVoiceGender] = [:], database: Database? = nil,
                            preview: Bool = false, phrases: DubClipPhrases.Found = [:],
+                           originals: [UUID: [TranscriptRow]] = [:],
                            log: @escaping @Sendable (String) -> Void = { _ in }) async throws -> Prepared {
         var lines = DubPlanning.lines(document: document, rows: rows, turns: turns, settings: settings, phrases: phrases)
+        lines = DubPacing.planned(lines, document: document, originals: originals)
         if let database {
             lines = try await DubTakeStore.applyingReviews(lines, database: database)
         }
@@ -288,11 +290,12 @@ nonisolated enum DubPreparation {
         result.rate = 1
         result.takeID = nil
         result.draft = nil
+        result.pacing?.made = nil
         let take: (line: DubLine, url: URL)?
         if let database, ElevenLabsVoices.isElevenLabs(line.voice) {
             take = try await takeStore.audio(for: line, database: database, directory: directory, reuseOnly: preview)
         } else { take = nil }
-        if let take { result = take.line; result.rate = 1; result.draft = nil }
+        if let take { result = take.line; result.rate = 1; result.draft = nil; result.pacing?.made = nil }
         // A line with no take can still have its final audio cached (a
         // fragment spoken before takes could cut it): that is free, a draft is not.
         var isDraft = preview && ElevenLabsVoices.isElevenLabs(line.voice) && take == nil
@@ -313,10 +316,29 @@ nonisolated enum DubPreparation {
             duration = try await speech.duration(url)
         }
         try Task.checkCancellation()
+        // Shorter than the original speaks: slowed a little, its phrases where
+        // the original's are. A voice that cannot be paced plays as it is.
+        var isPaced = false
+        if result.rate == 1, duration <= slot, let pacing = result.pacing, pacing.span <= slot + 0.05 {
+            do {
+                if let paced = try await DubPacing.render(url, pacing, in: directory) {
+                    duration = try DubSynthesizer.fileDuration(of: paced.url)
+                    isPaced = true
+                    url = paced.url
+                    result.pacing = paced.pacing
+                }
+            } catch {
+                if error is CancellationError { throw error }
+                try Task.checkCancellation()
+                ErrorLog.record("Dub", "Could not pace a short line: \(error.localizedDescription)")
+            }
+        }
         guard duration.isFinite, duration > 0 else { throw ScriptError.invalid("The Mac voice returned an empty dub line.") }
-        result.stretch = min(1.15, max(1, duration / max(0.001, slot)))
+        // A paced voice ends with the original, give or take FFmpeg's rounding:
+        // never a reason to speed it up again.
+        result.stretch = isPaced ? 1 : min(1.15, max(1, duration / max(0.001, slot)))
         result.duration = duration / result.stretch
-        result.tight = overlapping || result.duration > slot + 1e-9
+        result.tight = overlapping || (!isPaced && result.duration > slot + 1e-9)
         result.audio = url.lastPathComponent
         return result
     }
@@ -352,6 +374,12 @@ nonisolated enum DubPreparation {
         if let database {
             do { lines = try await attachingSources(lines, document: document, settings: settings, database: database) }
             catch { ErrorLog.record("Dub", "Could not resolve earlier dub rows: \(error.localizedDescription)") }
+        }
+        // A clip sped up or slowed since: its original speaks at other times.
+        lines = lines.map { line in
+            var line = line
+            line.pacing = line.pacing?.at(speed: playbackClip(for: line, document: document)?.effectiveSpeed ?? 1)
+            return line
         }
         // Reconstruct planned spans from source times, never from synthesized durations.
         let freezes = DubFreezes.intervals(in: document)
