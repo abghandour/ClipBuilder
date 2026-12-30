@@ -10,6 +10,8 @@ struct NanoCutStrip: View {
     /// Which of the strip's states is on.
     private enum Kind {
         case passage(NanoClip, number: Int)
+        /// Words dragged over in a dub's tab, for one of its passages or none.
+        case dubWords(Int?)
         /// Words of a passage already in the reel.
         case reelWords
         case newWords
@@ -22,13 +24,16 @@ struct NanoCutStrip: View {
                 // The length while dragging, to aim for the reel's.
                 Text(measure(range)).font(.callout.monospacedDigit())
                     .frame(maxWidth: .infinity, alignment: .leading)
+            } else if let range = nano.wordRange, nano.language != nil {
+                cut(range, .dubWords(store.nanoPassage(for: range).flatMap { nano.draft.number(of: $0.id) }))
             } else if let range = nano.wordRange {
                 cut(range, NanoBRollRules.passage(holding: range, in: nano.draft.clips) != nil ? .reelWords : .newWords)
             } else if let clip = nano.selectedClip, let number = nano.draft.number(of: clip.id) {
                 // The handle being dragged, before it is let go.
                 cut(nano.trimRange ?? clip.range, .passage(clip, number: number))
             } else {
-                Text("Drag across words to add a passage. Double-click selects a sentence, the margin a whole turn, Shift-click extends.")
+                Text(nano.language.map { "Click a passage to move its ends in the \(DubLanguageChoices.languageName($0)) version. Passages are added in the original's tab." }
+                     ?? "Drag across words to add a passage. Double-click selects a sentence, the margin a whole turn, Shift-click extends.")
                     .font(.caption).foregroundStyle(.secondary).truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -165,6 +170,24 @@ struct NanoCutStrip: View {
     @ViewBuilder
     private func actions(_ range: ClosedRange<Double>, _ kind: Kind, labels: Bool) -> some View {
         switch kind {
+        case .passage(let clip, _) where store.nano.language != nil:
+            if let language = store.nano.language.map(DubLanguageChoices.languageName),
+               let passage = store.nano.reading(store.nano.language).entries.first(where: { $0.id == clip.id })?.passage {
+                Text("\(language) only").font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                if passage.state == .custom || passage.state == .suggested {
+                    action("Match Original", "arrow.uturn.backward", labels: labels) { store.nanoChoose(.matchOriginal, passage: clip.id) }
+                        .help("Start and end where the original does")
+                }
+            }
+        case .dubWords(let number):
+            if let number {
+                action("Use for Passage \(number)", "checkmark", labels: labels) { store.nanoUseWords(range) }
+                    .buttonStyle(.borderedProminent)
+                    .help("Passage \(number) plays exactly these words in this language (Return)")
+            } else {
+                Text("Not in a passage").font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                    .help("Add passages in the original's tab; a dub has the same ones")
+            }
         case .passage(let clip, let number):
             action("Remove", "xmark", labels: labels) { store.nanoChangePassage(clip.id, .remove) }
                 .help("Take passage \(number) out of the reel. Undo brings it back.")

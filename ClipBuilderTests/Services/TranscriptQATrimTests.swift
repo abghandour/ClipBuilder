@@ -39,6 +39,15 @@ struct TranscriptQATrimTests {
         #expect(TranscriptQATrim.stepped(range, by: .wordAfter, words: words, limits: 0.0...9.5) == 3.0...9.5)
     }
 
+    /// "porque eu": a 0.04 s word at the edge kept the step on itself.
+    @Test func aStepPassesAWordTooShortToMoveTheEdge() {
+        let words = [word(1, 1.5), word(1.6, 1.94), word(1.94, 1.98), word(2, 2.5), word(2.5, 2.54), word(2.54, 3)]
+        let limits = 0.0...10.0
+        #expect(TranscriptQATrim.stepped(1.0...1.98, by: .dropLastWord, words: words, limits: limits) == 1.0...1.5)
+        #expect(TranscriptQATrim.stepped(2.5...3.0, by: .dropFirstWord, words: words, limits: limits) == nil)
+        #expect(TranscriptQATrim.stepped(1.94...3.0, by: .dropFirstWord, words: words, limits: limits) == 2.0...3.0)
+    }
+
     @Test func stepsAndNudgesShrinkARangeShorterThanTheMinimum() {
         // A click selects one word, so a range can be well under 1 s. The
         // shrink moves must shrink it, not pad it back out to a second.

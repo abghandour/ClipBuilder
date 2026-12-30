@@ -97,6 +97,16 @@ nonisolated enum WizardSelectionRules {
                 resolved.clips[index].areaClips[area].sceneID = source.id
             }
         }
+        // A dub's own clips are cut from the same scenes, at times of their own.
+        resolved.languageClips = try? plan.languageClips?.mapValues { clips in
+            try clips.map { clip in
+                guard let scene = matches[clip.sceneID] else { throw CocoaError(.coderValueNotFound) }
+                var clip = clip
+                clip.sceneID = scene.id
+                return clip
+            }
+        }
+        if plan.languageClips != nil, resolved.languageClips == nil { return nil }
         resolved.footage = nil
         return snapshot(resolved, scenes: Array(matches.values))
     }

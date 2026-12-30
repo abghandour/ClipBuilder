@@ -203,7 +203,8 @@ nonisolated struct WizardOptions: Codable, Sendable {
         LanguageTarget.cleaned(dubLanguages ?? [dubLanguage].compactMap { $0 })
     }
     /// Set on every language's copy when the run renders any dub, so the
-    /// original cuts and pauses like its dubs and the versions match. Not saved.
+    /// original skips filler cuts and pauses like its dubs. A dub's clips may
+    /// still end later or earlier, on whole sentences (`DubClipExtension`). Not saved.
     var runIncludesDub = false
     /// This render is a dub, or a language version of a run with one.
     var dubbedRun: Bool {
@@ -665,6 +666,24 @@ nonisolated struct WizardPlan: Codable, Sendable {
     var framingProvenance: AIProvenance? = nil
     /// The provider/model that wrote this plan (after any failover).
     var provenance: AIProvenance? = nil
+    /// A dub's own clips by language (`NanoLanguagePick.key`), checked by the
+    /// user in Nano: that version plays exactly these. A language not here
+    /// plays `clips`, its ends moved to whole sentences.
+    var languageClips: [String: [WizardPlanClip]]? = nil
+
+    /// The clips the user checked for a version; nil when none were.
+    func ownClips(_ target: LanguageTarget) -> [WizardPlanClip]? {
+        target.isDub ? languageClips?[NanoLanguagePick.key(target)] : nil
+    }
+
+    /// This plan as `target` plays it.
+    func version(_ target: LanguageTarget) -> WizardPlan {
+        guard let own = ownClips(target) else { return self }
+        var plan = self
+        plan.clips = own
+        plan.transitions = Array(transitions.prefix(max(0, own.count - 1)))
+        return plan
+    }
 
     /// A filesystem-safe slug: lowercase ASCII letters/digits joined by
     /// single hyphens, capped at 60 characters; nil when nothing survives.
@@ -3291,12 +3310,15 @@ actor WizardEngine {
             // Tag text and caption translation read the same plan and wait on
             // separate model calls: they run side by side.
             let preparing = plan
-            // Every language's captions, once per caption language.
+            // Every language's captions, once per caption language, over the
+            // clips that version plays.
             var captionLanguages = Set<String>()
-            let translating = targetOptions.filter { captionLanguages.insert($0.effectiveCaptionLanguage ?? "").inserted }
+            let translating = zip(targets, targetOptions).filter {
+                preparing.ownClips($0) != nil || captionLanguages.insert($1.effectiveCaptionLanguage ?? "").inserted
+            }
             async let translated: Void = WizardTiming.measure("caption translation", emit: emit, minimumSeconds: 0.05) {
-                for languageOptions in translating {
-                    try await self.prepareCaptionTranslations(plan: preparing, options: languageOptions, sceneMap: sceneMap,
+                for (target, languageOptions) in translating {
+                    try await self.prepareCaptionTranslations(plan: preparing.version(target), options: languageOptions, sceneMap: sceneMap,
                                                               database: database, emit: emit)
                 }
             }
@@ -3378,9 +3400,10 @@ actor WizardEngine {
                 emit("Preparing the editable timeline...")
                 let scratch = try await render.makeScratchDirectory()
                 defer { try? FileManager.default.removeItem(at: scratch) }
-                var prepared = try await prepareAssembly(plan: plan, options: options, profile: profile,
-                    database: database, sceneMap: sceneMap, brollCache: &brollCache, batchID: batchID,
-                    scratch: scratch, reviewsDub: false, pauseEligibility: pauseEligibility, share: &share, emit: emit)
+                if let first = targets.first { plan = plan.version(first) }
+                var prepared = try await prepareLanguage(plan: &plan, name: targets.first?.label ?? "Dub", options: options,
+                    profile: profile, database: database, sceneMap: sceneMap, brollCache: &brollCache, batchID: batchID,
+                    scratch: scratch, pauseEligibility: pauseEligibility, share: &share, emit: emit)
                 do {
                     try await materializeCards(prepared)
                     try await clearOverlayOverlaps(&prepared, voice: nil, options: options, database: database,
@@ -3426,7 +3449,10 @@ actor WizardEngine {
                 }
                 try await RenderContext.$transitions.withValue(editing.transitions) {
                 try await RenderContext.$settings.withValue(lead.options.renderSettings) {
-                    try await self.finishReel(result: lead.result, plan: plan, selection: selection, takeID: takeID,
+                    // The critique reads the clips this version really plays.
+                    var leadPlan = plan
+                    leadPlan.clips = lead.clips
+                    try await self.finishReel(result: lead.result, plan: leadPlan, selection: selection, takeID: takeID,
                                               options: lead.options, profile: profile, database: database,
                                               scenes: scenes, sceneMap: sceneMap, music: music, people: people,
                                               fightResearch: fightResearch,
@@ -4538,6 +4564,8 @@ actor WizardEngine {
         var target: LanguageTarget
         var options: WizardOptions
         var result: AssemblyResult
+        /// The clips this version plays: a dub's may differ from the plan's.
+        var clips: [WizardPlanClip]
     }
 
     /// A language version prepared and waiting for its render.
@@ -4546,6 +4574,7 @@ actor WizardEngine {
         var options: WizardOptions
         var assembly: PreparedAssembly
         var scratch: URL
+        var clips: [WizardPlanClip]
 
         func discard() {
             try? FileManager.default.removeItem(at: assembly.cards)
@@ -4629,7 +4658,7 @@ actor WizardEngine {
             // The headline card in a dub says it in the dub's language: the
             // words the user reviewed in Nano's Title section, else translated
             // once. The file keeps the original's name.
-            var languagePlan = plan
+            var languagePlan = plan.version(target)
             if let code = target.dubLanguage, languageOptions.includeHeadline, DubOverlayTranslation.translates(base),
                let headline = plan.headline, !headline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let translated: [String]
@@ -4646,9 +4675,9 @@ actor WizardEngine {
             do { scratch = try await render.makeScratchDirectory() } catch { discardAll(); throw error }
             let assembly: PreparedAssembly
             do {
-                assembly = try await prepareAssembly(plan: languagePlan, options: languageOptions, profile: profile, database: database,
-                    sceneMap: sceneMap, brollCache: &brollCache, batchID: batchID, scratch: scratch, reviewsDub: false,
-                    pauseEligibility: pauseEligibility, share: &share, emit: emit)
+                assembly = try await prepareLanguage(plan: &languagePlan, name: name(target), options: languageOptions,
+                    profile: profile, database: database, sceneMap: sceneMap, brollCache: &brollCache, batchID: batchID,
+                    scratch: scratch, pauseEligibility: pauseEligibility, share: &share, emit: emit)
             } catch {
                 try? FileManager.default.removeItem(at: scratch)
                 if !several || error is CancellationError || Task.isCancelled { discardAll(); throw error }
@@ -4656,7 +4685,8 @@ actor WizardEngine {
                 failures.append(error)
                 continue
             }
-            let item = PreparedLanguage(target: target, options: languageOptions, assembly: assembly, scratch: scratch)
+            let item = PreparedLanguage(target: target, options: languageOptions, assembly: assembly, scratch: scratch,
+                                        clips: languagePlan.clips)
             do {
                 if let probe = Self.preparedDocumentProbe { try await probe(assembly.document) }
                 if let probe = Self.preparedCutsProbe { try await probe(assembly.cutDocuments) }
@@ -4702,6 +4732,16 @@ actor WizardEngine {
         for item in prepared {
             pending.removeFirst()
             let position = targets.firstIndex(of: item.target) ?? 0
+            // Never another language's speech, and nothing paid for it.
+            if let code = item.target.dubLanguage,
+               let problem = DubVersionCheck.problem(item.assembly.document, language: code, passages: plan.ownClips(item.target)) {
+                item.discard()
+                let error = AIError.unusableResponse("\(problem). It was not made, and nothing was sent for lip sync.")
+                emit("\(name(item.target)): stopped. \(error.userMessage)")
+                guard several else { throw error }
+                failures.append(error)
+                continue
+            }
             if several { emit(LanguageTarget.statusLine(index: position, count: targets.count, target: item.target,
                                                         nativeName: nativeCode.map(DubLanguageChoices.languageName))) }
             do {
@@ -4710,7 +4750,7 @@ actor WizardEngine {
                     sceneMap: sceneMap, batchID: batchID, selectionTakeID: selectionTakeID, scratch: item.scratch,
                     language: LanguageOutput(code: groupID == nil ? nil : (item.target.dubLanguage ?? nativeCode), groupID: groupID),
                     emit: emit)
-                renders.append(LanguageRender(target: item.target, options: item.options, result: result))
+                renders.append(LanguageRender(target: item.target, options: item.options, result: result, clips: item.clips))
             } catch {
                 if !several || error is CancellationError || Task.isCancelled {
                     pending.forEach { $0.discard() }
@@ -4728,6 +4768,73 @@ actor WizardEngine {
             emit("Made \(renders.count) of \(targets.count) languages.")
         }
         return renders
+    }
+
+    /// One language version prepared. A dub first moves its clips' ends to
+    /// whole sentences (`DubClipExtension`); when its last line still
+    /// outlasts the reel, the quiet after the last clip is added and it is
+    /// prepared once more (its voices are already on disk).
+    private func prepareLanguage(plan: inout WizardPlan, name: String, options: WizardOptions, profile: BrandProfile,
+                                 database: Database, sceneMap: [Int64: SceneRecord],
+                                 brollCache: inout WizardPodcastBRoll.Cache, batchID: String?, scratch: URL,
+                                 pauseEligibility: WizardStrikePauses.Eligibility?, share: inout LanguageShare,
+                                 emit: @escaping @Sendable (String) -> Void) async throws -> PreparedAssembly {
+        func prepare(_ plan: WizardPlan) async throws -> PreparedAssembly {
+            // The pause plan times every clip, so it plays the same clips.
+            var eligibility = pauseEligibility
+            if eligibility?.plan.clips.count == plan.clips.count || plan.languageClips != nil {
+                eligibility?.plan.clips = plan.clips
+                let joins = eligibility?.plan.transitions ?? []
+                eligibility?.plan.transitions = Array(joins.prefix(max(0, plan.clips.count - 1)))
+            }
+            return try await prepareAssembly(plan: plan, options: options, profile: profile, database: database,
+                sceneMap: sceneMap, brollCache: &brollCache, batchID: batchID, scratch: scratch, reviewsDub: false,
+                pauseEligibility: eligibility, share: &share, emit: emit)
+        }
+        guard let language = options.dubLanguage, !language.isEmpty else { return try await prepare(plan) }
+        // Passages the user checked play as they are.
+        if plan.ownClips(.dub(language)) != nil {
+            share.contentBoxes = nil
+            defer { share.contentBoxes = nil }
+            return try await prepare(plan)
+        }
+        let sceneVideo = sceneMap.mapValues(\.videoID)
+        var originals: [Int64: [TranscriptRow]] = [:]
+        for videoID in Set(plan.clips.compactMap { sceneVideo[$0.sceneID] }) {
+            // A video already spoken in this language keeps its own speech and cuts.
+            let rows = try await database.fetchTranscripts(videoID: videoID).filter { !$0.isTranslation }
+            if let spoken = rows.first?.language, !SameLanguageTranslations.isSame(language, spoken: spoken) { originals[videoID] = rows }
+        }
+        let whole = DubClipExtension.wholeSentences(plan, sceneVideo: sceneVideo, originals: originals)
+        var added = whole.seconds, changed = whole.clips > 0
+        if changed {
+            plan = whole.plan
+            share.contentBoxes = nil
+            emit(DubClipExtension.message(whole, language: name))
+            // Captions of the added words; the dub's own lines are ensured with its voices.
+            try await prepareCaptionTranslations(plan: plan, options: options, sceneMap: sceneMap, database: database, emit: emit)
+        }
+        var assembly = try await prepare(plan)
+        let ends = assembly.dubPrepared?.lines.map { $0.start + $0.duration }.max() ?? 0
+        if ends > assembly.totalDuration + 0.1 {
+            let lengths = Dictionary(try await database.fetchVideos().map { ($0.id, $0.duration) }, uniquingKeysWith: { first, _ in first })
+            let room = DubClipExtension.room(ends - assembly.totalDuration + 0.1, after: plan, sceneVideo: sceneVideo,
+                                             originals: originals, videoSeconds: lengths)
+            if room.clips > 0 {
+                emit("\(name): \(room.seconds.formatted(.number.precision(.fractionLength(1)))) s added for the last line")
+                try? FileManager.default.removeItem(at: assembly.cards)
+                plan = room.plan
+                added += room.seconds
+                changed = true
+                assembly = try await prepare(plan)
+            }
+        }
+        if changed {
+            assembly.dubPrepared?.addedSeconds = added
+            // The next language detects the bars over its own clips.
+            share.contentBoxes = nil
+        }
+        return assembly
     }
 
     /// The spoken language of the reel's first source that has one, short
@@ -4782,7 +4889,9 @@ actor WizardEngine {
                                     signals: .init(), people: people, fightResearch: fightResearch)
         for sibling in siblings {
             try Task.checkCancellation()
-            writeRunReport(for: sibling.result, profile: profile, options: sibling.options, inputs: inputs, plan: plan,
+            var siblingPlan = plan
+            siblingPlan.clips = sibling.clips
+            writeRunReport(for: sibling.result, profile: profile, options: sibling.options, inputs: inputs, plan: siblingPlan,
                 planPrompt: "Saved selection\(takeID.map { " · take:\($0)" } ?? "") · \(sibling.target.label)",
                 planResponse: String(decoding: try JSONEncoder().encode(selection), as: UTF8.self),
                 planAttribution: (plan.provenance?.provider ?? "unknown", plan.provenance?.model),

@@ -4,28 +4,38 @@ import Foundation
 /// cannot borrow another video's transcript. Callers resolve scene-only clips'
 /// sourceStart/sourceEnd before planning, just as the renderer does.
 nonisolated enum DubPlanning {
+    /// The source range whose speech a clip plays; nil for a clip the dub skips.
+    static func spokenRange(_ clip: TimelineClip, in document: TimelineDocument) -> Range<Double>? {
+        guard clip.hold != true, !clip.muted, !clip.bumper, !clip.isCutaway, clip.duration > 0,
+              !(document.trackSettings.indices.contains(clip.track) && document.trackSettings[clip.track].muted)
+        else { return nil }
+        let speed = clip.speed ?? 1
+        guard speed.isFinite, speed > 0, let start = clip.sourceStart, start.isFinite else { return nil }
+        let end = min(clip.sourceEnd ?? (start + clip.duration * speed), start + clip.duration * speed)
+        return end > start ? start..<end : nil
+    }
+
+    /// `phrases` are the lines a clip cuts (`DubClipPhrases`), with the words to say.
     static func lines(document: TimelineDocument, rows: [UUID: [TranscriptRow]],
-                      turns: [UUID: [SpeakerTurn]], settings: DubSettings) -> [DubLine] {
+                      turns: [UUID: [SpeakerTurn]], settings: DubSettings,
+                      phrases: DubClipPhrases.Found = [:]) -> [DubLine] {
         let freezes = DubFreezes.intervals(in: document)
         var result: [DubLine] = []
         for clip in document.videoTrack {
-            guard clip.hold != true, !clip.muted, !clip.bumper, !clip.isCutaway, clip.duration > 0,
-                  !(document.trackSettings.indices.contains(clip.track) && document.trackSettings[clip.track].muted)
-            else { continue }
-            let speed = clip.speed ?? 1
-            guard speed.isFinite, speed > 0, let sourceStart = clip.sourceStart else { continue }
-            let sourceEnd = min(clip.sourceEnd ?? (sourceStart + clip.duration * speed),
-                                sourceStart + clip.duration * speed)
+            guard let range = spokenRange(clip, in: document) else { continue }
+            let speed = clip.speed ?? 1, sourceStart = range.lowerBound, sourceEnd = range.upperBound
             for row in rows[clip.uid] ?? [] where row.isTranslation && row.language == settings.language {
                 let start = max(sourceStart, row.startTime), end = min(sourceEnd, row.endTime)
                 let span = row.endTime - row.startTime
-                // A row barely inside a clip edge is dropped. A clip that sits
+                let phrase = phrases[clip.uid]?[row.id]
+                // With no word times to go by, a row barely inside a clip
+                // edge is dropped. A clip that sits
                 // inside one long row (a transcript pick of a few words) keeps
                 // the row: it covers most of the clip, so it is the clip's speech.
                 guard span > 0, end > start,
-                      (end - start) / span >= 0.4 - 1e-9
+                      phrase != nil || (end - start) / span >= 0.4 - 1e-9
                         || (end - start) / (sourceEnd - sourceStart) >= 0.5 - 1e-9 else { continue }
-                let text = trimmedText(row, start: start, end: end)
+                let text = phrase?.text ?? trimmedText(row, start: start, end: end)
                 guard !text.isEmpty else { continue }
                 let speaker: String
                 switch row.speaker {
@@ -43,7 +53,7 @@ nonisolated enum DubPlanning {
                     start: clip.startTime + (start - sourceStart) / speed, duration: (end - start) / speed,
                     takeSource: DubTakeSource(videoID: row.videoID, transcriptionKey: row.transcriptionKey ?? "",
                         rowStart: row.startTime, rowEnd: row.endTime, language: row.language, text: row.text, wordsJSON: row.wordsJSON),
-                    plannedText: text, plannedSpeaker: speaker))
+                    plannedText: text, plannedSpeaker: speaker, cut: phrase?.cut))
             }
         }
         // Stable input order breaks ties; overlapping speakers keep both lines.

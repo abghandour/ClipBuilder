@@ -1047,6 +1047,10 @@ actor Database {
         if try !connection.columnNames(of: "neo_reels").contains("skipped_languages") {
             try connection.execute("ALTER TABLE neo_reels ADD COLUMN skipped_languages TEXT")
         }
+        // Nano: added dub languages and each dub's own passages (NanoReelLanguages). Never synced.
+        if try !connection.columnNames(of: "neo_reels").contains("languages_json") {
+            try connection.execute("ALTER TABLE neo_reels ADD COLUMN languages_json TEXT")
+        }
         if try !connection.columnNames(of: "fight_correction_originals").contains("siblings_json") {
             try connection.execute("ALTER TABLE fight_correction_originals ADD COLUMN siblings_json TEXT")
         }

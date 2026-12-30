@@ -24,6 +24,11 @@ struct DubLineInspector: View {
                 Label("Tight", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange).lineLimit(1).fixedSize()
             }
+            if let cut = line.cut, cut.isCut, cut.midSentence {
+                Label("Cut by the clip", systemImage: "scissors")
+                    .foregroundStyle(.orange).lineLimit(1).fixedSize()
+                    .help("Heard in the clip: \(cut.heard)\n\nWhole sentence: \(cut.sentence)")
+            }
             if !block.prepared { Text("Not prepared").font(.caption).foregroundStyle(.secondary) }
             ViewThatFits(in: .horizontal) {
                 HStack { controls }

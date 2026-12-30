@@ -52,6 +52,9 @@ nonisolated enum DubPreparation {
         var speakerChoices: [String] = []
         /// Speaker key → gender from the person's descriptor; voices must match it.
         var speakerGenders: [String: DubVoiceGender] = [:]
+        /// How much longer this language's version is than the original, to
+        /// keep whole sentences; nil when its clips are the original's.
+        var addedSeconds: Double? = nil
     }
 
     static func resolvedDocument(_ document: TimelineDocument, scenes: [SceneRecord]) -> TimelineDocument {
@@ -103,6 +106,7 @@ nonisolated enum DubPreparation {
         }
         var rows: [UUID: [TranscriptRow]] = [:]
         var turns: [UUID: [SpeakerTurn]] = [:]
+        var originals: [UUID: [TranscriptRow]] = [:]
         var choices: [String] = []
         var alreadySpoken: [String] = []
         var ownSpeechClips: [String] = []
@@ -128,16 +132,23 @@ nonisolated enum DubPreparation {
             let roster = try await database.fetchVideoPeople(videoID: videoID)
             for person in roster where !person.key.isEmpty && !choices.contains(person.key) { choices.append(person.key) }
             let speakers = DubPlanning.namingTurns(try await database.fetchSpeakerTurns(videoID: videoID), roster: roster)
-            for clip in clips { rows[clip.uid] = translated; turns[clip.uid] = speakers }
+            let spoken = try await database.fetchTranscripts(videoID: videoID).filter { !$0.isTranslation }
+            for clip in clips { rows[clip.uid] = translated; turns[clip.uid] = speakers; originals[clip.uid] = spoken }
         }
         if rows.isEmpty, !alreadySpoken.isEmpty {
             throw ScriptError.invalid("Nothing to dub: \(alreadySpoken.joined(separator: ", ")) "
                 + (alreadySpoken.count == 1 ? "is" : "are") + " already spoken in \(settings.language).")
         }
+        // Before any voice is bought: a sentence its clip cuts is said as the words heard.
+        let phrases = try await DubClipPhrases.translated(
+            DubClipPhrases.find(document: document, rows: rows, originals: originals, language: settings.language),
+            language: settings.language, file: DubClipPhrases.file(database: database.path), ai: ai,
+            onDevice: onDevice, log: log)
         let people = try await database.fetchPeople()
         let genders = Dictionary(uniqueKeysWithValues: people.map { ($0.key, DubVoiceGender.inferred(from: $0.descriptor)) })
         var prepared = try await synthesize(document: document, rows: rows, turns: turns,
-                                             settings: settings, speech: speech, genders: genders, database: database, log: log)
+                                             settings: settings, speech: speech, genders: genders, database: database,
+                                             phrases: phrases, log: log)
         prepared.speakerNames = Dictionary(uniqueKeysWithValues: people.map { ($0.key, $0.displayName) })
         prepared.speakerChoices = choices
         prepared.settings.ownSpeechClips = ownSpeechClips.isEmpty ? nil : ownSpeechClips
@@ -207,9 +218,9 @@ nonisolated enum DubPreparation {
     static func synthesize(document: TimelineDocument, rows: [UUID: [TranscriptRow]],
                            turns: [UUID: [SpeakerTurn]], settings: DubSettings, speech: Speech = .mac,
                            genders: [String: DubVoiceGender] = [:], database: Database? = nil,
-                           preview: Bool = false,
+                           preview: Bool = false, phrases: DubClipPhrases.Found = [:],
                            log: @escaping @Sendable (String) -> Void = { _ in }) async throws -> Prepared {
-        var lines = DubPlanning.lines(document: document, rows: rows, turns: turns, settings: settings)
+        var lines = DubPlanning.lines(document: document, rows: rows, turns: turns, settings: settings, phrases: phrases)
         if let database {
             lines = try await DubTakeStore.applyingReviews(lines, database: database)
         }

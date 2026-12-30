@@ -41,6 +41,7 @@ extension AppStore {
                 nano.step = .video
                 // Languages switched off are the left project's reels'.
                 nano.skippedLanguages = [:]
+                nano.addedLanguages = [:]
                 let key = NanoSettings.videoKey(profileName: activeProfile.profileName, projectID: projectID)
                 let path = UserDefaults.standard.string(forKey: key)
                 // Another project: whatever was open belongs to the one left,
@@ -91,6 +92,8 @@ extension AppStore {
         nano.previewClipID = nil
         nano.previewTime = nil
         nano.suggestError = nil
+        nano.language = nil
+        nano.checkProblems = [:]
         nano.customLength = nil
         nano.draftIsNew = false
         // The headline and the overlay's words are this reel's, not the next
@@ -143,8 +146,16 @@ extension AppStore {
                 let clips = try await database.nanoDraft(projectID: projectID, videoID: video.id)
                 let skipped = try await database.nanoSkippedLanguages(projectID: projectID, videoID: video.id)
                 guard current() else { return }
+                let languages = try await database.nanoReelLanguages(projectID: projectID, videoID: video.id)
+                let notes = await Task.detached { [file = NanoPassageCheck.file(database: database.path)] in
+                    NanoPassageCheck.load(file)
+                }.value
+                guard current() else { return }
                 nano.skippedLanguages[video.id] = skipped
-                nano.draft = NanoDraft(clips: clips ?? [])
+                nano.addedLanguages[video.id] = languages.added
+                // A check that finished while the file was read knows more.
+                nano.passageNotes.merge(notes) { current, _ in current }
+                nano.draft = NanoDraft(clips: clips ?? [], edits: languages.edits)
                 nano.draftKey = key
                 nano.draftIsNew = clips == nil
                 // A Talking Head video never drafted starts as its whole clip
@@ -165,12 +176,18 @@ extension AppStore {
                 let labels = rows.reduce(into: [Int64: String]()) { labels, row in
                     labels[row.id] = TranscriptSpeakers.label(for: row, turns: turns, roster: speakers.roster, people: people)
                 }
-                return NanoModel.Content(rows: rows, labels: labels, roster: speakers.roster,
-                    transcript: .init(.init(rows: rows, labels: labels, videoID: video.id,
-                                            speakerSpans: TranscriptSpeakers.spans(turns: turns, roster: speakers.roster)),
-                                      lineWords: TranscriptWordLayout.denseLineWords),
+                let transcript = TranscriptQATrim.Transcript(
+                    .init(rows: rows, labels: labels, videoID: video.id,
+                          speakerSpans: TranscriptSpeakers.spans(turns: turns, roster: speakers.roster)),
+                    lineWords: TranscriptWordLayout.denseLineWords)
+                let translated = TranscriptQATrim.availableTranslationLanguages(rows: rows)
+                return NanoModel.Content(rows: rows, labels: labels, roster: speakers.roster, transcript: transcript,
                     questions: TranscriptQASections.sections(scenes: scenes, rows: rows, labels: labels),
-                    doubts: TranscriptWordRules.doubts(in: rows))
+                    doubts: TranscriptWordRules.doubts(in: rows),
+                    speech: DubClipExtension.Speech(rows),
+                    translations: Dictionary(uniqueKeysWithValues: translated.map {
+                        ($0, TranscriptQATrim.translations(for: transcript.lines, rows: rows, language: $0))
+                    }))
             }.value
             // Read last: a search finishing meanwhile saves more. They only
             // save an AI call: without them all still works.
@@ -190,6 +207,7 @@ extension AppStore {
                 nanoSaveDraft()
             }
             nanoClampStep()
+            nanoCloseMissingLanguage(video)
             nanoLoadPicture()
             nanoFillOverlayWords()
         } catch {
@@ -213,27 +231,35 @@ extension AppStore {
     /// Change the reel and save it.
     func nanoEdit(_ change: (inout NanoDraft) -> Void) {
         guard nano.draftKey != nil else { return }
-        let before = nano.draft.clips
+        let before = nano.draft.snapshot
         change(&nano.draft)
-        guard nano.draft.clips != before else { return }
+        guard nano.draft.snapshot != before else { return }
+        if !nano.draft.clips.isEmpty { nano.draftIsNew = false }
         // The passages still to play were the old reel's.
         nano.reelPlayTask?.cancel()
         nano.reelPlayTask = nil
-        if let id = nano.selectedClipID, nano.draft.number(of: id) == nil { nano.clearSelection() }
+        if nano.selectedClipID != nil, nano.selectedClip == nil { nano.clearSelection() }
         nanoSaveDraft()
     }
 
-    private func nanoSaveDraft() {
+    /// Nil until the video's reel is begun: languages picked in step 2 must
+    /// not make it look like one the user cleared.
+    var nanoClipsToSave: [NanoClip]? { nano.draftIsNew && nano.draft.clips.isEmpty ? nil : nano.draft.clips }
+
+    func nanoSaveDraft() {
         guard let database, let key = nano.draftKey, key.generation == profileGeneration else { return }
-        let clips = nano.draft.clips, previous = nano.saveTask
+        let clips = nanoClipsToSave, previous = nano.saveTask
+        let languages = NanoReelLanguages(added: nano.addedLanguages[key.videoID] ?? [], edits: nano.draft.edits)
         nano.saveTask = Task {
             await previous?.value
-            do { try await database.saveNeoDraft(projectID: key.projectID, videoID: key.videoID, clips: clips) }
+            do { try await database.saveNanoReel(projectID: key.projectID, videoID: key.videoID, clips: clips, languages: languages) }
             catch { if key.generation == profileGeneration { presentError("Could not save the reel", error) } }
         }
     }
 
     func nanoAdd(_ range: ClosedRange<Double>, title: String? = nil) {
+        // Passages are added to the original; a dub only moves its own ends.
+        guard nano.language == nil else { nanoUseWords(range); return }
         let range = TranscriptQATrim.clamped(range, limits: nano.limits)
         let clip = NanoClip(start: range.lowerBound, end: range.upperBound, title: title)
         nano.clearSelection()
@@ -243,7 +269,7 @@ extension AppStore {
 
     /// Select a clip and show it in the transcript and on the picture.
     func nanoSelect(_ id: UUID, jumps: Bool = true) {
-        guard let clip = nano.draft.clips.first(where: { $0.id == id }) else { return }
+        guard let clip = nano.shownClips.first(where: { $0.id == id }) else { return }
         nano.wordRange = nil
         nano.trimRange = nil
         nano.selectedClipID = id
@@ -256,7 +282,7 @@ extension AppStore {
     /// The reel's length if the selected words were added; nil with no words
     /// selected, a single one (a click to listen), or words already in it.
     var nanoLengthWithSelection: Double? {
-        guard let range = nano.wordRange, NanoWords.count(in: range, words: nano.words) > 1,
+        guard nano.language == nil, let range = nano.wordRange, NanoWords.count(in: range, words: nano.words) > 1,
               NanoBRollRules.passage(holding: range, in: nano.draft.clips) == nil else { return nil }
         let added = TranscriptQATrim.clamped(range, limits: nano.limits)
         var draft = nano.draft
@@ -272,7 +298,7 @@ extension AppStore {
             nano.isSpanning = false
             guard let range = nano.wordRange else { return }
             nano.selectedBRollID = nil
-            if NanoBRollRules.passage(holding: range, in: nano.draft.clips) != nil {
+            if nano.language != nil || NanoBRollRules.passage(holding: range, in: nano.draft.clips) != nil {
                 // Words already in the reel: the strip offers Remove from Reel and Play.
                 nano.selectedClipID = nil
             } else if NanoWords.count(in: range, words: nano.words) > 1 {
@@ -284,7 +310,7 @@ extension AppStore {
             nano.playback.seek(to: range.lowerBound)
         } else if let range = nano.trimRange {
             nano.trimRange = nil
-            if let id = nano.selectedClipID { nanoEdit { $0.trim(id, to: range) } }
+            if let id = nano.selectedClipID { nanoTrim(id, to: range) }
             nano.playback.seek(to: range.lowerBound)
         }
     }
@@ -299,7 +325,7 @@ extension AppStore {
         nano.selectedBRollID = nil
         nano.watchingID = nil
         if extends, nano.wordRange == nil, let id = nano.selectedClipID {
-            nanoEdit { $0.trim(id, to: range) }
+            nanoTrim(id, to: range)
         } else {
             nano.selectedClipID = nil
             nano.wordRange = range
@@ -318,7 +344,7 @@ extension AppStore {
         guard nano.wordRange != nil || nano.selectedClipID != nil,
               let range = TranscriptQATrim.stepped(nano.markedRange, by: step, words: nano.words, limits: nano.limits) else { return }
         if nano.wordRange != nil { nano.wordRange = range }
-        else if let id = nano.selectedClipID { nanoEdit { $0.trim(id, to: range) } }
+        else if let id = nano.selectedClipID { nanoTrim(id, to: range) }
     }
 
     // MARK: B-roll
@@ -386,7 +412,7 @@ extension AppStore {
     func nanoPlayReel(_ range: ClosedRange<Double>) {
         nano.reelPlayTask?.cancel()
         nano.reelPlayTask = nil
-        let pieces = NanoReelClock.pieces(range, in: nano.draft.clips)
+        let pieces = NanoReelClock.pieces(range, in: nano.shownClips)
         guard let first = pieces.first else { return }
         nano.watchingID = nil
         nano.playback.play(from: first.source.lowerBound, until: first.source.upperBound, alwaysStop: true)
@@ -465,6 +491,7 @@ extension AppStore {
         nano.settingsBefore = nano.settings
         nano.settings = nano.settings.applying(recipe, profile: activeProfile)
         nanoSettingsChanged()
+        if let video = nano.video { nanoCloseMissingLanguage(video) }
         nanoFillOverlayWords()
         // The reviewed Generate was for the other recipe.
         if reviewedGenerateOffer?.panel == .nano { reviewedGenerateOffer = nil }
@@ -487,6 +514,7 @@ extension AppStore {
         }
         nano.settings = next
         nanoSettingsChanged()
+        if let video = nano.video { nanoCloseMissingLanguage(video) }
         nanoFillOverlayWords()
         if reviewedGenerateOffer?.panel == .nano { reviewedGenerateOffer = nil }
     }
@@ -654,7 +682,8 @@ extension AppStore {
         let skipped = NanoLanguagePick.toggled(target, in: nano.skippedLanguages[video.id] ?? [])
         nano.skippedLanguages[video.id] = skipped
         guard let database, let key = nano.draftKey, key.videoID == video.id, key.generation == profileGeneration else { return }
-        let clips = nano.draft.clips, previous = nano.saveTask
+        nanoCloseMissingLanguage(video)
+        let clips = nanoClipsToSave, previous = nano.saveTask
         nano.saveTask = Task {
             await previous?.value
             do {
@@ -841,6 +870,7 @@ extension AppStore {
         nano.settings = before
         nano.settingsBefore = nil
         nanoSettingsChanged()
+        if let video = nano.video { nanoCloseMissingLanguage(video) }
     }
 
     /// The recipe's fields take the look on screen, as its next version.
@@ -855,11 +885,14 @@ extension AppStore {
     /// `languages`: the project's languages as the run was asked for; nil
     /// reads the active project's now. A recipe set to Project's languages
     /// dubs into them.
-    func nanoOptions(_ settings: NanoSettings, video: VideoRecord, languages: ProjectLanguages? = nil) -> WizardOptions {
+    /// `added`: the dub languages added for the reel; nil reads the open one's.
+    func nanoOptions(_ settings: NanoSettings, video: VideoRecord, languages: ProjectLanguages? = nil,
+                     added: [String]? = nil) -> WizardOptions {
         var options = Self.nanoReelOptions(settings, video: video, profile: activeProfile,
                                            conversational: nanoConversational(video), bumpers: bumpers,
                                            languages: languages ?? projectLanguages,
-                                           transcriptLanguage: transcriptFacts[video.id]?.language)
+                                           transcriptLanguage: transcriptFacts[video.id]?.language,
+                                           added: added ?? nano.addedLanguages[video.id] ?? [])
         options.accountBenchmarks = igBenchmarks
         options.localHashtags = OnDevicePolicy.isEnabled(item: "hashtags", config: self.settings.ai)
         return options
@@ -874,12 +907,16 @@ extension AppStore {
     /// pure (JSON work), so step 4's preview builds it off the main actor.
     nonisolated static func nanoReelOptions(_ settings: NanoSettings, video: VideoRecord, profile: BrandProfile,
                                             conversational: Bool, bumpers: [BumperAsset],
-                                            languages: ProjectLanguages, transcriptLanguage: String?) -> WizardOptions {
+                                            languages: ProjectLanguages, transcriptLanguage: String?,
+                                            added: [String] = []) -> WizardOptions {
         var options = settings.options(profile: profile, conversational: conversational, bumpers: bumpers)
         let transcripts = transcriptLanguage.map { [video.id: $0] } ?? [:]
-        options = LanguageTarget.resolvingProjectDubs(options, project: languages,
-                                                      spoken: LanguageTarget.runSpokenLanguages(videos: [video], project: languages,
-                                                                                                transcriptLanguages: transcripts))
+        let spoken = LanguageTarget.runSpokenLanguages(videos: [video], project: languages, transcriptLanguages: transcripts)
+        let lipSync = options.lipSync
+        options = LanguageTarget.resolvingProjectDubs(options, project: languages, spoken: spoken)
+        options = NanoLanguagePick.adding(added, to: options, spoken: spoken)
+        // Off only because the recipe's own dubs fell away; an added one is synced as they would be.
+        if !options.effectiveDubLanguages.isEmpty { options.lipSync = lipSync }
         options.sourceVideoPaths = [video.path ?? ""]
         options.sourcesRestricted = true
         return options
@@ -906,8 +943,9 @@ extension AppStore {
     /// languages Generate's checks were made with; nil reads them now.
     /// What a rough cut of the reel now would be made from.
     var nanoRoughCutKey: NanoRoughCut.Key? {
-        guard let projectID = activeProjectID, let video = nano.video, !nano.draft.clips.isEmpty else { return nil }
-        return NanoRoughCut.Key(projectID: projectID, videoID: video.id, clips: nano.draft.clips,
+        guard let projectID = activeProjectID, let video = nano.video, !nano.shownClips.isEmpty else { return nil }
+        // Of the language open in step 4: its cut, heard in the original voice.
+        return NanoRoughCut.Key(projectID: projectID, videoID: video.id, clips: nano.shownClips,
                                 settings: nano.settings, headline: nanoHeadline)
     }
 
@@ -971,9 +1009,32 @@ extension AppStore {
         nano.playback.pause()
         let headline = nanoHeadline
         nano.brollSheet = nil
-        let request = NanoReelRequest(projectID: projectID, video: video, clips: nano.draft.clips, settings: nano.settings,
+        // A dub's passages are worked out from the transcript's words: until
+        // they are read, what the user checked is not known.
+        guard nano.contentVideoID == video.id else {
+            presentNotice("Nano", "The transcript is still being read. Try again in a moment.")
+            return
+        }
+        let added = nano.addedLanguages[video.id] ?? []
+        let dubs = nanoDubLanguages(nanoOptions(nano.settings, video: video, languages: projectLanguages), video: video)
+        let passages = Dictionary(dubs.map { (NanoModel.languageKey($0), nano.reading($0).clips) }, uniquingKeysWith: { first, _ in first })
+        // The Builder takes one version: the one open in step 4.
+        var languages = languages
+        if mode == .openInEditor, languages == nil {
+            let picked = nanoSelectedLanguages(nanoOptions(nano.settings, video: video), video: video)
+            languages = (picked.first { $0.dubLanguage == nano.language } ?? picked.first).map { [$0] }
+        }
+        if mode == .render || mode == .openInEditor, let empty = (languages ?? dubs.map { .dub($0) }).first(where: { passages[NanoLanguagePick.key($0)]?.isEmpty == true }) {
+            presentNotice(mode == .render ? "Generate" : "Open In", "\(empty.label) has no passages left. Put one back in step 3, or leave the language out of this reel.")
+            return
+        }
+        let request = NanoReelRequest(projectID: projectID, video: video,
+            clips: mode == .inlineRoughCut ? nano.shownClips : nano.draft.clips, settings: nano.settings,
             title: NanoPlan.title(clips: nano.draft.clips, words: nano.words, headline: headline), headline: headline,
-            targets: languages, projectLanguages: projectLanguages ?? self.projectLanguages)
+            targets: languages, projectLanguages: projectLanguages ?? self.projectLanguages,
+            addedLanguages: added,
+            // A rough cut is of the passages shown, whatever their language.
+            passages: mode == .inlineRoughCut ? nil : passages)
         if mode == .render, isWizardRunning || nano.running != nil || nanoQueueIsWaiting {
             nanoEnqueue(request)
         } else {
@@ -991,8 +1052,10 @@ extension AppStore {
             presentError("Not enough room to make the reel: \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file)) is free. Free up at least 2 GB and try again.")
             return
         }
-        var options = nanoOptions(request.settings, video: request.video, languages: request.projectLanguages)
+        var options = nanoOptions(request.settings, video: request.video, languages: request.projectLanguages,
+                                  added: request.addedLanguages)
         options.projectID = request.projectID
+        if mode == .openInEditor, let target = request.targets?.first { options = NanoLanguagePick.only(target, options) }
         if mode == .render { options.voiceOverBedLevel = nil }
         // B-roll the user placed always renders; no planner adds any.
         if request.clips.contains(where: { !($0.brollCuts ?? []).isEmpty }) { options.placedBRoll = true }
@@ -1040,7 +1103,11 @@ extension AppStore {
         }
         // Show it only when that takes nothing away from the user.
         let idle = activeProjectID == request.projectID && nano.videoID == request.video.id
-            && nano.draft.clips == request.clips && nano.settings == request.settings
+            && nano.draft.clips == request.clips
+            && (request.passages ?? [:]).allSatisfy { key, clips in
+                (request.targets ?? []).first { NanoLanguagePick.key($0) == key }.map { nano.reading($0.dubLanguage).clips == clips } ?? true
+            }
+            && nano.settings == request.settings
             && nano.wordRange == nil && nano.trimRange == nil && !nano.playback.isPlaying && nano.watchingID == nil
             && nano.step == .preview && !holdsGenerate(.nano)
         if idle { nanoWatch(reel.id); nano.readyID = nil } else { nano.readyID = reel.id }
@@ -1187,10 +1254,11 @@ extension AppStore {
         return RecipeDiff.dubOn(fields) && LanguageTarget.followsProject(fields[WizardPresetBridge.dubLanguagesFromKey]?.string)
     }
 
-    /// The recipe the picked video's reel is made with dubs into these.
+    /// The dubs the picked video's reel is made in: the recipe's and those
+    /// added, without the ones switched off.
     var nanoDubLanguages: [String] {
         guard let video = nano.video else { return [] }
-        return nanoOptions(nano.settings, video: video).effectiveDubLanguages
+        return nanoSelectedLanguages(nanoOptions(nano.settings, video: video), video: video).compactMap(\.dubLanguage)
     }
 
     /// Continue (⌘↩) on steps 1–3.
@@ -1246,6 +1314,7 @@ extension AppStore {
         // Going on to step 4 shows this reel's preview, not a reel watched before.
         if step != .preview || nano.step != .preview { nano.watchingID = nil }
         nano.step = step
+        if let video = nano.video { nanoCloseMissingLanguage(video) }
         if step == .transcript { nanoSuggestIfNew() }
     }
 

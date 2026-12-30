@@ -67,6 +67,8 @@ nonisolated struct DubLine: Codable, Sendable, Identifiable, Equatable {
     var reviewedEarlier: Bool?
     /// Preview audio only; Apply replaces it with the configured final model.
     var draft: Bool?
+    /// Set when the clip holds only part of the transcript line, with the words heard.
+    var cut: DubLineCut?
     /// Timeline extent is derived from the document, never persisted on a line.
     func timelineDuration(freezes: [Range<Double>]) -> Double {
         DubPauseRules.layout(self, freezes: freezes).end - start

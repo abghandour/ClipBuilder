@@ -12,7 +12,11 @@ nonisolated enum DubAcceptance {
         guard let source = line.takeSource else { return nil }
         let text = DubTakeCutter.normalized(source.text)
         guard !text.isEmpty else { return nil }
-        let data = Data("\(source.language)|\(source.videoID)|\(text)".utf8)
+        // A cut sentence is said in words of its own: accepting the whole
+        // sentence, or another part of it, does not accept this part. The
+        // pieces of a split passage stand for the words translated together.
+        let phrase = line.cut.flatMap { $0.isCut ? "|cut|" + DubTakeCutter.normalized($0.across ?? $0.heard) : nil } ?? ""
+        let data = Data("\(source.language)|\(source.videoID)|\(text)\(phrase)".utf8)
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 

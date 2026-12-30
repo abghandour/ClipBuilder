@@ -84,8 +84,9 @@ private struct NanoPreviewStill: View {
         var templates: UInt64
         /// The profile's defaults a recipe inherits (format, pacing) and its styles.
         var styles: RecipeSnapshotPlanner.Styles
-        /// The first language picked in the panel, and its title words.
+        /// The language open above the picture, and its title words.
         var language: LanguageTarget?
+        var added: [String]
         var translations: [String: String]
 
         var scope: Scope {
@@ -94,14 +95,15 @@ private struct NanoPreviewStill: View {
     }
 
     private var source: ReelSource {
-        ReelSource(videoID: video.id, passages: store.nano.draft.clips.filter(\.isPlayable).map(\.range),
+        ReelSource(videoID: video.id, passages: store.nano.shownClips.filter(\.isPlayable).map(\.range),
                    settings: store.nano.settings, profileName: store.activeProfile.profileName,
                    generation: store.profileGeneration, projectID: store.activeProjectID, ready: ready,
                    languages: store.projectLanguages, conversational: store.nanoConversational(video),
                    scenes: store.scenesVersion, videos: store.videosVersion, bumpers: store.bumpers,
                    templates: AssetCatalogChanges.shared.revision,
                    styles: RecipeSnapshotPlanner.Styles(store.activeProfile),
-                   language: store.nanoSelectedLanguages(store.nanoOptions(store.nano.settings, video: video), video: video).first,
+                   language: store.nano.language.map { .dub($0) } ?? .native,
+                   added: store.nano.addedLanguages[video.id] ?? [],
                    translations: store.nano.titleTranslations)
     }
 
@@ -120,12 +122,14 @@ private struct NanoPreviewStill: View {
         let scope = source.scope
         GeometryReader { geometry in
             VStack(spacing: Theme.spaceS) {
+                let picked = store.nanoSelectedLanguages(store.nanoOptions(nano.settings, video: video), video: video)
+                if picked.count > 1 { NanoLanguageTabs(video: video, languages: picked.map(\.dubLanguage)) }
                 if !scope.ready {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let reel, builtFor?.scope == scope {
                     let aspect = reel.options.renderSettings.aspectRatio
                     // Room for the chevrons, the label, the strip and the buttons.
-                    let height = max(120, min(geometry.size.height - 190, (geometry.size.width - 60) / max(aspect, 0.1)))
+                    let height = max(120, min(geometry.size.height - 225, (geometry.size.width - 60) / max(aspect, 0.1)))
                     if nano.roughCutShown, let url = store.nanoRoughCutURL {
                         NanoRoughCutPicture(url: url, playback: roughCut)
                             .frame(width: height * aspect, height: height)
@@ -150,6 +154,7 @@ private struct NanoPreviewStill: View {
                         Label("No still for this video", systemImage: "photo")
                     } description: {
                         Text(nano.draft.clips.isEmpty ? "Add a passage in step 3 first."
+                             : nano.shownClips.isEmpty ? "This language has no passages left. Put one back in step 3."
                              : "The video is not on this Mac. Play shows the reel moving once it is.")
                     }
                 }
@@ -157,6 +162,9 @@ private struct NanoPreviewStill: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .task(id: source) { await build(source) }
+        // What is shown is always one of the versions that will be made.
+        .onAppear { store.nanoCloseMissingLanguage(video) }
+        .onChange(of: store.nanoLanguageTabs(video)) { store.nanoCloseMissingLanguage(video) }
     }
 
     /// Any of the video's scenes: the steps read its file and set its times
@@ -182,7 +190,8 @@ private struct NanoPreviewStill: View {
                   let scene = scene ?? RecipeSnapshotScenes.standIn(for: video) else { return nil }
             var options = AppStore.nanoReelOptions(wanted.settings, video: video, profile: profile,
                                                    conversational: wanted.conversational, bumpers: wanted.bumpers,
-                                                   languages: wanted.languages, transcriptLanguage: transcriptLanguage)
+                                                   languages: wanted.languages, transcriptLanguage: transcriptLanguage,
+                                                   added: wanted.added)
             // A dub first: its captions and its title words, as that version shows them.
             // A recipe that keeps the original words in dubs shows them in every version.
             let translates = DubOverlayTranslation.translates(options)
@@ -215,10 +224,11 @@ private struct NanoPreviewPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.spaceL) {
+                    NanoLanguageWarnings(video: video)
                     languages(options, picked: picked)
                     if picked.contains(where: \.isDub) {
                         NanoLipSyncSection(isOn: options.lipSync == true, dubs: picked.count(where: \.isDub),
-                                           reelSeconds: nano.draft.clips.reduce(0) { $0 + max(0, $1.end - $1.start) })
+                                           reelSeconds: dubSeconds(picked))
                     }
                     title(dubs: picked.compactMap(\.dubLanguage))
                     recipe
@@ -231,6 +241,12 @@ private struct NanoPreviewPanel: View {
         }
         // Per profile too: two profiles can each have a video with this id.
         .task(id: "\(store.profileGeneration):\(video.id)") { store.nanoLoadTitleTranslations() }
+    }
+
+    /// The dubs' own length, on average: lip sync is priced over all of them.
+    private func dubSeconds(_ picked: [LanguageTarget]) -> Double {
+        let lengths = picked.compactMap(\.dubLanguage).map { store.nano.reading($0).seconds }
+        return lengths.reduce(0, +) / Double(max(1, lengths.count))
     }
 
     // MARK: Title

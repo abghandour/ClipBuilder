@@ -29,6 +29,8 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
     case saveAvatars
     /// Sources' one-click Talking Head reel: title, whole clip, render.
     case talkingHead
+    /// Nano: whether each passage makes sense in one of the reel's languages.
+    case passageCheck
 
     var postsNotice: Bool { self == .overlayTemplate || self == .criticBrief || self == .generateImage }
     /// Routine cycles finish quietly; the outcome goes to the activity log only.
@@ -85,6 +87,7 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
         case .wordTimingModel: "Word Timing Model"
         case .voiceOver: "Voice Over"
         case .talkingHead: "Talking Head"
+        case .passageCheck: "Passage Check"
         }
     }
 

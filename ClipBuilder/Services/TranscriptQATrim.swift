@@ -458,7 +458,8 @@ nonisolated enum TranscriptQATrim {
             target = before.last?.start
         case .dropFirstWord:
             guard inside.count > 1 else { return nil }
-            target = inside.dropFirst().first?.start
+            // Past any word too short to move the edge, or the step would stay on it.
+            target = inside.dropFirst().first { $0.start > range.lowerBound + tolerance }?.start
         case .sentenceBefore:
             // Back to the word after the previous sentence end, or the first word.
             // Already at a sentence start (the word before ends one): go
@@ -480,7 +481,7 @@ nonisolated enum TranscriptQATrim {
             target = inside.dropLast().last(where: { endsSentence($0.text) })?.end
         case .dropLastWord:
             guard inside.count > 1 else { return nil }
-            target = inside.dropLast().last?.end
+            target = inside.dropLast().last { $0.end < range.upperBound - tolerance }?.end
         case .wordAfter:
             target = after.first?.end
         case .pauseAfter:

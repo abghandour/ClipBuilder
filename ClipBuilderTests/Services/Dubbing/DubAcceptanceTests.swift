@@ -28,4 +28,27 @@ struct DubAcceptanceTests {
         try DubAcceptance.remember([line("Texto novo")], file: file)
         #expect(DubAcceptance.covers([line("Sim."), line("Texto novo")], accepted: DubAcceptance.load(file)))
     }
+
+    /// Part of a sentence has its own wording, so it is reviewed once itself.
+    @Test func aCutSentenceIsAcceptedByTheWordsHeard() {
+        func cut(_ heard: String, after: Bool = true, spoken: String = "x") -> DubLine {
+            var line = line("It's a good fight for me", spoken: spoken)
+            line.cut = DubLineCut(heard: heard, sentence: "é uma luta boa pra mim", before: false, after: after)
+            return line
+        }
+        let whole = DubAcceptance.keys([line("It's a good fight for me")])
+        #expect(!DubAcceptance.covers([cut("é uma luta")], accepted: whole))
+        #expect(DubAcceptance.covers([cut("é uma luta boa pra mim", after: false)], accepted: whole))
+        let part = DubAcceptance.keys([cut("é uma luta")])
+        #expect(DubAcceptance.covers([cut("é uma luta", spoken: "reworded")], accepted: part))
+        #expect(!DubAcceptance.covers([cut("é uma luta boa")], accepted: part))
+        // A camera cut inside the passage: accepted as the phrase translated,
+        // not as a piece that could be a passage, and a translation, of its own.
+        var first = cut("é uma"), second = cut("luta")
+        first.cut?.across = "é uma luta"
+        second.cut?.across = "é uma luta"
+        #expect(DubAcceptance.covers([first, second], accepted: part))
+        #expect(!DubAcceptance.covers([cut("é uma")], accepted: DubAcceptance.keys([first, second])))
+        #expect(!DubAcceptance.covers([first], accepted: DubAcceptance.keys([cut("é uma")])))
+    }
 }

@@ -60,6 +60,7 @@ struct NanoRecipeStep: View {
             }
             Divider()
             ScrollView {
+                NanoLanguageList(video: video).padding([.horizontal, .top], Theme.spaceL)
                 // Only a recipe offered for this video's type: one picked for
                 // another type is not in use here (Continue is off for it too).
                 if let recipe = store.nanoRecipe,

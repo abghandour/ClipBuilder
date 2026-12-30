@@ -103,13 +103,15 @@ struct NanoTranscriptColumn: View {
 
     private var panel: some View {
         let nano = store.nano
-        let clips = nano.draft.clips
+        let clips = nano.shownClips
+        let language = nano.language
         return TranscriptQAWordPanel(
             transcript: nano.content.transcript, videoID: video.id,
             translationLanguages: [], translationsByLanguage: [:], preferredTranslationLanguage: nil,
+            lineTranslations: language.map { nano.content.translations[$0] ?? [:] },
             sectionID: nano.jump, range: nano.markedRange,
             otherRanges: clips.enumerated().map { index, clip in
-                RangeReviewMarkedRange(range: clip.range, paletteIndex: RangeReviewPalette.slot(index, family: .transcript),
+                RangeReviewMarkedRange(range: clip.range, paletteIndex: RangeReviewPalette.slot((nano.draft.number(of: clip.id) ?? index + 1) - 1, family: .transcript),
                                        dimmed: nano.selectedClipID != nil && nano.selectedClipID != clip.id)
             },
             playback: nano.playback, canTrim: nano.draftKey != nil,

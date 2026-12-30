@@ -9,6 +9,9 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
     let translationLanguages: [String]
     let translationsByLanguage: [String: [Int: String]]
     let preferredTranslationLanguage: String?
+    /// One language's words under every line, with no switch of their own
+    /// (Nano's language tabs); nil shows none.
+    var lineTranslations: [Int: String]? = nil
     let sectionID: SelectionID
     let range: ClosedRange<Double>
     /// Saved picks' ranges with their palette index; their words show as
@@ -334,8 +337,9 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
                                     otherRanges: paintedRanges.filter { TranscriptQATrim.touches($0.range, line: line) },
                                     underlines: underlines.filter { TranscriptQATrim.touches($0.range, line: line) },
                                     spokenWordID: spokenWordID.flatMap { id in line.words.contains { $0.id == id } ? id : nil },
-                                    showsTranslation: showsTranslation,
-                                    translation: translationLanguage.flatMap { translationsByLanguage[$0]?[line.id] },
+                                    showsTranslation: showsTranslation || lineTranslations != nil,
+                                    translation: lineTranslations?[line.id]
+                                        ?? translationLanguage.flatMap { translationsByLanguage[$0]?[line.id] },
                                     canTrim: canTrim,
                                     spanSelection: spanSelection, addsSpans: onBeginSpan != nil,
                                     turnSeconds: turnLengths[line.id],
@@ -859,9 +863,16 @@ private struct TranscriptQALineView: View, Equatable {
     /// The words with a margin at their left. A line continuing the turn
     /// joins the one above with no gap, so a long answer reads as one block.
     private var denseLine: some View {
-        words(line)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .pointerStyle(.horizontalText)
+        VStack(alignment: .leading, spacing: 2) {
+            words(line)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .pointerStyle(.horizontalText)
+            if showsTranslation, let translation {
+                Text(translation).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 4)
+            }
+        }
             .padding(.leading, layout == .names ? 9 + TranscriptWordLayout.nameWidth + timeWidth + 8
                      : TranscriptWordLayout.circleSize + 6)
             .padding(.top, isTurnStart ? 0 : TranscriptQAWordCursor.rowSpacing)

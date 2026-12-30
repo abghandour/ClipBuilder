@@ -41,6 +41,12 @@ struct DubReviewLineRow: View {
                         .font(.caption.bold()).foregroundStyle(.orange).lineLimit(1).fixedSize()
                         .help("This line overlaps speech or still runs past its slot. Shorten the text.")
                 }
+                if line.cut?.isCut == true, line.cut?.midSentence == true {
+                    Label("Cut by the clip", systemImage: "scissors")
+                        .font(.caption.bold()).foregroundStyle(.orange).lineLimit(1).fixedSize()
+                        .help("The clip plays only part of this sentence, so only that part is dubbed. "
+                            + "To hear all of it, make the clip longer and dub again.")
+                }
                 if line.reviewedEarlier == true {
                     Text("Reviewed earlier")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
@@ -67,6 +73,11 @@ struct DubReviewLineRow: View {
             TextField("Dubbed text", text: $line.text, axis: .vertical)
                 .textFieldStyle(.roundedBorder).lineLimit(1...4)
                 .onSubmit(update)
+            if let cut = line.cut, cut.isCut, cut.midSentence {
+                Text("Heard in the clip: \(cut.before ? "… " : "")\(cut.heard)\(cut.after ? " …" : "")")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    .help("Whole sentence: \(cut.sentence)")
+            }
             if DubPauseRules.layout(line, freezes: freezes).stopsForFreeze {
                 Text("Stops for a freeze")
                     .font(.caption).foregroundStyle(.secondary)

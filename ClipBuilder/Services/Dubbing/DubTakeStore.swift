@@ -224,7 +224,9 @@ actor DubTakeStore {
                     if DubTakeCutter.normalized(source.text) != DubTakeCutter.normalized(take.text) { source.wordsJSON = nil }
                     source.text = take.text
                     result[index].takeSource = source
-                    result[index].text = DubTakeCutter.text(take.text, rowStart: source.rowStart, rowEnd: source.rowEnd,
+                    // A cut sentence keeps the words heard in its clip; an
+                    // uncut one is said whole, however tight the clip.
+                    result[index].text = line.cut.map { $0.isCut ? line.text : take.text } ?? DubTakeCutter.text(take.text, rowStart: source.rowStart, rowEnd: source.rowEnd,
                                                            start: line.sourceStart, end: line.sourceEnd, words: source.words)
                 } else {
                     result[index].text = take.text

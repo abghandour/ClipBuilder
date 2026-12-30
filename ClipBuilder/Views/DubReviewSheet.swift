@@ -439,6 +439,17 @@ struct DubReviewSheet: View {
                     .toggleStyle(.checkbox).font(.caption).lineLimit(1).fixedSize()
                     .onChange(of: showVideo) { _, _ in playback.stop() }
             }
+            if let added = review.prepared.addedSeconds {
+                Label("This version keeps whole sentences: \(DubClipExtension.difference(added)).", systemImage: "timer")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            let cuts = lines.count { $0.cut?.isCut == true && $0.cut?.midSentence == true }
+            if cuts > 0 {
+                Label("\(cuts) \(cuts == 1 ? "sentence is" : "sentences are") cut by the clip. "
+                    + "To hear all of \(cuts == 1 ? "it" : "them"), cancel, make the clip longer and dub again.",
+                      systemImage: "scissors")
+                    .font(.caption).foregroundStyle(.orange).lineLimit(2)
+            }
             if showVideo, let player = playback.player {
                 VideoPlayer(player: player).frame(height: 200)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.spaceXS + 2))

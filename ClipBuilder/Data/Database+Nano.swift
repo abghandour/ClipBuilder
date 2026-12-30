@@ -5,11 +5,12 @@ import Foundation
 /// Local to this Mac; Team Sync does not carry it.
 extension Database {
     /// The saved reel; nil when none was ever saved for this video (a reel
-    /// the user cleared is an empty list).
+    /// the user cleared is an empty list), nor when only its languages were
+    /// picked, saved with JSON null for the clips.
     func nanoDraft(projectID: Int64, videoID: Int64) throws -> [NanoClip]? {
         guard let json = try connection.query("SELECT clips_json FROM neo_reels WHERE project_id = ? AND video_id = ?",
                                               [.integer(projectID), .integer(videoID)]).first?["clips_json"]?.stringValue else { return nil }
-        return try JSONDecoder().decode([NanoClip].self, from: Data(json.utf8))
+        return try JSONDecoder().decode([NanoClip]?.self, from: Data(json.utf8))
     }
 
     /// The languages left out of this reel in step 4; empty when none
@@ -21,17 +22,42 @@ extension Database {
         return Set(keys)
     }
 
-    /// Saved beside the clips; a reel not saved yet starts as an empty one.
+    /// Saved beside the clips; a reel not begun stays so.
     func saveNanoSkippedLanguages(projectID: Int64, videoID: Int64, skipped: Set<String>) throws {
         let json = skipped.isEmpty ? nil : String(decoding: try JSONEncoder().encode(skipped.sorted()), as: UTF8.self)
         try connection.execute("""
-            INSERT INTO neo_reels (project_id, video_id, skipped_languages) VALUES (?, ?, ?)
+            INSERT INTO neo_reels (project_id, video_id, clips_json, skipped_languages) VALUES (?, ?, 'null', ?)
             ON CONFLICT(project_id, video_id) DO UPDATE SET skipped_languages = excluded.skipped_languages,
                 updated_at = datetime('now')
             """, [.integer(projectID), .integer(videoID), json.map { .text($0) } ?? .null])
     }
 
-    func saveNeoDraft(projectID: Int64, videoID: Int64, clips: [NanoClip]) throws {
+    /// The reel's added languages and each dub's own passages; empty for a
+    /// reel saved before there were any.
+    func nanoReelLanguages(projectID: Int64, videoID: Int64) throws -> NanoReelLanguages {
+        guard let json = try connection.query("SELECT languages_json FROM neo_reels WHERE project_id = ? AND video_id = ?",
+                                              [.integer(projectID), .integer(videoID)]).first?["languages_json"]?.stringValue
+        else { return NanoReelLanguages() }
+        return try JSONDecoder().decode(NanoReelLanguages.self, from: Data(json.utf8))
+    }
+
+    /// The passages and what the dubs do with them, written together.
+    func saveNanoReel(projectID: Int64, videoID: Int64, clips: [NanoClip]?, languages: NanoReelLanguages) throws {
+        try connection.transaction {
+            try saveNeoDraft(projectID: projectID, videoID: videoID, clips: clips)
+            let json = languages.isEmpty ? nil : String(decoding: try JSONEncoder().encode(languages), as: UTF8.self)
+            try connection.execute("UPDATE neo_reels SET languages_json = ? WHERE project_id = ? AND video_id = ?",
+                                   [json.map { .text($0) } ?? .null, .integer(projectID), .integer(videoID)])
+        }
+    }
+
+    /// Nil clips: the reel is not begun, and what is saved stays.
+    func saveNeoDraft(projectID: Int64, videoID: Int64, clips: [NanoClip]?) throws {
+        guard let clips else {
+            try connection.execute("INSERT INTO neo_reels (project_id, video_id, clips_json) VALUES (?, ?, 'null') ON CONFLICT(project_id, video_id) DO NOTHING",
+                                   [.integer(projectID), .integer(videoID)])
+            return
+        }
         let json = String(decoding: try JSONEncoder().encode(clips), as: UTF8.self)
         try connection.execute("""
             INSERT INTO neo_reels (project_id, video_id, clips_json) VALUES (?, ?, ?)
@@ -93,6 +119,7 @@ extension Database {
         }
         let headline = (request.headline ?? request.settings.headline)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return NanoPlan.plan(clips: clips, sceneIDs: sceneIDs, name: request.title,
-                             headline: headline.isEmpty ? nil : headline)
+                             headline: headline.isEmpty ? nil : headline,
+                             languages: request.passages?.mapValues { $0.filter(\.isPlayable) })
     }
 }

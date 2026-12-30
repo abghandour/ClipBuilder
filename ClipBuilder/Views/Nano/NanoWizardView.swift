@@ -116,7 +116,7 @@ struct NanoWizardView: View {
         switch event.keyCode {
         case 51, 117: // Delete
             guard nano.wordRange == nil, let id = nano.selectedClipID else { return false }
-            store.nanoEdit { $0.remove(id) }
+            if nano.language == nil { store.nanoEdit { $0.remove(id) } } else { store.nanoChoose(.leaveOut, passage: id) }
         case 53: // Esc
             guard nano.wordRange != nil || nano.selectedClipID != nil else { return false }
             nano.clearSelection()
@@ -175,7 +175,7 @@ private struct NanoFooter: View {
                 Text("Pick a video. Fights and training are made in Express or Full.")
             }
         case .recipe:
-            Text("The recipe sets everything: layout, captions, title, music, logo, languages.")
+            Text("The recipe sets everything: layout, captions, title, music, logo. Languages can differ for this reel.")
         case .transcript:
             let clips = nano.draft.clips
             let brolls = NanoBRollRules.numbered(clips).count
@@ -185,7 +185,13 @@ private struct NanoFooter: View {
             } else if store.nanoUsesWholeClip {
                 Text("Whole clip · \(nano.draft.duration.timecode)\(extra)")
             } else {
-                Text("\(clips.count) passage\(clips.count == 1 ? "" : "s") · \(nano.draft.duration.timecode)\(extra)")
+                let tabs = nano.video.map(store.nanoLanguageTabs) ?? [nil]
+                if tabs.count > 1, let video = nano.video {
+                    let lengths = tabs.map { "\(store.nanoLanguageName($0, video: video)) \(NanoPassagePick.clock(nano.reading($0).seconds))" }
+                    Text("\(clips.count) passage\(clips.count == 1 ? "" : "s") · \(lengths.joined(separator: " · "))\(extra)")
+                } else {
+                    Text("\(clips.count) passage\(clips.count == 1 ? "" : "s") · \(nano.draft.duration.timecode)\(extra)")
+                }
             }
         case .preview:
             Text(nano.watchingID != nil ? "Another from This Video keeps the recipe and goes back to step 3."

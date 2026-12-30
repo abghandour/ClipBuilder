@@ -19,11 +19,24 @@ nonisolated struct NanoClip: Codable, Identifiable, Hashable, Sendable {
 /// The reel being put together in Nano, with Undo and Redo.
 nonisolated struct NanoDraft: Equatable, Sendable {
     private(set) var clips: [NanoClip]
-    private(set) var undoStack: [[NanoClip]] = []
-    private(set) var redoStack: [[NanoClip]] = []
+    /// What each dub does differently, by language and passage.
+    private(set) var edits: NanoLanguageEdits
+    private(set) var undoStack: [Snapshot] = []
+    private(set) var redoStack: [Snapshot] = []
     static let undoLimit = 100
 
-    init(clips: [NanoClip] = []) { self.clips = clips.filter(\.isPlayable) }
+    struct Snapshot: Equatable, Sendable {
+        var clips: [NanoClip]
+        var edits: NanoLanguageEdits
+    }
+
+    init(clips: [NanoClip] = [], edits: NanoLanguageEdits = [:]) {
+        let playable = clips.filter(\.isPlayable)
+        self.clips = playable
+        self.edits = NanoLanguageCuts.pruned(edits, to: playable)
+    }
+
+    var snapshot: Snapshot { Snapshot(clips: clips, edits: edits) }
 
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
@@ -36,12 +49,28 @@ nonisolated struct NanoDraft: Equatable, Sendable {
     @discardableResult
     private mutating func set(_ next: [NanoClip]) -> Bool {
         let next = NanoBRollRules.reconciled(next.filter(\.isPlayable))
-        guard next != clips else { return false }
-        undoStack.append(clips)
+        return set(Snapshot(clips: next, edits: NanoLanguageCuts.pruned(edits, to: next)))
+    }
+
+    @discardableResult
+    private mutating func set(_ next: Snapshot) -> Bool {
+        guard next != snapshot else { return false }
+        undoStack.append(snapshot)
         if undoStack.count > Self.undoLimit { undoStack.removeFirst(undoStack.count - Self.undoLimit) }
         redoStack = []
-        clips = next
+        clips = next.clips
+        edits = next.edits
         return true
+    }
+
+    /// One dub's choice for a passage; nil makes it follow the original
+    /// again. The original and the other languages stay. One Undo step.
+    @discardableResult mutating func setEdit(_ edit: NanoPassageEdit?, for id: UUID, language: String) -> Bool {
+        guard clips.contains(where: { $0.id == id }) else { return false }
+        var next = snapshot
+        next.edits[language, default: [:]][id] = edit
+        next.edits = NanoLanguageCuts.pruned(next.edits, to: clips)
+        return set(next)
     }
 
     @discardableResult mutating func add(_ clip: NanoClip) -> Bool { set(clips + [clip]) }
@@ -81,14 +110,16 @@ nonisolated struct NanoDraft: Equatable, Sendable {
 
     mutating func undo() {
         guard let previous = undoStack.popLast() else { return }
-        redoStack.append(clips)
-        clips = previous
+        redoStack.append(snapshot)
+        clips = previous.clips
+        edits = previous.edits
     }
 
     mutating func redo() {
         guard let next = redoStack.popLast() else { return }
-        undoStack.append(clips)
-        clips = next
+        undoStack.append(snapshot)
+        clips = next.clips
+        edits = next.edits
     }
 }
 
@@ -112,6 +143,12 @@ nonisolated struct NanoReelRequest: Identifiable, Sendable {
     /// Project's languages dubs into these, even if the project changes
     /// while the reel waits in the queue.
     var projectLanguages: ProjectLanguages? = nil
+    /// Dub languages added to the recipe's for this reel.
+    var addedLanguages: [String] = []
+    /// Each dub's own passages by `NanoLanguagePick` key, as they were
+    /// checked: Try Again and a queued reel play the same ones. Nil lets the
+    /// render move the ends to whole sentences itself (Talking Head).
+    var passages: [String: [NanoClip]]? = nil
     /// The finished reel this one makes again, for the clips that missed lip sync.
     var retryOf: Int64? = nil
     /// Waiting in the queue, but only until the user asks: a Stop or a
@@ -153,15 +190,23 @@ nonisolated enum NanoReelQueue {
 nonisolated enum NanoPlan {
     /// The reel's plan: its clips in order, joined by hard cuts.
     /// `sceneIDs` runs alongside `clips`.
-    static func plan(clips: [NanoClip], sceneIDs: [Int64], name: String, headline: String?) -> WizardPlan {
-        let pieces = zip(clips, sceneIDs).map { clip, sceneID in
+    /// `languages` are the dubs' own passages; each keeps its original's scene.
+    static func plan(clips: [NanoClip], sceneIDs: [Int64], name: String, headline: String?,
+                     languages: [String: [NanoClip]]? = nil) -> WizardPlan {
+        func piece(_ clip: NanoClip, _ sceneID: Int64) -> WizardPlanClip {
             var piece = WizardPlanClip(sceneID: sceneID, start: clip.start, end: clip.end)
             piece.brollCuts = clip.brollCuts
             return piece
         }
-        return WizardPlan(targetDuration: clips.reduce(0) { $0 + $1.duration }, rationale: name,
+        let pieces = zip(clips, sceneIDs).map(piece)
+        let scenes = Dictionary(zip(clips.map(\.id), sceneIDs), uniquingKeysWith: { first, _ in first })
+        var plan = WizardPlan(targetDuration: clips.reduce(0) { $0 + $1.duration }, rationale: name,
                           musicName: nil, musicVolume: 0, clips: pieces,
                           transitions: Array(repeating: "cut", count: max(0, pieces.count - 1)), headline: headline)
+        plan.languageClips = languages?.mapValues { own in
+            own.compactMap { clip in scenes[clip.id].map { piece(clip, $0) } }
+        }
+        return plan
     }
 
     /// The reel's name: the headline, else the first clip's title or words.

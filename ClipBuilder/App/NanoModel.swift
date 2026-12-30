@@ -20,6 +20,12 @@ final class NanoModel {
         var transcript = TranscriptQATrim.Transcript()
         var questions: [TranscriptQASections.Section] = []
         var doubts: [TranscriptWordRules.Doubt] = []
+        /// The words with their times, for whole sentences in the dubs.
+        var speech = DubClipExtension.Speech()
+        /// Each dub language's words under the transcript's lines.
+        var translations: [String: [Int: String]] = [:]
+        /// Changes with every reading.
+        var stamp = UUID()
     }
 
     // Steps (docs/Nano-Steps-Plan.md)
@@ -147,6 +153,54 @@ final class NanoModel {
     /// reels by video (saved in neo_reels.skipped_languages): "native" for
     /// the original, else the dub code, lowercased (NanoLanguagePick).
     var skippedLanguages: [Int64: Set<String>] = [:]
+    /// Dub languages added to the recipe's, by video (NanoReelLanguages.added).
+    var addedLanguages: [Int64: [String]] = [:]
+    /// The language open in steps 3 and 4: a dub's code, or nil for the original.
+    var language: String?
+    /// What the AI said about passages, by `NanoPassageCheck.key`.
+    var passageNotes: [String: NanoPassageCheck.Note] = [:]
+    /// Why a language's last check failed, by `languageKey`.
+    var checkProblems: [String: String] = [:]
+    @ObservationIgnored private var readings: [String: (key: ReadingKey, value: NanoLanguageReading)] = [:]
+
+    private struct ReadingKey: Equatable {
+        /// In full: es-MX and es-ES share their passages, not their words.
+        var language: String?
+        var clips: [NanoClip]
+        var edits: [UUID: NanoPassageEdit]?
+        var stamp: UUID
+    }
+
+    static func languageKey(_ language: String?) -> String {
+        NanoLanguagePick.key(language.map { .dub($0) } ?? .native)
+    }
+
+    /// A language's passages, worked out again only when something they
+    /// come from changed.
+    func reading(_ language: String?) -> NanoLanguageReading {
+        let code = Self.languageKey(language)
+        let key = ReadingKey(language: language, clips: draft.clips, edits: language == nil ? nil : draft.edits[code], stamp: content.stamp)
+        if let known = readings[code], known.key == key { return known.value }
+        let speech = content.speech
+        let passages = language == nil
+            ? draft.clips.map { NanoLanguagePassage(clip: $0, original: $0, state: .same) }
+            : NanoLanguageCuts.passages(draft.clips, edits: key.edits, speech: speech)
+        let meaning = NanoPassageCheck.meaningLanguage
+        let value = NanoLanguageReading(entries: passages.map { passage in
+            let range = passage.clip.range
+            let text = words.filter { TranscriptQATrim.contains($0, in: range) }.map(\.text).joined(separator: " ")
+            let cut = NanoLanguageCuts.cutSentence(range, speech: speech)
+            return .init(passage: passage, words: text,
+                         key: NanoPassageCheck.key(range, language: language, meaning: meaning, original: text, rows: content.rows),
+                         cutsStart: cut.start, cutsEnd: cut.end)
+        })
+        readings[code] = (key, value)
+        return value
+    }
+
+    /// The passages of the open language.
+    var shownClips: [NanoClip] { language == nil ? draft.clips : reading(language).clips }
+
     /// Dub languages whose title is being translated now.
     var translatingTitle: Set<String> = []
     /// Of those, the ones whose title changed meanwhile: translated again after.
@@ -180,7 +234,7 @@ final class NanoModel {
     var brollLibrary = NanoBRollLibrary()
     var brollLibraryProjectID: Int64?
 
-    var selectedClip: NanoClip? { draft.clips.first { $0.id == selectedClipID } }
+    var selectedClip: NanoClip? { shownClips.first { $0.id == selectedClipID } }
     var words: [TranscriptQATrim.Word] { content.transcript.words }
     var limits: ClosedRange<Double> { 0...max(0, video?.duration ?? 0) }
 
@@ -220,6 +274,11 @@ final class NanoModel {
         retranslateTitle = []
         titleTranslations = [:]
         skippedLanguages = [:]
+        addedLanguages = [:]
+        language = nil
+        passageNotes = [:]
+        checkProblems = [:]
+        readings = [:]
         roughCut = nil
         roughCutShown = false
         brollLibrary = NanoBRollLibrary()
