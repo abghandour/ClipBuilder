@@ -33,9 +33,8 @@ final class NanoModel {
     /// The furthest step opened since the video or the recipe last changed:
     /// the step bar opens any step up to it, so going back to look loses nothing.
     var reached: NanoStep = .video
-    /// Step 1's search field and All / Ready switch.
+    /// Step 1's search field.
     var videoSearch = ""
-    var readyOnly = false
     /// The project's videos of other types, counted for step 1's line.
     var otherVideos: [(type: VideoType, count: Int)] = []
     /// The spoken language's review state of each listed video.
@@ -74,6 +73,15 @@ final class NanoModel {
     var isLoadingContent = false
     /// Bumped to read the transcript again after a word or speaker changed.
     var contentRevision = 0
+    /// The newest load of the content; earlier ones still running are void.
+    @ObservationIgnored var contentLoad = 0
+
+    /// After a failed read. The page's own task does it, so it stops like
+    /// any other load when the video or its words change.
+    func readContentAgain() {
+        contentError = nil
+        contentRevision += 1
+    }
 
     // The reel
     var draft = NanoDraft()
@@ -159,6 +167,10 @@ final class NanoModel {
     var skippedLanguages: [Int64: Set<String>] = [:]
     /// Dub languages added to the recipe's, by video (NanoReelLanguages.added).
     var addedLanguages: [Int64: [String]] = [:]
+    /// Lip sync switched for one reel's dubs, by video (NanoReelLanguages.lipSync).
+    var lipSyncChoices: [Int64: [String: Bool]] = [:]
+    /// Versions already made that the user ticked to make once more.
+    var makeAgain: Set<LanguageTarget> = []
     /// The language open in steps 3 and 4: a dub's code, or nil for the original.
     var language: String?
     /// What the AI said about passages, by `NanoPassageCheck.key`.
@@ -310,6 +322,8 @@ final class NanoModel {
         titleTranslations = [:]
         skippedLanguages = [:]
         addedLanguages = [:]
+        lipSyncChoices = [:]
+        makeAgain = []
         language = nil
         passageNotes = [:]
         checkProblems = [:]
@@ -337,6 +351,8 @@ final class NanoModel {
         content = Content()
         contentVideoID = nil
         contentError = nil
+        isLoadingContent = false
+        contentLoad &+= 1
         forgetPicks()
         draft = NanoDraft()
         draftKey = nil
@@ -359,7 +375,6 @@ final class NanoModel {
         step = .video
         reached = .video
         videoSearch = ""
-        readyOnly = false
         otherVideos = []
         spokenReview = [:]
         draftIsNew = false

@@ -60,7 +60,7 @@ nonisolated enum NanoOpenIn {
     /// Fields a Nano reel sets on top of its recipe: the overlay's words,
     /// the headline switch a typed title turns on (`NanoSettings.setHeadline`)
     /// and the framing Watch Rough Cut applied.
-    static let perReelKeys = [OverlayTextFill.textsKey, "includeHeadline", "framing"]
+    static let perReelKeys = [OverlayTextFill.textsKey, "includeHeadline", "framing", "lipSync"]
 
     /// Nano's clips as passages: playable ones, in reel order, same ranges.
     static func passages(_ clips: [NanoClip]) -> [ClosedRange<Double>] {

@@ -84,11 +84,10 @@ struct NanoStepsTests {
                 == "1 other video in this project (1 fight) is made in Express or Full.")
     }
 
-    @Test func searchAndReadyFilter() {
+    @Test func searchFiltersByName() {
         let videos = [video(1, .interview, name: "Raoni Remote.mov"), video(2, .podcast, name: "Spinelli Podcast.mov")]
-        #expect(NanoVideoFilter.filtered(videos, search: "raoni", readyOnly: false, transcribed: []).map(\.id) == [1])
-        #expect(NanoVideoFilter.filtered(videos, search: "", readyOnly: true, transcribed: [2]).map(\.id) == [2])
-        #expect(NanoVideoFilter.filtered(videos, search: " ", readyOnly: false, transcribed: []).count == 2)
+        #expect(NanoVideoFilter.filtered(videos, search: "raoni").map(\.id) == [1])
+        #expect(NanoVideoFilter.filtered(videos, search: " ").count == 2)
     }
 
     // MARK: Step 2
@@ -140,6 +139,23 @@ struct NanoStepsTests {
         #expect(NanoRecipeFilter.hiddenLine(many)?.hasSuffix("R3 (Fight) and 2 more.") == true)
     }
 
+    /// Step 2's column: what is on, in few lines, and one line for the rest.
+    @Test func theColumnListsOnlyWhatIsOn() {
+        let rows: [NanoRecipeSummary.Row] = [
+            .init(label: "Layout", value: "16:9, Original framing"), .init(label: "Length", value: "About 58 s"),
+            .init(label: "Captions", value: "Kinetic"), .init(label: "Name tags", value: "None"),
+            .init(label: "Music", value: "Any track"), .init(label: "Logo", value: "None"),
+            .init(label: "End", value: "Outro video"), .init(label: "Languages", value: "Portuguese"), .init(label: "Lip sync", value: "Off"),
+        ]
+        let column = NanoRecipeSummary.column(rows, languages: ["Portuguese", "English"], ending: "Watch on YouTube")
+        #expect(column.rows.map { "\($0.label): \($0.value)" } == [
+            "Layout: 16:9, original framing, about 58 s", "Captions: Kinetic", "Sound: Music, any track",
+            "Ends with: Watch on YouTube", "Languages: Portuguese and English"])
+        #expect(column.rows.last?.note == "Change them in the next step")
+        #expect(column.off == "Off: name tags, logo, lip sync")
+        #expect(NanoRecipeSummary.column([rows[0]], languages: [], ending: nil).off == nil)
+    }
+
     @Test func summaryListsWhatTheRecipeSets() {
         let settings: [String: JSONSetting] = [
             "addCaptions": .bool(true), "captionStyleID": .string("abc"), "nameTags": .bool(true),
@@ -187,6 +203,7 @@ struct NanoStepsTests {
         #expect(NanoPassagePick.meter(seconds: 14.4, target: 13, recorded: 600, wholeClip: false).fit == .onLength)
         #expect(NanoPassagePick.meter(seconds: 14.6, target: 13, recorded: 600, wholeClip: false).fit == .long)
         let short = NanoPassagePick.meter(seconds: 25, target: 30, recorded: 600, wholeClip: false)
+        #expect(short.short == "5 s short" && on.short.isEmpty)
         #expect(short.fit == .short && short.caption == "5 s shorter than the recipe's 0:30")
         let long = NanoPassagePick.meter(seconds: 40, target: 30, recorded: 600, wholeClip: false)
         #expect(long.fit == .long && long.isOver && long.caption == "10 s longer than the recipe's 0:30")
@@ -194,7 +211,7 @@ struct NanoStepsTests {
         let own = NanoPassagePick.meter(seconds: 40, target: 45, recorded: 600, wholeClip: false, custom: true)
         #expect(own.fit == .short && own.caption == "5 s shorter than your 0:45")
         let whole = NanoPassagePick.meter(seconds: 69, target: nil, recorded: 72, wholeClip: true)
-        #expect(whole.caption == "Of 1:12 recorded")
+        #expect(whole.caption == "Of 1:12 recorded" && whole.short == "of 1:12")
         #expect(abs(whole.fraction - 69.0 / 72) < 0.001)
         #expect(NanoPassagePick.clock(3850) == "1:04:10")
     }

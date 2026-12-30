@@ -3,7 +3,7 @@ import Foundation
 /// Nano's languages (docs/Nano-Languages-Plan.md): which ones a reel is made
 /// in, each dub's own passages, and whether they make sense.
 extension AppStore {
-    // MARK: Step 2's list
+    // MARK: Step 3's list
 
     func nanoLanguageRows(_ video: VideoRecord) -> [NanoLanguagePick.Row] {
         let options = nanoOptions(nano.settings, video: video, added: [])
@@ -35,15 +35,34 @@ extension AppStore {
 
     func nanoRemoveAddedLanguage(_ code: String, video: VideoRecord) {
         guard nano.draftKey?.videoID == video.id else { return }
+        // The last language stays.
+        guard NanoLanguagePick.canSwitch(.dub(code), in: nanoLanguageRows(video)) else { return }
         nano.addedLanguages[video.id]?.removeAll { LanguageTarget.sameCode($0, code) }
         nanoCloseMissingLanguage(video)
         nanoSaveDraft()
     }
 
+    /// Step 4's lip sync switch: for one dub of this reel; the recipe stays as it is.
+    func nanoSetLipSync(_ on: Bool, language: String, video: VideoRecord) {
+        guard nano.draftKey?.videoID == video.id else { return }
+        let key = NanoLanguagePick.key(.dub(language))
+        // As the recipe has it: nothing to remember, so a changed recipe is followed.
+        let recipe = nanoOptions(nano.settings, video: video, lipSync: [:]).lipSyncs(language)
+        nano.lipSyncChoices[video.id, default: [:]][key] = on == recipe ? nil : on
+        nanoSaveDraft()
+    }
+
+    /// A version's tick in step 4. One already made is ticked to make it once more.
+    func nanoTick(_ target: LanguageTarget, video: VideoRecord, made: Bool) {
+        guard made else { nanoToggleLanguage(target, video: video); return }
+        if nano.makeAgain.remove(target) == nil { nano.makeAgain.insert(target) }
+    }
+
     /// Who has no voice yet in each dub language: nothing for a language
     /// whose voices are ready, nil for one whose voices could not be read.
-    func nanoVoiceGaps(_ video: VideoRecord, languages: [String]) async -> [String: [String]?] {
-        let speakers = await dubSpeakers(videos: [video])
+    /// `passages`: who speaks in the reel; nil counts the whole video.
+    func nanoVoiceGaps(_ video: VideoRecord, languages: [String], passages: [ClosedRange<Double>]?) async -> [String: [String]?] {
+        let speakers = await dubSpeakers(videos: [video], passages: passages)
         let chosen = Set(dubVoiceCheckLanguages(languages))
         let lists = await dubVoiceLists(languages)
         return Dictionary(uniqueKeysWithValues: languages.map { language in
@@ -55,6 +74,38 @@ extension AppStore {
                                           available: [language: Set(list.map(\.identifier))])
             return (language, speakers.filter { gaps[$0.key] != nil }.map(\.name))
         })
+    }
+
+    /// The source times these versions play; nil with no passages yet or the
+    /// transcript unread, when nobody can say. Empty when these versions left
+    /// every passage out: no one is heard, not the whole video.
+    func nanoPassages(_ targets: [LanguageTarget]) -> [ClosedRange<Double>]? {
+        // A dub's passages run to the end of their sentences, which only the
+        // words can say.
+        guard let videoID = nano.videoID, nano.contentVideoID == videoID, !nano.draft.clips.isEmpty else { return nil }
+        return targets.flatMap { nano.reading($0.dubLanguage).clips.map(\.range) }
+    }
+
+    /// Choose… in step 3: the voices sheet for every dub of this reel.
+    func nanoChooseVoices(_ video: VideoRecord) {
+        let picked = nanoSelectedLanguages(nanoOptions(nano.settings, video: video), video: video).filter(\.isDub)
+        let dubs = picked.compactMap(\.dubLanguage)
+        guard !dubs.isEmpty, dubVoicesPrompt == nil else { return }
+        let generation = profileGeneration, projectID = activeProjectID, epoch = generatePanelEpoch(.nano)
+        // Nobody to list in a reel without passages: the video's people then.
+        let passages = nanoPassages(picked).flatMap { $0.isEmpty ? nil : $0 }
+        Task {
+            // A popover it was asked from closes first.
+            async let pause: Void? = try? Task.sleep(for: .milliseconds(300))
+            let speakers = await dubSpeakers(videos: [video], passages: passages)
+            _ = await pause
+            guard generation == profileGeneration, projectID == activeProjectID, epoch == generatePanelEpoch(.nano),
+                  nano.videoID == video.id, nano.step == .transcript, dubVoicesPrompt == nil else { return }
+            dubVoicesPrompt = DubVoicesPrompt(panel: .nano, profileGeneration: generation, projectID: projectID, panelEpoch: epoch,
+                                              videoID: video.id, speakers: speakers, languages: dubs,
+                                              checked: dubVoiceCheckLanguages(dubs), recipeName: nil,
+                                              inReel: passages != nil, confirm: "Done", proceed: {})
+        }
     }
 
     // MARK: The open language
@@ -135,16 +186,6 @@ extension AppStore {
         // A version always has something to play.
         if choice == .leaveOut, nano.shownClips.count < 2 { return }
         nanoEdit { $0.setEdit(edit, for: id, language: NanoModel.languageKey(language)) }
-    }
-
-    /// Every passage of the languages switched on that needs a look.
-    func nanoLanguageWarnings(_ video: VideoRecord) -> [(language: String?, warnings: [(number: Int, text: String)])] {
-        var result: [(language: String?, warnings: [(number: Int, text: String)])] = []
-        for target in nanoSelectedLanguages(nanoOptions(nano.settings, video: video), video: video) {
-            let found = nano.reading(target.dubLanguage).warnings(notes: nano.passageNotes, isDub: target.isDub)
-            if !found.isEmpty { result.append((language: target.dubLanguage, warnings: found)) }
-        }
-        return result
     }
 
     /// Step 4's Fix: that language's passage in step 3.

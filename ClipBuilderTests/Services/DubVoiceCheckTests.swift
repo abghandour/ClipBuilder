@@ -88,6 +88,23 @@ struct DubVoiceCheckTests {
         #expect(DubVoiceCheck.heard(rows: [], turns: turns).map(\.key) == ["raoni"])
     }
 
+    /// A reel with only Alice does not ask for Marcello's voice.
+    @Test func onlyWhoSpeaksInTheReelCounts() {
+        let turns = [Fixtures.speakerTurn(videoID: 1, start: 0, end: 10, personKey: "alice"),
+                     Fixtures.speakerTurn(videoID: 1, start: 10, end: 20, personKey: "marcello"),
+                     Fixtures.speakerTurn(videoID: 1, start: 20, end: 60, personKey: "alice")]
+        let rows = [row(1, 0, 10), row(2, 10, 20), row(3, 20, 60)]
+        // The first passage ends where Marcello starts: touching is not hearing.
+        let reel = DubVoiceCheck.heard(rows: rows, turns: turns, within: [2...10, 25...30])
+        // A clone may still use everything they say in the video.
+        #expect(reel == [.init(key: "alice", aloneSeconds: 50)])
+        // A dub that left every passage out hears nobody, not the whole video.
+        #expect(DubVoiceCheck.heard(rows: rows, turns: turns, within: []).isEmpty)
+        #expect(DubVoiceCheck.heard(rows: rows, turns: turns, within: [8...12]).map(\.key) == ["alice", "marcello"])
+        #expect(DubVoiceCheck.heard(rows: rows, turns: turns).map(\.key) == ["alice", "marcello"])
+        #expect(DubVoiceCheck.message(recipe: nil, languages: ["en"], inReel: true).contains("in this reel"))
+    }
+
     @Test func severalVideosAddUpAloneTime() {
         let merged = DubVoiceCheck.merging([.init(key: "raoni", aloneSeconds: 10), .init(key: "unknown", aloneSeconds: 5)],
                                            [.init(key: "alice", aloneSeconds: 3), .init(key: "raoni", aloneSeconds: 25)])

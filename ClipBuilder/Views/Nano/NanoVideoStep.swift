@@ -8,11 +8,9 @@ struct NanoVideoStep: View {
 
     var body: some View {
         let nano = store.nano
-        let transcribed = Set(nano.videos.map(\.id).filter { store.transcriptFacts[$0] != nil })
-        let shown = NanoVideoFilter.filtered(nano.videos, search: nano.videoSearch, readyOnly: nano.readyOnly,
-                                             transcribed: transcribed)
+        let shown = NanoVideoFilter.filtered(nano.videos, search: nano.videoSearch)
         VStack(alignment: .leading, spacing: Theme.spaceM) {
-            header(total: nano.videos.count, ready: transcribed.count)
+            header
             if let error = nano.sourcesError {
                 FormCaption(error, tone: .warning)
                 Button("Try Again") { Task { await store.nanoLoadSources() } }
@@ -34,7 +32,7 @@ struct NanoVideoStep: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Theme.spaceM) {
                         if shown.isEmpty {
-                            Text(nano.readyOnly ? "No video here has a transcript yet." : "No video matches “\(nano.videoSearch)”.")
+                            Text("No video matches “\(nano.videoSearch)”.")
                                 .foregroundStyle(.secondary)
                         }
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 300), spacing: Theme.spaceM, alignment: .top)],
@@ -52,7 +50,7 @@ struct NanoVideoStep: View {
         .padding(Theme.spaceL)
     }
 
-    private func header(total: Int, ready: Int) -> some View {
+    private var header: some View {
         @Bindable var nano = store.nano
         return HStack(alignment: .top, spacing: Theme.spaceM) {
             VStack(alignment: .leading, spacing: 2) {
@@ -63,12 +61,6 @@ struct NanoVideoStep: View {
             Spacer(minLength: Theme.spaceS)
             TextField("Find a video", text: $nano.videoSearch)
                 .textFieldStyle(.roundedBorder).frame(maxWidth: 240)
-            Picker("Show", selection: $nano.readyOnly) {
-                Text("All \(total)").tag(false)
-                Text("Ready \(ready)").tag(true)
-            }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
-            .help("Ready: videos with a transcript")
         }
     }
 

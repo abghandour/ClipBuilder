@@ -70,7 +70,8 @@ nonisolated enum LanguageTarget: Hashable, Codable, Sendable {
         // Already resolved: a language's copy never reads the project again.
         copy.dubLanguagesFrom = nil
         copy.runIncludesDub = runIncludesDub
-        if !target.isDub { copy.lipSync = nil }
+        if !options.lipSyncs(target.dubLanguage) { copy.lipSync = nil }
+        copy.lipSyncOff = nil
         return copy
     }
 

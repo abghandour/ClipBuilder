@@ -41,23 +41,7 @@ nonisolated struct LipSyncReport: Codable, Sendable, Hashable {
 
 /// Nano's Lip sync row in step 4 and in the recipe's summary. Pure.
 nonisolated enum NanoLipSync {
-    /// What Generate is expected to spend: every dub of the whole reel.
-    /// Clips already synced cost nothing, so this is the most it should be.
-    static func estimate(reelSeconds: Double, dubs: Int, model: LipSync.Model) -> String {
-        LipSync.estimateLabel(seconds: max(0, reelSeconds) * Double(max(0, dubs)), model: model)
-    }
-
-    /// "Sync 3, about $5.43".
-    static func value(reelSeconds: Double, dubs: Int, model: LipSync.Model) -> String {
-        "\(model.label), \(estimate(reelSeconds: reelSeconds, dubs: dubs, model: model))"
-    }
-
-    /// The row once it is known how much is already lip-synced: `owed`
-    /// seconds of `total` are still to pay for.
-    static func value(owed: Double, model: LipSync.Model) -> String {
-        owed < 0.05 ? "Already lip-synced, nothing to pay" : "\(model.label), \(LipSync.estimateLabel(seconds: owed, model: model))"
-    }
-
+    /// `owed` seconds of `total` are still to pay for.
     static func caption(owed: Double, total: Double) -> String {
         if owed < 0.05 { return "The lip-synced clips are saved. Captions, titles and other overlays can change without paying again." }
         let saved = max(0, total - owed)

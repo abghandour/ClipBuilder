@@ -16,6 +16,9 @@ nonisolated enum RecipePreviewSteps {
         case pause
         case watermark
         case endCard
+        /// The opening and closing bumper clips.
+        case intro
+        case outro
 
         /// The order names are listed in a label.
         var rank: Int {
@@ -28,6 +31,8 @@ nonisolated enum RecipePreviewSteps {
             case .pause: 5
             case .endCard: 6
             case .watermark: 7
+            case .intro: 8
+            case .outro: 9
             }
         }
 
@@ -47,6 +52,8 @@ nonisolated enum RecipePreviewSteps {
             case .pause: "pause"
             case .watermark: "watermark"
             case .endCard: "endCard"
+            case .intro: "intro"
+            case .outro: "outro"
             }
         }
 
@@ -68,6 +75,11 @@ nonisolated enum RecipePreviewSteps {
         var time: Double
         var label: String
         var shows: Set<Element>
+        /// What the still is called under it (`RecipePreviewLooks`).
+        var name = ""
+        /// The source time drawn when it is not the step's own place in the
+        /// reel: a pause, or the other person speaking.
+        var footage: Double? = nil
 
         /// Stable text identity for cache keys.
         var key: String {
@@ -103,6 +115,10 @@ nonisolated enum RecipePreviewSteps {
         /// passages, a set cadence's cuts); nil when the AI picks the cuts,
         /// read as several clips with the pause in a middle one.
         var cuts: [Double]? = nil
+        /// The bumpers' lengths. The render puts them in first, then lays the
+        /// overlays over the finished cut, so times count from the opening clip.
+        var intro = 0.0
+        var outro = 0.0
 
         init(templates: [OverlayTemplate], hasLogo: Bool, makesEndCard: Bool, firstWord: Double = 0, firstClip: Double? = nil,
              hasHeadline: Bool = true, cuts: [Double]? = nil) {
@@ -214,13 +230,13 @@ nonisolated enum RecipePreviewSteps {
 
     /// The length the fixed overlay and a template watermark are placed over:
     /// the render lays them over the whole cut, end card included.
-    static func overlayLength(length: Double, makesEndCard: Bool) -> Double {
-        length + (makesEndCard ? WizardEngine.outroCardSeconds : 0)
+    static func overlayLength(length: Double, makesEndCard: Bool, bumpers: Double = 0) -> Double {
+        length + (makesEndCard ? WizardEngine.outroCardSeconds : 0) + bumpers
     }
 
     /// The same from a planned step list: up to the end of its end card.
     static func overlayLength(steps: [Step], length: Double) -> Double {
-        max(length, steps.filter { $0.shows.contains(.endCard) }.map(\.end).max() ?? length)
+        max(length, steps.filter { $0.shows.contains(.endCard) || $0.shows.contains(.outro) }.map(\.end).max() ?? length)
     }
 
     /// The reel length a recipe's preview walks: its target, else 30 s.
@@ -234,12 +250,17 @@ nonisolated enum RecipePreviewSteps {
     }
 
     /// Every element's window on the reel's clock. The end card follows the
-    /// last clip; everything else sits inside `0..<length`.
+    /// last clip; everything else sits inside `0..<length`, which an opening
+    /// clip moves back by its own length.
     static func windows(options: WizardOptions, length: Double, context: Context) -> [Window] {
         guard length > 0, length.isFinite else { return [] }
         var result: [Window] = []
         // The fixed overlay and a template watermark cover the end card too.
-        let overlayLength = overlayLength(length: length, makesEndCard: context.makesEndCard)
+        let overlayLength = overlayLength(length: length, makesEndCard: context.makesEndCard, bumpers: context.intro + context.outro)
+        /// A window of the footage itself, on the finished reel's clock.
+        func clip(_ element: Element, _ start: Double, _ end: Double) -> Window {
+            Window(element: element, start: context.intro + start, end: context.intro + end)
+        }
         // Fixed overlay: each item of the design at its own start and end.
         if let block = titleBlock(options: options, templates: context.templates, length: overlayLength) {
             var document = TimelineDocument()
@@ -262,16 +283,16 @@ nonisolated enum RecipePreviewSteps {
                     result.append(Window(element: .headline, start: start, end: end))
                 }
             } else {
-                result.append(Window(element: .headline, start: 0, end: length))
+                result.append(clip(.headline, 0, length))
             }
         }
         // A name tag runs the length of the clip it labels.
         if options.usesNameTags {
-            result.append(Window(element: .nameTag, start: 0, end: min(length, context.firstClip ?? length)))
+            result.append(clip(.nameTag, 0, min(length, context.firstClip ?? length)))
         }
         if options.addCaptions {
             let first = min(max(0, context.firstWord), length)
-            if first < length { result.append(Window(element: .captions, start: first, end: length)) }
+            if first < length { result.append(clip(.captions, first, length)) }
         }
         // The first cutaway: no sooner than the planner's lead-in, no longer
         // than its longest cut, inside the first clip.
@@ -280,14 +301,14 @@ nonisolated enum RecipePreviewSteps {
             let start = vip ? VIPBRollSchedule.lead : PodcastHighlightBRollPlanner.leadIn
             let span = vip ? VIPBRollSchedule.maximum : PodcastHighlightBRollPlanner.longestCut
             let end = min(length, start + span)
-            if end > start { result.append(Window(element: .bRoll, start: start, end: end)) }
+            if end > start { result.append(clip(.bRoll, start, end)) }
         }
         // A pause on contact: the hold the recipe asks for, where a strike
         // lands. The strike's place is the footage's; the middle stands in.
         if let hold = options.strikeImpactFreeze,
            let start = pauseStart(options, length: length, cuts: context.cuts) {
             let end = min(length, start + max(hold, shortest))
-            if end > start { result.append(Window(element: .pause, start: start, end: end)) }
+            if end > start { result.append(clip(.pause, start, end)) }
         }
         if options.includeWatermark {
             // A template watermark is a final overlay over the whole cut; the
@@ -296,12 +317,14 @@ nonisolated enum RecipePreviewSteps {
                                                  totalDuration: overlayLength) != nil {
                 result.append(Window(element: .watermark, start: 0, end: overlayLength))
             } else if context.hasLogo {
-                result.append(Window(element: .watermark, start: 0, end: length))
+                result.append(clip(.watermark, 0, length))
             }
         }
         if context.makesEndCard {
-            result.append(Window(element: .endCard, start: length, end: length + WizardEngine.outroCardSeconds))
+            result.append(clip(.endCard, length, length + WizardEngine.outroCardSeconds))
         }
+        if context.intro > 0 { result.append(Window(element: .intro, start: 0, end: context.intro)) }
+        if context.outro > 0 { result.append(Window(element: .outro, start: overlayLength - context.outro, end: overlayLength)) }
         return result
     }
 
@@ -309,9 +332,10 @@ nonisolated enum RecipePreviewSteps {
     static func steps(options: WizardOptions, length: Double, context: Context) -> [Step] {
         let templateWatermark = options.includeWatermark
             && WizardFixedOverlay.watermarkBlock(options: options, templates: context.templates,
-                                                 totalDuration: overlayLength(length: length, makesEndCard: context.makesEndCard)) != nil
+                                                 totalDuration: overlayLength(length: length, makesEndCard: context.makesEndCard,
+                                                                             bumpers: context.intro + context.outro)) != nil
         let headlineDesigned = WizardFixedOverlay.headlineTemplate(options: options, templates: context.templates) != nil
-        return steps(windows: windows(options: options, length: length, context: context), length: length,
+        return steps(windows: windows(options: options, length: length, context: context), length: context.intro + length,
                      hiddenUnderBRoll: hiddenUnderBRoll(watermarkIsLogo: !templateWatermark, headlineIsCard: !headlineDesigned))
     }
 
@@ -452,6 +476,8 @@ nonisolated enum RecipePreviewSteps {
         case .pause: "Pause on contact"
         case .watermark: "Logo"
         case .endCard: "End card"
+        case .intro: "Opening clip"
+        case .outro: "Closing clip"
         }
     }
 

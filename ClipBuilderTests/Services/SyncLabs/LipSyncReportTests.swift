@@ -54,9 +54,7 @@ struct LipSyncReportTests {
         #expect(options(lipSync: false).lipSync != true)
     }
 
-    @Test func theRowNamesTheModelAndTheCost() {
-        #expect(NanoLipSync.value(reelSeconds: 41, dubs: 1, model: .sync3) == "Sync 3, about $5.45")
-        #expect(NanoLipSync.value(reelSeconds: 30, dubs: 2, model: .standard) == "Lipsync 2, about $3.00")
+    @Test func theCaptionCountsTheDubs() {
         #expect(NanoLipSync.caption(reelSeconds: 30, dubs: 2).hasPrefix("For 2 dubs of 30 seconds"))
     }
 

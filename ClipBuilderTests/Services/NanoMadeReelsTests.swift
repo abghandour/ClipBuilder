@@ -66,6 +66,26 @@ struct NanoMadeReelsTests {
         #expect(try NanoMadeReels.fingerprint(.dub("en-US"), source(), stored([row, corrected])) != made)
     }
 
+    /// Switched off for this dub or off in the recipe: the same reel.
+    @Test func lipSyncSwitchedOffIsAnotherReel() throws {
+        let off = try key(.dub("en-US")) { $0.options.lipSyncOff = ["en"] }
+        #expect(try off != key(.dub("en-US")))
+        #expect(try off == key(.dub("en-US")) { $0.options.lipSync = nil })
+        #expect(try key(.dub("en-US")) { $0.options.lipSyncOff = ["es"] } == key(.dub("en-US")))
+    }
+
+    /// Its dubs were made before: the original made alone cuts its fillers.
+    @Test func anOriginalMadeAloneIsToldApart() throws {
+        func made(_ withDub: Bool?, alone: Bool = false) throws -> String {
+            try NanoMadeReels.fingerprint(.native, source {
+                $0.options.removeFillerWords = true
+                if alone { $0.clips[.dub("en-US")] = nil }
+            }, stored([row, original]), withDub: withDub)
+        }
+        #expect(try made(false) == made(nil, alone: true))
+        #expect(try made(false) != made(nil))
+    }
+
     @Test func lipSyncChoicesDoNotTouchTheOriginal() throws {
         #expect(try key(.native) == key(.native) { $0.lipSyncModel = .standard; $0.engine = .mac; $0.options.lipSync = nil })
     }
@@ -196,8 +216,6 @@ struct NanoMadeReelsTests {
     }
 
     @Test func theCostSaysWhatIsSaved() {
-        #expect(NanoLipSync.value(owed: 0, model: .sync3) == "Already lip-synced, nothing to pay")
-        #expect(NanoLipSync.value(owed: 41, model: .sync3) == "Sync 3, about $5.45")
         #expect(NanoLipSync.caption(owed: 19, total: 34).contains("15 seconds already lip-synced cost nothing"))
     }
 

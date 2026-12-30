@@ -37,9 +37,16 @@ extension AppStore {
         let headline = nanoHeadline
         let clips = nano.draft.clips
         nanoOpenNotice = nil
+        // The AI Wizard has one lip sync switch for all dubs: never on when
+        // every dub here has it off.
+        var look = nano.settings
+        if nano.lipSyncChoices[video.id]?.isEmpty == false {
+            let options = nanoOptions(nano.settings, video: video)
+            look.set("lipSync", .bool(nanoSelectedLanguages(options, video: video).contains { options.lipSyncs($0.dubLanguage) }))
+        }
         pendingNanoOpen = NanoOpenIn.Request(target: target, profileName: activeProfile.profileName, projectID: projectID,
             videoID: video.id, videoPath: video.path ?? "", videoName: video.filename,
-            recipeID: nano.settings.recipeID, settings: nano.settings, passages: NanoOpenIn.passages(clips),
+            recipeID: nano.settings.recipeID, settings: look, passages: NanoOpenIn.passages(clips),
             title: NanoPlan.title(clips: clips, words: nano.words, headline: headline), headline: headline,
             overlayDesign: nanoOverlayKey(videoID: video.id)?.design ?? [])
         wizardMode = target == .express ? .express : .full

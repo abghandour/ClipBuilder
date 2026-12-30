@@ -23,6 +23,8 @@ struct NanoAIDirectionMenu: View {
     /// Opens the prompt field elsewhere, where this menu is built once per
     /// width; nil opens it here.
     var onPrompt: (() -> Void)?
+    /// Opens the choice of AI model.
+    var onModel: (() -> Void)?
     /// Nil: again with `current`; else the menu's new choice.
     let run: (NanoAIDirection?) -> Void
 
@@ -60,6 +62,10 @@ struct NanoAIDirectionMenu: View {
                 }
                 Button(findingAll ? "Finding All Moods…" : "Find All Moods", systemImage: "square.stack.3d.up", action: findAll)
                     .disabled(findingAll)
+            }
+            if let onModel {
+                Divider()
+                Button("AI Model…", systemImage: "gearshape", action: onModel)
             }
         } label: {
             if let title {

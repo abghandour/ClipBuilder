@@ -58,7 +58,7 @@ struct DubVoicesSheet: View {
         VStack(alignment: .leading, spacing: Theme.spaceM) {
             VStack(alignment: .leading, spacing: Theme.spaceXS) {
                 Text(DubVoiceCheck.title(languages: prompt.languages)).font(.headline)
-                Text(DubVoiceCheck.message(recipe: prompt.recipeName, languages: prompt.languages))
+                Text(DubVoiceCheck.message(recipe: prompt.recipeName, languages: prompt.languages, inReel: prompt.inReel))
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -88,7 +88,7 @@ struct DubVoicesSheet: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { store.dubVoicesPrompt = nil }
                     .keyboardShortcut(.cancelAction)
-                Button("Continue") {
+                Button(prompt.confirm) {
                     let proceed = prompt.proceed
                     let current = prompt.isCurrent(in: store)
                     store.dubVoicesPrompt = nil

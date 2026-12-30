@@ -290,6 +290,12 @@ struct RecipeSnapshotRequest: Sendable {
                                                                  maxDimension: 640)
             guard wanted() else { return nil }
         }
+        if let path = step?.bumperPath {
+            let seconds = store.bumpers.first { $0.path == path }?.duration ?? 0
+            // Late enough for its words to be up, before it fades out.
+            step?.bumperFrame = await store.thumbnails.thumbnail(for: URL(fileURLWithPath: path), at: seconds * 0.7, maxDimension: 640)
+            guard wanted() else { return nil }
+        }
         let model = WizardPreviewModel(thumbnails: store.thumbnails)
         model.setScenes([request.scene])
         await model.loadScene(request.scene, database: store.database, people: store.people,
@@ -492,29 +498,30 @@ struct RecipeSnapshotRequest: Sendable {
     }
 
     /// One request per step of a recipe's preview, on footage from `anchor`
-    /// on: each step draws the anchor's time plus its reel time, kept in the
-    /// scene. The key adds the step's time and elements to the poster's.
-    /// `templateStamp` is the overlay templates' content the plan read
-    /// (`RecipeStepPlan`), so editing a template renders the steps again.
-    static func stepRequests(for recipe: VideoRecipe, anchor: (RecipeMoment, SceneRecord),
-                             steps: [RecipePreviewSteps.Step], length: Double, headline: String? = nil,
-                             templateStamp: String = "", store: AppStore) -> [RecipeSnapshotRequest] {
-        let (moment, scene) = anchor
+    /// on: each step draws the anchor's time plus its reel time, or the
+    /// step's own `footage`, kept in its scene (one of `scenes`, else the
+    /// anchor's). The key adds the step's time and elements to the poster's;
+    /// the plan's template stamp renders again when a template is edited.
+    static func stepRequests(for recipe: VideoRecipe, anchor: (RecipeMoment, SceneRecord), plan: RecipeStepPlan,
+                             scenes: [SceneRecord] = [], store: AppStore) -> [RecipeSnapshotRequest] {
+        let (moment, anchorScene) = anchor
         let stamp = profileStamp(store.activeProfile) + "|p\(store.activeProjectID ?? 0)"
-        let base = RecipeSnapshotKey.make(recipe: recipe, moment: moment, path: scene.videoPath,
+        let base = RecipeSnapshotKey.make(recipe: recipe, moment: moment, path: anchorScene.videoPath,
                                           profileStamp: stamp, attributes: fileAttributes)
-        let overlayLength = RecipePreviewSteps.overlayLength(steps: steps, length: length)
-        return steps.map { step in
+        return plan.steps.map { step in
+            let scene = step.footage.flatMap { time in
+                scenes.first { $0.videoID == anchorScene.videoID && $0.startTime <= time && time <= $0.endTime }
+            } ?? anchorScene
             var at = moment
-            at.time = RecipePreviewSteps.footageTime(anchor: moment.time, reelTime: step.time,
-                                                     sceneStart: scene.startTime, sceneEnd: scene.endTime)
+            at.time = step.footage.map { min(max($0, scene.startTime), max(scene.startTime, scene.endTime - 0.05)) }
+                ?? RecipePreviewSteps.footageTime(anchor: moment.time, reelTime: max(0, step.time - plan.lead),
+                                                  sceneStart: scene.startTime, sceneEnd: scene.endTime)
             // The footage time drawn and the scene's bounds: a trimmed scene clamps elsewhere.
-            let suffix = RecipeSnapshotKey.stableHash([step.key, "\(length)", headline ?? "", templateStamp,
+            let suffix = RecipeSnapshotKey.stableHash([step.key, "\(plan.length)", plan.templateStamp, plan.bumper(for: step) ?? "",
                 String(format: "%.2f|%.2f|%.2f", at.time, scene.startTime, scene.endTime)].joined(separator: "|"))
             return RecipeSnapshotRequest(recipe: recipe, moment: at, scene: scene, key: base + "-s" + suffix,
                                          profileName: store.activeProfile.profileName, projectID: store.activeProjectID,
-                                         step: .init(reelTime: step.time, reelLength: length, shows: step.shows,
-                                                     headline: headline, overlayLength: overlayLength))
+                                         step: plan.draw(step))
         }
     }
 
@@ -524,43 +531,77 @@ struct RecipeSnapshotRequest: Sendable {
     /// `hasHeadline` false: the reel's title is empty, so no headline card.
     /// `cuts` nil: the pacing's cuts when it sets a cadence (a reel's
     /// passages are given as their joins).
+    /// `place` and `speech` nil: the elements' own steps (a card's still);
+    /// given, the looks the footage really has (`RecipePreviewLooks`).
     nonisolated static func plannedSteps(options: WizardOptions, profile: BrandProfile, length: Double?,
-                                         firstClip: Double?, hasHeadline: Bool = true,
-                                         cuts: [Double]? = nil) async -> RecipeStepPlan {
+                                         firstClip: Double?, hasHeadline: Bool = true, cuts: [Double]? = nil,
+                                         bumpers: RecipeStepPlan.Bumpers = .init(),
+                                         place: RecipePreviewLooks.Place? = nil,
+                                         speech: RecipePreviewLooks.Speech = .init()) async -> RecipeStepPlan {
         await Task.detached(priority: .userInitiated) {
             let length = length ?? RecipePreviewSteps.length(options: options)
             let templates = OverlayTemplateStore.list()
-            let context = RecipePreviewSteps.Context(options: options, profile: profile, templates: templates,
+            var context = RecipePreviewSteps.Context(options: options, profile: profile, templates: templates,
                                                      firstClip: firstClip ?? options.pacing.interval(at: 0),
                                                      hasHeadline: hasHeadline,
                                                      cuts: cuts ?? RecipePreviewSteps.pacingCuts(options.pacing, length: length))
-            return RecipeStepPlan(steps: RecipePreviewSteps.steps(options: options, length: length, context: context),
-                                  length: length,
-                                  templateStamp: RecipeStepPlan.templateStamp(options: options, templates: templates))
+            context.intro = bumpers.intro?.duration ?? 0
+            context.outro = bumpers.outro?.duration ?? 0
+            var steps = RecipePreviewSteps.steps(options: options, length: length, context: context)
+            if let place {
+                steps = RecipePreviewLooks.looks(steps: steps, lead: context.intro, place: place, speech: speech,
+                                                 changes: RecipeStepPlan.changes(options: options, profile: profile))
+            }
+            return RecipeStepPlan(steps: steps, length: length,
+                                  templateStamp: RecipeStepPlan.templateStamp(options: options, templates: templates),
+                                  lead: context.intro,
+                                  overlayLength: RecipePreviewSteps.overlayLength(length: length, makesEndCard: context.makesEndCard,
+                                                                                  bumpers: context.intro + context.outro),
+                                  bumpers: bumpers)
         }.value
     }
 
     /// A recipe's steps, from its settings over the profile's defaults, read
     /// as a recipe preview (`RecipePreviewSteps.recipeOptions`).
     /// `manualBRoll`: the wizard adds no automatic cutaways (Nano).
-    nonisolated static func plannedSteps(settings: [String: JSONSetting], profile: BrandProfile,
-                                         manualBRoll: Bool = false) async -> RecipeStepPlan {
+    nonisolated static func plannedSteps(settings: [String: JSONSetting], profile: BrandProfile, manualBRoll: Bool = false,
+                                         library: [BumperAsset] = [], place: RecipePreviewLooks.Place? = nil,
+                                         speech: RecipePreviewLooks.Speech = .init()) async -> RecipeStepPlan {
         let options = await Task.detached(priority: .userInitiated) {
             var options = RecipePreviewSteps.recipeOptions(RecipeOptions.options(settings, profile: profile), settings: settings)
             // Nano: no B-roll at all, as `NanoSettings.options` runs it.
             if manualBRoll { options.manualBRoll = true; options.useBRoll = false }
             return options
         }.value
-        return await plannedSteps(options: options, profile: profile, length: nil, firstClip: nil)
+        return await plannedSteps(options: options, profile: profile, length: nil, firstClip: nil,
+                                  bumpers: .init(options: options, settings: settings, library: library),
+                                  place: place, speech: speech)
     }
+
+    /// What is said in a video, read once until its words or speakers change.
+    static func speech(videoID: Int64, store: AppStore) async -> RecipePreviewLooks.Speech {
+        let key = "\(store.profileGeneration)|\(videoID)|\(store.transcriptCountsVersion)|\(store.transcriptReviewsVersion)|\(store.videoPeopleVersion)|\(store.peopleVersion)"
+        if let memo = speechMemo, memo.key == key { return memo.speech }
+        guard let database = store.database else { return .init() }
+        let read = await store.speakerTurns(videoID: videoID)
+        let rows = (try? await database.fetchTranscripts(videoID: videoID)) ?? []
+        var names: [String: String] = [:]
+        for person in read.roster where !person.name.isEmpty { names[person.key] = person.name }
+        for person in store.people { names[person.key] = person.displayName }
+        let speech = await Task.detached(priority: .userInitiated) { [names] in
+            RecipePreviewLooks.speech(rows: rows, turns: DubPlanning.namingTurns(read.turns, roster: read.roster),
+                                      names: names.compactMapValues { $0.split(separator: " ").first.map(String.init) })
+        }.value
+        speechMemo = (key, speech)
+        return speech
+    }
+    private static var speechMemo: (key: String, speech: RecipePreviewLooks.Speech)?
 
     /// Step requests for a reel already cut into passages (Nano step 4):
     /// reel time walks the passages in order, drawn with the reel's options.
     static func stepRequests(passages: [ClosedRange<Double>], scene: SceneRecord, options: WizardOptions,
-                             recipeID: String, steps: [RecipePreviewSteps.Step], length: Double, headline: String?,
-                             templateStamp: String = "", contentStamp: String = "",
+                             recipeID: String, plan: RecipeStepPlan, headline: String?, contentStamp: String = "",
                              store: AppStore) -> [RecipeSnapshotRequest] {
-        let overlayLength = RecipePreviewSteps.overlayLength(steps: steps, length: length)
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         let optionsText = (try? encoder.encode(options)).map { String(decoding: $0, as: UTF8.self) } ?? ""
@@ -569,22 +610,21 @@ struct RecipeSnapshotRequest: Sendable {
         let modified = (info?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
         let stamp = profileStamp(store.activeProfile) + "|p\(store.activeProjectID ?? 0)"
         let recipe = VideoRecipe(id: recipeID, name: "Preview", settings: [:])
-        return steps.compactMap { step in
-            guard let place = RecipePreviewSteps.passageTime(reelTime: step.time, passages: passages) else { return nil }
+        return plan.steps.compactMap { step in
+            guard let place = RecipePreviewSteps.passageTime(reelTime: max(0, step.time - plan.lead), passages: passages) else { return nil }
             let passage = passages[place.index]
             var passageScene = scene
             passageScene.startTime = passage.lowerBound
             passageScene.endTime = passage.upperBound
             let key = RecipeSnapshotKey.stableHash([optionsText, scene.videoPath, "\(size)", String(format: "%.0f", modified),
-                stamp, "\(passage)", String(format: "%.2f", place.time), step.key, "\(length)", headline ?? "",
-                templateStamp, contentStamp]
+                stamp, "\(passage)", String(format: "%.2f", place.time), step.key, "\(plan.length)", headline ?? "",
+                plan.templateStamp, contentStamp, plan.bumper(for: step) ?? ""]
                 .joined(separator: "|"))
             return RecipeSnapshotRequest(recipe: recipe,
                                          moment: RecipeMoment(videoSyncID: nil, videoID: scene.videoID, time: place.time, role: "hook"),
                                          scene: passageScene, key: "n" + key,
                                          profileName: store.activeProfile.profileName, projectID: store.activeProjectID,
-                                         step: .init(reelTime: step.time, reelLength: length, shows: step.shows, headline: headline,
-                                                     overlayLength: overlayLength),
+                                         step: plan.draw(step, headline: headline),
                                          options: options, range: passage, memoryOnly: true)
         }
     }
@@ -668,6 +708,53 @@ nonisolated struct RecipeStepPlan: Sendable {
     /// The fixed overlay's and watermark's template content, hashed: an
     /// edited template changes the step keys.
     var templateStamp: String
+    /// The opening clip's length: the footage starts after it.
+    var lead = 0.0
+    /// What the overlays are laid over: bumpers, reel and end card.
+    var overlayLength = 0.0
+    var bumpers = Bumpers()
+
+    /// The opening and closing clips the render adds.
+    struct Bumpers: Equatable, Sendable {
+        var intro: BumperAsset?
+        var outro: BumperAsset?
+
+        init() {}
+
+        /// As `BumperPlanner` picks them: the chosen clip, else one made for
+        /// the place (the render draws lots; a preview takes the first).
+        /// `settings`: a recipe names its clips by their library path.
+        init(options: WizardOptions, settings: [String: JSONSetting] = [:], library: [BumperAsset]) {
+            func pick(_ on: Bool, _ placement: BumperPlacement, path: String?, key: String) -> BumperAsset? {
+                guard on else { return nil }
+                let eligible = library.filter { $0.placements.contains(placement) && ($0.duration ?? 0).isFinite && ($0.duration ?? 0) > 0 }
+                let chosen = settings[key]?.string
+                return eligible.first { $0.path == path } ?? eligible.first { $0.libraryPath == chosen } ?? eligible.first
+            }
+            intro = pick(options.includeIntroBumper, .intro, path: options.introBumperPath, key: "introBumperLibraryPath")
+            outro = pick(options.includeOutroBumper, .outro, path: options.outroBumperPath, key: "outroBumperLibraryPath")
+        }
+    }
+
+    func bumper(for step: RecipePreviewSteps.Step) -> String? {
+        step.shows.contains(.intro) ? bumpers.intro?.path : step.shows.contains(.outro) ? bumpers.outro?.path : nil
+    }
+
+    func draw(_ step: RecipePreviewSteps.Step, headline: String? = nil) -> WizardPreviewComposite.StepDraw {
+        .init(reelTime: step.time, reelLength: length, shows: step.shows, headline: headline, overlayLength: overlayLength,
+              bumperPath: bumper(for: step))
+    }
+
+    /// Whether the picture changes with who is speaking.
+    static func changes(options: WizardOptions, profile: BrandProfile) -> RecipePreviewLooks.Changes {
+        let subject = options.requestedFraming.subject
+        let captions = options.addCaptions && (profile.captionStyle(id: options.captionStyleID).resolvedSpeakerColors
+            || !profile.speakerCaptionStyles(runStyleID: options.captionStyleID).isEmpty
+            || options.speakerCaptionStyles?.isEmpty == false || options.speakerCaptionPositions?.isEmpty == false)
+        // A layout keeps everyone on screen, tags included.
+        let tags = options.usesNameTags && subject != .layout
+        return .init(bySpeaker: subject == .speakerFocus || captions || tags, nameTags: tags)
+    }
 
     static func templateStamp(options: WizardOptions, templates: [OverlayTemplate]) -> String {
         let encoder = JSONEncoder()

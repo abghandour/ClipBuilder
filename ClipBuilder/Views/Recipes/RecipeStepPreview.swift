@@ -33,8 +33,8 @@ nonisolated struct RecipeStepReel: Equatable, Sendable {
 }
 
 /// A recipe's preview as steps through the reel (docs/Recipe-Preview-Steps-Plan.md):
-/// a big still of one step, Previous and Next beside it, the step's time and
-/// what changed under it, a strip of every step, and Another Moment.
+/// a big still of one look, Previous and Next beside it, a strip of every look
+/// with its name (`RecipePreviewLooks`), and Another Moment.
 struct RecipeStepPreview: View {
     @Environment(AppStore.self) private var store
     let recipe: VideoRecipe
@@ -48,6 +48,12 @@ struct RecipeStepPreview: View {
     var seed: Binding<Int>? = nil
     /// Controls placed after Another Moment.
     var extraControls: AnyView? = nil
+    /// Draw the recipe on another part of the footage. Only where the moment
+    /// is kept (Recipes) or the recipe is made.
+    var anotherMoment = true
+    /// Previous and Next beside the still; without them the strip and the
+    /// arrow keys do it, and the still takes their room.
+    var arrows = true
     /// The wizard the recipe runs in adds no automatic cutaways (Nano).
     var manualBRoll = false
 
@@ -98,6 +104,8 @@ struct RecipeStepPreview: View {
         var videoPeople: Int
         /// Overlay templates edited on disk.
         var templates: UInt64
+        /// Read after launch; the opening and closing clips are looks.
+        var bumpers: [BumperAsset]
     }
 
     /// What the preview is of: another recipe, reel or profile starts over
@@ -122,7 +130,7 @@ struct RecipeStepPreview: View {
                projectID: store.activeProjectID, generation: store.profileGeneration,
                transcripts: store.transcriptCountsVersion, transcriptEdits: store.transcriptReviewsVersion,
                tagFields: store.personTagFieldsVersion,
-               videoPeople: store.videoPeopleVersion, templates: AssetCatalogChanges.shared.revision)
+               videoPeople: store.videoPeopleVersion, templates: AssetCatalogChanges.shared.revision, bumpers: store.bumpers)
     }
 
     private var aspect: Double { reel?.options.renderSettings.aspectRatio ?? recipe.aspect }
@@ -136,48 +144,47 @@ struct RecipeStepPreview: View {
         let size = RecipePoster.size(aspect: aspect, fitting: fitting)
         VStack(alignment: .leading, spacing: Theme.spaceXS) {
             HStack(spacing: Theme.spaceXS) {
-                Button { move(-1) } label: {
-                    Image(systemName: "chevron.left").font(.title3).frame(width: 22, height: 44).contentShape(Rectangle())
+                if arrows {
+                    Button { move(-1) } label: {
+                        Image(systemName: "chevron.left").font(.title3).frame(width: 22, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderlessHover)
+                    .disabled(index <= 0)
+                    .opacity(shownSteps.count > 1 ? 1 : 0)
+                    .help("Previous moment")
+                    .accessibilityLabel("Previous moment")
                 }
-                .buttonStyle(.borderlessHover)
-                .disabled(index <= 0)
-                .help("Previous step")
-                .accessibilityLabel("Previous step")
                 RecipeStepStill(slot: current.map { cache.slot($0.key) }, plain: isCurrent ? plain : nil,
                                 noFootage: isCurrent && noFootage,
-                                label: currentStep?.label ?? recipe.name)
+                                label: currentStep?.name ?? recipe.name)
                     .frame(width: size.width, height: size.height)
                     .contentShape(Rectangle())
                     .onTapGesture { focused = true }
-                Button { move(1) } label: {
-                    Image(systemName: "chevron.right").font(.title3).frame(width: 22, height: 44).contentShape(Rectangle())
+                if arrows {
+                    Button { move(1) } label: {
+                        Image(systemName: "chevron.right").font(.title3).frame(width: 22, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderlessHover)
+                    .disabled(index >= shownSteps.count - 1)
+                    .opacity(shownSteps.count > 1 ? 1 : 0)
+                    .help("Next moment")
+                    .accessibilityLabel("Next moment")
                 }
-                .buttonStyle(.borderlessHover)
-                .disabled(index >= shownSteps.count - 1)
-                .help("Next step")
-                .accessibilityLabel("Next step")
             }
             .frame(maxWidth: .infinity)
-            if let step = currentStep {
-                // Read-only facts: plain secondary text.
-                HStack(spacing: Theme.spaceS) {
-                    Text(step.label).lineLimit(1).truncationMode(.tail)
-                    Spacer(minLength: Theme.spaceXS)
-                    Text("\(index + 1) of \(shownSteps.count)").monospacedDigit().lineLimit(1).fixedSize()
-                }
-                .font(.caption).foregroundStyle(.secondary)
-            }
             if shownSteps.count > 1 { strip }
-            HStack(spacing: Theme.spaceS) {
-                if reel == nil {
-                    Button("Another Moment") { setSeed(currentSeed + 1) }.lineLimit(1).fixedSize()
-                        .disabled(!isCurrent || noFootage)
-                        .help("Show the recipe on another part of the footage, at the same step")
+            if (reel == nil && anotherMoment) || extraControls != nil {
+                HStack(spacing: Theme.spaceS) {
+                    if reel == nil, anotherMoment {
+                        Button("Another Moment") { setSeed(currentSeed + 1) }.lineLimit(1).fixedSize()
+                            .disabled(!isCurrent || noFootage)
+                            .help("Show the recipe on another part of the footage")
+                    }
+                    if let extraControls { extraControls }
+                    Spacer(minLength: 0)
                 }
-                if let extraControls { extraControls }
-                Spacer(minLength: 0)
+                .controlSize(.small)
             }
-            .controlSize(.small)
         }
         .focusable()
         .focused($focused)
@@ -200,32 +207,42 @@ struct RecipeStepPreview: View {
         .onDisappear { cache.release(owner: owner) }
     }
 
-    /// Small stills of every step; a click jumps to that step.
+    /// A small still of every look with its name; a click shows it.
     private var strip: some View {
-        let thumb = RecipePoster.size(aspect: aspect, fitting: CGSize(width: 56, height: 64))
+        let count = Double(max(1, shownSteps.count))
+        let width = min(84, max(54, (max(240, fitting.width + (arrows ? 52 : 0)) - 6 * (count - 1)) / count))
+        let thumb = RecipePoster.size(aspect: aspect, fitting: CGSize(width: width, height: 64))
         return ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
+                HStack(alignment: .top, spacing: 6) {
                     ForEach(Array(shownRequests.enumerated()), id: \.element.key) { offset, request in
-                        let label = shownSteps.indices.contains(offset) ? shownSteps[offset].label : ""
+                        let name = shownSteps.indices.contains(offset) ? shownSteps[offset].name : ""
                         Button { jump(to: offset) } label: {
-                            RecipeStepStill(slot: cache.slot(request.key), plain: nil, noFootage: false, label: label,
-                                            compact: true)
-                                .frame(width: thumb.width, height: thumb.height)
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: Theme.mediaRadius)
-                                        .strokeBorder(offset == index ? Color.accentColor : Color.white.opacity(0.08),
-                                                      lineWidth: offset == index ? 2 : 1)
-                                }
+                            VStack(spacing: 3) {
+                                RecipeStepStill(slot: cache.slot(request.key), plain: nil, noFootage: false, label: name,
+                                                compact: true)
+                                    .frame(width: thumb.width, height: thumb.height)
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: Theme.mediaRadius)
+                                            .strokeBorder(offset == index ? Color.accentColor : Color.white.opacity(0.08),
+                                                          lineWidth: offset == index ? 2 : 1)
+                                    }
+                                Text(name).font(.caption2).multilineTextAlignment(.center)
+                                    .foregroundStyle(offset == index ? .primary : .secondary)
+                                    .lineLimit(3).truncationMode(.tail)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(width: width)
                         }
                         .buttonStyle(.borderlessHover)
-                        .help(label)
-                        .accessibilityLabel("Step \(offset + 1), \(label)")
+                        .help(name)
+                        .accessibilityLabel(name)
                         .id(offset)
                     }
                 }
                 .padding(2)
             }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .onChange(of: index) { _, value in proxy.scrollTo(value) }
         }
     }
@@ -270,8 +287,13 @@ struct RecipeStepPreview: View {
             let cuts = reel.passages.dropLast().reduce(into: [Double]()) { joins, passage in
                 joins.append((joins.last ?? 0) + max(0, passage.upperBound - passage.lowerBound))
             }
+            let library = store.bumpers
+            let speech = await RecipeSnapshotPlanner.speech(videoID: reel.videoID, store: store)
+            guard !stale() else { return }
             let planned = await RecipeSnapshotPlanner.plannedSteps(options: reel.options, profile: profile, length: length,
-                                                                   firstClip: first, hasHeadline: hasHeadline, cuts: cuts)
+                                                                   firstClip: first, hasHeadline: hasHeadline, cuts: cuts,
+                                                                   bumpers: .init(options: reel.options, library: library),
+                                                                   place: .passages(reel.passages), speech: speech)
             guard !stale() else { return }
             noFootage = reel.passages.isEmpty
             plannedFor = planIdentity
@@ -280,8 +302,7 @@ struct RecipeStepPreview: View {
             // requests are memory only (`memoryOnly`).
             let content = "\(wanted.transcripts)|\(wanted.transcriptEdits)|\(wanted.tagFields)|\(wanted.videoPeople)|\(wanted.people)"
             apply(planned.steps, RecipeSnapshotPlanner.stepRequests(passages: reel.passages, scene: reel.scene,
-                options: reel.options, recipeID: "nano-step-\(reel.videoID)", steps: planned.steps,
-                length: planned.length, headline: reel.headline, templateStamp: planned.templateStamp,
+                options: reel.options, recipeID: "nano-step-\(reel.videoID)", plan: planned, headline: reel.headline,
                 contentStamp: content, store: store))
             return
         }
@@ -295,14 +316,18 @@ struct RecipeStepPreview: View {
             apply([], [])
             return
         }
-        let planned = await RecipeSnapshotPlanner.plannedSteps(settings: recipe.settings, profile: profile,
-                                                               manualBRoll: manualBRoll)
+        let library = store.bumpers
+        let videoScenes = scenes.filter { $0.videoID == anchor.1.videoID }
+        let speech = await RecipeSnapshotPlanner.speech(videoID: anchor.1.videoID, store: store)
+        guard !stale() else { return }
+        let planned = await RecipeSnapshotPlanner.plannedSteps(
+            settings: recipe.settings, profile: profile, manualBRoll: manualBRoll, library: library,
+            place: .video(time: anchor.0.time, scenes: videoScenes.filter { $0.endTime > $0.startTime }.map { $0.startTime...$0.endTime }),
+            speech: speech)
         guard !stale() else { return }
         noFootage = false
         plannedFor = planIdentity
-        apply(planned.steps, RecipeSnapshotPlanner.stepRequests(for: recipe, anchor: anchor, steps: planned.steps,
-                                                                length: planned.length,
-                                                                templateStamp: planned.templateStamp, store: store))
+        apply(planned.steps, RecipeSnapshotPlanner.stepRequests(for: recipe, anchor: anchor, plan: planned, scenes: videoScenes, store: store))
     }
 
     private func apply(_ newSteps: [RecipePreviewSteps.Step], _ newRequests: [RecipeSnapshotRequest]) {
@@ -323,7 +348,7 @@ struct RecipeStepPreview: View {
         guard let request = current else { plain = nil; return }
         let key = request.key
         let generation = store.profileGeneration
-        guard cache.image(for: key) == nil, request.step?.shows.contains(.endCard) != true else { return }
+        guard cache.image(for: key) == nil, request.step?.shows.contains(.endCard) != true, request.step?.bumperPath == nil else { return }
         let data = await store.thumbnails.thumbnail(for: request.scene.videoURL, at: request.moment.time, maxDimension: 320)
         guard !Task.isCancelled, current?.key == key, store.profileGeneration == generation else { return }
         plain = data.flatMap(NSImage.init(data:))

@@ -129,13 +129,10 @@ struct RecipePoster: View {
                 guard current() else { return }
                 // The first step only, laid over the whole plan's length (an end card extends the overlays).
                 next = planned.steps.first.flatMap { first in
-                    RecipeSnapshotPlanner.stepRequests(for: recipe, anchor: (anchor.moment, anchor.scene), steps: [first],
-                                                       length: planned.length, templateStamp: planned.templateStamp,
-                                                       store: store).first
-                }.map { request in
-                    var request = request
-                    request.step?.overlayLength = RecipePreviewSteps.overlayLength(steps: planned.steps, length: planned.length)
-                    return request
+                    var plan = planned
+                    plan.steps = [first]
+                    return RecipeSnapshotPlanner.stepRequests(for: recipe, anchor: (anchor.moment, anchor.scene), plan: plan,
+                                                              store: store).first
                 }
             }
             if next?.key != request?.key {

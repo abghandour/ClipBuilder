@@ -1,49 +1,120 @@
 import SwiftUI
 
-// Nano's languages (docs/Nano-Languages-Plan.md): step 2's list, step 3's
-// tabs and a dub's own passages, step 4's warning.
+// Nano's languages (docs/Nano-Languages-Plan.md): step 3's tabs, the list
+// of languages in its header, and a dub's own passages.
 
-/// Step 2: the languages this reel is made in, with their voices.
-struct NanoLanguageList: View {
+/// Step 3's Languages button, in the header: the list of languages, with a
+/// warning when someone has no voice in a dub.
+struct NanoLanguagesButton: View {
     @Environment(AppStore.self) private var store
     let video: VideoRecord
-    /// Who lacks a voice, by language; a missing one is still being read.
-    @State private var gaps: [String: [String]?] = [:]
-    @State private var offered: [String] = []
+    @Binding var gaps: NanoVoiceGaps
+    @State private var listing = false
 
     var body: some View {
         let rows = store.nanoLanguageRows(video)
-        let muted = store.nanoOptions(store.nano.settings, video: video).muteSource
-        let on = rows.filter(\.isOn)
-        VStack(alignment: .leading, spacing: Theme.spaceS) {
-            SectionLabel("Languages for this reel")
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(rows) { row in
-                    line(row)
-                    Divider()
-                }
-                addMenu(rows)
-                    .padding(.horizontal, Theme.spaceS).padding(.vertical, 6)
-                    .disabled(muted || store.nano.draftKey?.videoID != video.id)
+        let dubs = rows.filter(\.isOn).compactMap(\.target.dubLanguage)
+        let lacking = dubs.contains { gaps.lacksVoice($0) }
+        Button { listing.toggle() } label: {
+            HStack(spacing: Theme.spaceXS) {
+                if lacking { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).accessibilityHidden(true) }
+                Text("Languages")
+                Image(systemName: "chevron.down").imageScale(.small).foregroundStyle(.secondary).accessibilityHidden(true)
             }
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: Theme.cardRadius))
-            Text(on.isEmpty ? "Pick at least one language to make the reel."
-                 : muted ? "The recipe mutes the source sound, so there is no speech to dub."
-                 : on.count > 1 ? "In the next step you check the passages in each one."
-                 : rows.contains { $0.source == .offered } ? "The recipe does not dub. Switch a language on to dub this reel." : "")
-                .font(.caption).foregroundStyle(on.isEmpty ? Color.orange : Color.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            .lineLimit(1).fixedSize()
         }
-        .task(id: VoiceKey(video: video.id, languages: on.compactMap(\.target.dubLanguage),
+        .help(lacking ? "Someone in this reel has no voice yet. Open to choose one." : "Choose the languages this reel is made in")
+        .accessibilityLabel(lacking ? "Languages, a voice is missing" : "Languages")
+        .popover(isPresented: $listing, arrowEdge: .bottom) {
+            NanoLanguageList(video: video, rows: rows, gaps: gaps.byLanguage, close: { listing = false })
+        }
+        .task(id: VoiceKey(video: video.id, languages: dubs, passages: store.nanoPassages(dubs.map { .dub($0) }),
                            voices: store.editingDefaults.dubVoices ?? [:], transcripts: store.transcriptCountsVersion,
-                           people: store.videoPeopleVersion, engine: store.dubEngine, generation: store.profileGeneration)) {
-            let dubs = on.compactMap(\.target.dubLanguage)
-            gaps = [:]
+                           speakers: store.transcriptReviewsVersion, people: store.videoPeopleVersion, engine: store.dubEngine,
+                           generation: store.profileGeneration)) {
+            gaps.byLanguage = gaps.byLanguage.filter { dubs.contains($0.key) }
             guard !dubs.isEmpty else { return }
-            let read = await store.nanoVoiceGaps(video, languages: dubs)
+            // Dragging a passage's end changes it many times a second.
+            try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
-            gaps = read
+            let read = await store.nanoVoiceGaps(video, languages: dubs, passages: store.nanoPassages(dubs.map { .dub($0) }))
+            guard !Task.isCancelled else { return }
+            gaps.byLanguage = read
         }
+    }
+
+    private struct VoiceKey: Equatable {
+        var video: Int64
+        var languages: [String]
+        var passages: [ClosedRange<Double>]?
+        var voices: [String: String]
+        var transcripts: Int
+        var speakers: Int
+        var people: Int
+        var engine: DubVoiceEngine
+        var generation: Int
+    }
+}
+
+/// Who lacks a voice, by language; a missing one is still being read.
+struct NanoVoiceGaps {
+    var byLanguage: [String: [String]?] = [:]
+
+    /// Read, and someone has no voice (or no voice could be read).
+    func lacksVoice(_ language: String) -> Bool {
+        guard let known = byLanguage[language] else { return false }
+        return known.map { !$0.isEmpty } ?? true
+    }
+}
+
+/// Who has no voice in the open dub, and Choose Voices.
+struct NanoVoiceRow: View {
+    @Environment(AppStore.self) private var store
+    let video: VideoRecord
+    let gaps: NanoVoiceGaps
+
+    var body: some View {
+        if let language = store.nano.language, gaps.lacksVoice(language) {
+            HStack(spacing: Theme.spaceS) {
+                Label(NanoLanguageList.voiceText(gaps.byLanguage[language] ?? nil, language: store.nanoLanguageName(language, video: video)),
+                      systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 0)
+                Button("Choose Voices…") { store.nanoChooseVoices(video) }
+                    .controlSize(.small).lineLimit(1).fixedSize()
+                    .help("Give everyone who speaks in this reel a voice")
+            }
+        }
+    }
+}
+
+/// The languages this reel is made in, with their voices.
+struct NanoLanguageList: View {
+    @Environment(AppStore.self) private var store
+    let video: VideoRecord
+    let rows: [NanoLanguagePick.Row]
+    let gaps: [String: [String]?]
+    let close: () -> Void
+    @State private var offered: [String] = []
+
+    var body: some View {
+        let muted = store.nanoOptions(store.nano.settings, video: video).muteSource
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(rows) { row in
+                line(row)
+                Divider()
+            }
+            VStack(alignment: .leading, spacing: Theme.spaceS) {
+                addMenu(rows).disabled(muted || store.nano.draftKey?.videoID != video.id)
+                Text(muted ? "The recipe mutes the source sound, so there is no speech to dub."
+                     : rows.first?.isOn == false ? "\(store.nanoLanguageName(nil, video: video)) is not made, but its passages still set the dubs'."
+                     : "For this reel only. Switching a language off keeps its passages.")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            .padding(.horizontal, Theme.spaceS).padding(.vertical, Theme.spaceS)
+        }
+        .padding(Theme.spaceXS)
+        .frame(width: 400)
         .task(id: "\(store.activeProfile.profileName) \(store.dubEngine)") {
             let engine = store.dubEngine
             let voices = await DubLanguageChoices.voices(engine: engine)
@@ -52,18 +123,16 @@ struct NanoLanguageList: View {
         }
     }
 
-    private struct VoiceKey: Equatable {
-        var video: Int64
-        var languages: [String]
-        var voices: [String: String]
-        var transcripts: Int
-        var people: Int
-        var engine: DubVoiceEngine
-        var generation: Int
+    static func voiceText(_ missing: [String]?, language: String? = nil) -> String {
+        let what = language.map { "\($0) voice" } ?? "voice"
+        guard let missing else { return language.map { "\($0) voices not found" } ?? "Voices not found" }
+        if missing.isEmpty { return "Voices ready" }
+        return missing.count == 1 ? "No \(what) for \(missing[0])" : "\(missing.count) people have no \(what)"
     }
 
     private func line(_ row: NanoLanguagePick.Row) -> some View {
         let name = store.nanoLanguageName(row.target.dubLanguage, video: video)
+        let canSwitch = NanoLanguagePick.canSwitch(row.target, in: rows)
         return HStack(spacing: Theme.spaceS) {
             Toggle(isOn: Binding(get: { row.isOn }, set: { _ in store.nanoSwitchLanguage(row, video: video) })) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -72,13 +141,14 @@ struct NanoLanguageList: View {
                 }
             }
             .toggleStyle(.checkbox)
-            .disabled(store.nano.draftKey?.videoID != video.id)
-            .help(row.isOn ? "Leave \(name) out of this reel" : "Make this reel in \(name) too")
+            .disabled(!canSwitch || store.nano.draftKey?.videoID != video.id)
+            .help(!canSwitch ? "A reel needs at least one language" : row.isOn ? "Leave \(name) out of this reel" : "Make this reel in \(name) too")
             Spacer(minLength: 0)
             if row.isOn, let code = row.target.dubLanguage { voices(code) }
             if row.source == .added, let code = row.target.dubLanguage {
                 Button("Remove \(name)", systemImage: "xmark") { store.nanoRemoveAddedLanguage(code, video: video) }
                     .labelStyle(.iconOnly).buttonStyle(.borderlessHover).controlSize(.small)
+                    .disabled(!canSwitch)
                     .help("Take \(name) off this list")
             }
         }
@@ -98,15 +168,17 @@ struct NanoLanguageList: View {
     @ViewBuilder
     private func voices(_ code: String) -> some View {
         if let known = gaps[code] {
-            let missing = known ?? []
-            let text = known == nil ? "Voices not found" : missing.isEmpty ? "Voices ready"
-                : missing.count == 1 ? "No voice for \(missing[0])" : "\(missing.count) voices missing"
-            Label(text, systemImage: known != nil && missing.isEmpty ? "checkmark" : "exclamationmark.triangle")
+            let ready = known?.isEmpty == true
+            Label(Self.voiceText(known), systemImage: ready ? "checkmark" : "exclamationmark.triangle")
                 .font(.caption).lineLimit(1).truncationMode(.tail)
-                .foregroundStyle(known != nil && missing.isEmpty ? Color.secondary : Color.orange)
-                .help(known == nil ? "The voices for this language could not be read"
-                      : missing.isEmpty ? "Everyone who speaks has a voice"
-                      : "No voice yet: \(missing.joined(separator: ", ")). Continue asks for them.")
+                .foregroundStyle(ready ? Color.secondary : Color.orange)
+                .help(known.map { $0.isEmpty ? "Everyone who speaks in the reel has a voice"
+                    : "No voice yet: \($0.joined(separator: ", ")). Generate asks for them." } ?? "The voices for this language could not be read")
+            if !ready {
+                Button("Choose…") { close(); store.nanoChooseVoices(video) }
+                    .controlSize(.small).lineLimit(1).fixedSize()
+                    .help("Give everyone who speaks in this reel a voice")
+            }
         } else {
             ProgressView().controlSize(.mini).accessibilityLabel("Reading the voices")
         }
@@ -130,7 +202,7 @@ struct NanoLanguageList: View {
     }
 }
 
-/// Steps 3 and 4: one tab per language, each with its length and how many
+/// One tab per language, each with its length and how many
 /// of its passages need a look.
 struct NanoLanguageTabs: View {
     @Environment(AppStore.self) private var store
@@ -141,34 +213,43 @@ struct NanoLanguageTabs: View {
         ViewThatFits(in: .horizontal) {
             picker(lengths: true).pickerStyle(.segmented)
             picker(lengths: false).pickerStyle(.segmented)
+            picker(lengths: false, codes: true).pickerStyle(.segmented)
+            picker(lengths: false, codes: true, mark: "off").pickerStyle(.segmented)
             picker(lengths: true).pickerStyle(.menu)
         }
         .labelsHidden()
         .help("The reel in each language. A dub starts from the original's passages; what you change in its tab changes only that dub.")
     }
 
-    private func picker(lengths: Bool) -> some View {
+    /// `codes`: a language that is not made goes by its code, so its mark
+    /// does not cost the others their tabs.
+    private func picker(lengths: Bool, codes: Bool = false, mark: String = "not made") -> some View {
         let nano = store.nano
         return Picker("Language", selection: Binding(get: { nano.language }, set: { store.nanoOpenLanguage($0) })) {
             ForEach(languages, id: \.self) { language in
                 let reading = nano.reading(language)
                 let count = reading.warnings(notes: nano.passageNotes, isDub: language != nil).count
                 let name = store.nanoLanguageName(language, video: video)
-                let length = lengths ? " " + NanoPassagePick.clock(reading.seconds) : ""
+                let isMade = !(nano.skippedLanguages[video.id] ?? []).contains(NanoModel.languageKey(language))
+                let code = ProjectLanguageResolver.languageCode(language ?? store.runSpokenLanguages(videos: [video]).first ?? "").uppercased()
+                // Nobody may know yet what is spoken.
+                let shown = codes && !isMade && !code.isEmpty ? code : name
+                let length = !isMade ? " (\(mark))" : lengths ? " " + NanoPassagePick.clock(reading.seconds) : ""
                 // A segment draws no image inside its text, so the sign is a character.
                 Group {
-                    if count > 0 { Text("\(name)\(length) ⚠︎ \(count)") }
-                    else { Text(name + length) }
+                    if count > 0 { Text("\(shown)\(length) ⚠︎ \(count)") }
+                    else { Text(shown + length) }
                 }
-                .accessibilityLabel("\(name), \(reading.seconds.timecode)" + (count > 0 ? ", \(count) to check" : ""))
+                .accessibilityLabel("\(name), \(isMade ? reading.seconds.timecode : "not made")" + (count > 0 ? ", \(count) to check" : ""))
                 .tag(language)
             }
         }
-        .fixedSize()
+        .buttonSizing(.flexible)
     }
 }
 
-/// Whether the open language's passages make sense, and Check.
+/// What Check has to say about the open language: it runs, failed, found
+/// something, or has passages it has not read. Nothing when all is fine.
 struct NanoCheckRow: View {
     @Environment(AppStore.self) private var store
 
@@ -179,6 +260,7 @@ struct NanoCheckRow: View {
         let all = nano.reading(language).entries.filter { $0.passage.state != .leftOut && !$0.words.isEmpty }.count
         let warnings = nano.reading(language).warnings(notes: nano.passageNotes, isDub: language != nil).count
         let problem = nano.checkProblems[NanoModel.languageKey(language)]
+        if store.nanoIsChecking(language) || problem != nil || warnings > 0 || open > 0 {
         HStack(spacing: Theme.spaceS) {
             if store.nanoIsChecking(language) {
                 ProgressView().controlSize(.mini)
@@ -191,10 +273,9 @@ struct NanoCheckRow: View {
                     } else if warnings > 0 {
                         Label("\(warnings) passage\(warnings == 1 ? "" : "s") to look at", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.orange)
-                    } else if open > 0 {
-                        Text(open == all ? "Not checked yet" : "\(open) changed since the last check").foregroundStyle(.secondary)
                     } else {
-                        Label("Every passage makes sense", systemImage: "checkmark").foregroundStyle(.secondary)
+                        Text(open == all ? "Not checked yet" : "\(open) passage\(open == 1 ? "" : "s") changed since the last check")
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .font(.caption).lineLimit(1).truncationMode(.tail)
@@ -205,6 +286,7 @@ struct NanoCheckRow: View {
                 .controlSize(.small).disabled(all == 0)
                 .help("Let the AI read each passage as this version says it: whether it makes sense by itself, and what it means. It only warns.")
             }
+        }
         }
     }
 }
@@ -239,7 +321,6 @@ struct NanoDubPassages: View {
                 card(entry, number: index + 1, canLeaveOut: reading.clips.count > 1)
             }
         }
-        .padding(.vertical, Theme.spaceS)
         .task(id: key) {
             guard let database = store.database else { return }
             let found = try? await NanoDubWords.read(reading.clips, path: video.path, language: language, rows: nano.content.rows,
@@ -283,8 +364,8 @@ struct NanoDubPassages: View {
                         Label("Look at this", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                             .font(.caption).lineLimit(1).fixedSize()
                     } else if note != nil {
-                        Label("Makes sense", systemImage: "checkmark").foregroundStyle(.green)
-                            .font(.caption).lineLimit(1).fixedSize()
+                        Image(systemName: "checkmark").foregroundStyle(.green).font(.caption)
+                            .help("Checked: it makes sense by itself").accessibilityLabel("Makes sense")
                     }
                 }
             }
@@ -326,7 +407,7 @@ struct NanoDubPassages: View {
                         .font(.caption).foregroundStyle(Color.accentColor).lineLimit(1).fixedSize()
                         .help("The transcript's translation says: \(lines.map(\.base).joined(separator: " "))")
                 }
-                Text(state(passage)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                if passage.state != .same { Text(state(passage)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail) }
                 Spacer(minLength: 0)
                 if draft == nil, !lines.isEmpty {
                     button("Edit", "Change what the \(name) version says here") {
@@ -463,35 +544,6 @@ private struct NanoWordsEditor: View {
             // The Edit button that opened this gives up the keyboard first.
             try? await Task.sleep(for: .milliseconds(100))
             if !Task.isCancelled, focused == nil { focused = draft.lines.first?.id }
-        }
-    }
-}
-
-/// Step 4: passages still to look at, each language with a way to them.
-struct NanoLanguageWarnings: View {
-    @Environment(AppStore.self) private var store
-    let video: VideoRecord
-
-    var body: some View {
-        let found = store.nanoLanguageWarnings(video)
-        if !found.isEmpty {
-            VStack(alignment: .leading, spacing: Theme.spaceXS) {
-                ForEach(found, id: \.language) { item in
-                    let numbers = item.warnings.map { String($0.number) }
-                    HStack(spacing: Theme.spaceS) {
-                        Label("\(store.nanoLanguageName(item.language, video: video)): passage\(numbers.count == 1 ? "" : "s") \(numbers.formatted(.list(type: .and)))",
-                              systemImage: "exclamationmark.triangle")
-                            .font(.callout).foregroundStyle(.orange).lineLimit(1).truncationMode(.tail)
-                            .help(item.warnings.map { "Passage \($0.number): \($0.text)" }.joined(separator: "\n"))
-                        Spacer(minLength: 0)
-                        Button("Fix…") { store.nanoFix(item.language, number: item.warnings[0].number) }
-                            .controlSize(.small).lineLimit(1).fixedSize()
-                            .help("Open it in step 3")
-                    }
-                }
-                Text("They may not make sense by themselves. You can generate anyway.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
         }
     }
 }

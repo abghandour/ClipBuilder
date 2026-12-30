@@ -88,6 +88,10 @@ struct DubVoicesPrompt: Identifiable {
     /// The languages each voice must be offered in (`AppStore.dubVoiceCheckLanguages`).
     var checked: [String]
     var recipeName: String?
+    /// The speakers are a reel's, not the whole video's.
+    var inReel = false
+    /// The button that closes the sheet: Continue goes on to the run held here.
+    var confirm = "Continue"
     var proceed: @MainActor () -> Void
 
     /// Asked in the profile and project open now, on the page still shown.
@@ -171,8 +175,11 @@ extension AppStore {
     /// dubs first asks when `lipSync` is on and this Mac has no key for it,
     /// then checks every speaker has a dub voice, then always asks while a
     /// counted language is unreviewed, whatever "Don't warn" says.
+    /// `passages`: the source times the reel plays (one video); only who
+    /// speaks there needs a voice.
     func generateCheckingTranscripts(panel: GeneratePanel, videos: [VideoRecord], captions: Bool,
                                      dubLanguages: [String], lipSync: Bool = false, recipeName: String? = nil,
+                                     passages: [ClosedRange<Double>]? = nil,
                                      stillWanted: (@MainActor () -> Bool)? = nil,
                                      generateSkipping: @escaping @MainActor (Set<String>) -> Void) {
         // A second click while the first one's check is reading does nothing:
@@ -191,7 +198,7 @@ extension AppStore {
         }
         let checkVoices: @MainActor () -> Void = { [weak self] in
             self?.checkDubVoices(panel: panel, videos: videos, dubLanguages: dubs, recipeName: recipeName,
-                                 stillWanted: stillWanted) { [weak self] in
+                                 passages: passages, stillWanted: stillWanted) { [weak self] in
                 // Left meanwhile (another step): no review prompt for it.
                 guard stillWanted?() ?? true else { return }
                 self?.checkTranscriptReviews(panel: panel, videos: videos, captions: captions, dubLanguages: dubs,
@@ -364,7 +371,8 @@ extension AppStore {
     /// (unnamed voices take the roster's people or "speaker-N"), else
     /// "unknown". A Talking Head video, never speaker-mapped, is its one
     /// unknown speaker.
-    func dubSpeakers(videos: [VideoRecord]) async -> [DubVoiceCheck.Speaker] {
+    /// `passages`: only those heard in these source times (a reel's).
+    func dubSpeakers(videos: [VideoRecord], passages: [ClosedRange<Double>]? = nil) async -> [DubVoiceCheck.Speaker] {
         guard let database else { return [] }
         let generation = profileGeneration
         var heard: [DubVoiceCheck.Heard] = []
@@ -377,7 +385,7 @@ extension AppStore {
                 rosterNames[person.key] = person.name
             }
             heard = DubVoiceCheck.merging(heard, DubVoiceCheck.heard(
-                rows: rows, turns: DubPlanning.namingTurns(read.turns, roster: read.roster)))
+                rows: rows, turns: DubPlanning.namingTurns(read.turns, roster: read.roster), within: passages))
         }
         return heard.map { item in
             let name = people.first { $0.key == item.key }?.displayName
@@ -392,7 +400,7 @@ extension AppStore {
     /// `stillWanted` is asked once the check has read everything: false
     /// (the user moved on meanwhile) drops the Generate.
     func checkDubVoices(panel: GeneratePanel, videos: [VideoRecord], dubLanguages: [String], recipeName: String? = nil,
-                        stillWanted: (@MainActor () -> Bool)? = nil,
+                        passages: [ClosedRange<Double>]? = nil, stillWanted: (@MainActor () -> Bool)? = nil,
                         then: @escaping @MainActor () -> Void) {
         let dubs = LanguageTarget.cleaned(dubLanguages)
         guard !dubs.isEmpty, !videos.isEmpty else { then(); return }
@@ -404,7 +412,7 @@ extension AppStore {
         generateCheckID = check
         generateCheckPanel = panel
         generateCheckTask = Task {
-            let speakers = await dubSpeakers(videos: videos)
+            let speakers = await dubSpeakers(videos: videos, passages: passages)
             let lists = await dubVoiceLists(checked)
             endGenerateCheck(check)
             guard !Task.isCancelled, generation == profileGeneration, projectID == activeProjectID,
@@ -416,7 +424,7 @@ extension AppStore {
                                               panelEpoch: epoch,
                                               videoID: videos.first?.id,
                                               speakers: speakers, languages: dubs, checked: checked,
-                                              recipeName: recipeName, proceed: then)
+                                              recipeName: recipeName, inReel: passages != nil, proceed: then)
         }
     }
 }

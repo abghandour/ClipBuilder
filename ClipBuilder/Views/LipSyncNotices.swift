@@ -16,64 +16,6 @@ struct LipSyncSettingsButton: View {
     }
 }
 
-/// Nano step 4: whether the dubs are lip-synced, with which model and about
-/// what it costs, or that this Mac has no key for it.
-struct NanoLipSyncSection: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.scenePhase) private var scenePhase
-    /// The recipe asks for lip sync.
-    let isOn: Bool
-    let dubs: Int
-    let reelSeconds: Double
-    /// Seconds still to pay for in all the dubs; nil until known.
-    var owed: Double?
-    /// Nil until read, and when the keychain could not be read.
-    @State private var hasKey: Bool?
-    @State private var probe = 0
-
-    var body: some View {
-        let model = LipSync.model(store.settings.ai.lipSync?.model)
-        let missing = isOn && hasKey == false && (owed ?? 1) >= 0.05
-        VStack(alignment: .leading, spacing: Theme.spaceXS) {
-            SectionLabel("Lip sync")
-            HStack(spacing: Theme.spaceS) {
-                Label(!isOn ? "Off" : missing ? "No Sync Labs key on this Mac"
-                      : owed.map { NanoLipSync.value(owed: $0, model: model) }
-                          ?? NanoLipSync.value(reelSeconds: reelSeconds, dubs: dubs, model: model),
-                      systemImage: missing ? "exclamationmark.triangle.fill" : "mouth")
-                    .font(.callout).foregroundStyle(missing ? Color.orange : Color.primary)
-                    .lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 0)
-                if isOn {
-                    LipSyncSettingsButton(title: missing ? "Add Key…" : "Settings…")
-                        .controlSize(.small).lineLimit(1).fixedSize()
-                        .help("The Sync Labs key and model, in Settings › AI › Lip Sync")
-                }
-            }
-            Text(!isOn ? "The recipe leaves it off, so mouths follow the original speech. Edit the recipe to turn it on."
-                 : missing ? "The dub will be made without lip sync, except for clips your team already synced."
-                 : owed.map { NanoLipSync.caption(owed: $0, total: reelSeconds * Double(dubs)) }
-                     ?? NanoLipSync.caption(reelSeconds: reelSeconds, dubs: dubs))
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-        // Checked again when the app comes forward: the key is added in Settings.
-        // Off reads nothing: a keychain read can raise a password prompt.
-        .task(id: "\(isOn)|\(scenePhase)") { if isOn { await readKey() } }
-        .onReceive(NotificationCenter.default.publisher(for: LipSyncService.keyChanged)) { _ in
-            if isOn { Task { await readKey() } }
-        }
-    }
-
-    /// Only the newest read counts.
-    private func readKey() async {
-        probe += 1
-        let mine = probe
-        let state = await Task.detached { LipSyncService.keyState }.value
-        guard mine == probe else { return }
-        hasKey = state
-    }
-}
-
 /// On a finished reel: it was asked for lip sync and did not get all of it.
 struct LipSyncReportNotice: View {
     let report: LipSyncReport

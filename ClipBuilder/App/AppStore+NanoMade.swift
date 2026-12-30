@@ -21,6 +21,7 @@ extension AppStore {
         var templates: UInt64
         var elevenLabs: ElevenLabsSettings
         var lipSync: LipSync.Model
+        var lipSyncChoices: [String: Bool]
         var reels: [Int64]
         var revision: Int
     }
@@ -31,7 +32,8 @@ extension AppStore {
                     languages: projectLanguages, profile: activeProfile, titles: nano.titleTranslations, words: nano.lineEdits,
                     transcript: nano.content.stamp, transcripts: transcriptCountsVersion,
                     templates: AssetCatalogChanges.shared.revision, elevenLabs: settings.ai.elevenLabs ?? ElevenLabsSettings(),
-                    lipSync: LipSync.model(settings.ai.lipSync?.model), reels: generatedVideos.map(\.id), revision: nano.madeRevision)
+                    lipSync: LipSync.model(settings.ai.lipSync?.model),
+                    lipSyncChoices: nano.lipSyncChoices[video.id] ?? [:], reels: generatedVideos.map(\.id), revision: nano.madeRevision)
     }
 
     private func nanoClips(for targets: [LanguageTarget]) -> [LanguageTarget: [NanoClip]] {
@@ -71,25 +73,48 @@ extension AppStore {
             guard !Task.isCancelled, key.generation == profileGeneration else { return }
             nano.made = (key, found)
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, key.generation == profileGeneration else { return }
             ErrorLog.record("Nano: could not look for finished versions", error.localizedDescription)
+            // Looked, and none can be told: Generate does not wait for it.
+            nano.made = (key, NanoMadeReels.Found())
         }
     }
 
-    /// The versions made as the reel is now; none while that is being read.
+    /// The versions made as the reel is now. While that is read again, those
+    /// the change cannot have touched: another dub's title, passages or lip sync.
     func nanoMadeReels(_ key: NanoMadeKey) -> [LanguageTarget: GeneratedVideoRecord] {
-        guard let made = nano.made, made.key == key else { return [:] }
-        return made.found.reels
+        guard let made = nano.made else { return [:] }
+        if made.key == key { return made.found.reels }
+        var same = made.key
+        same.titles = key.titles
+        same.clips = key.clips
+        same.lipSyncChoices = key.lipSyncChoices
+        guard same == key else { return [:] }
+        let titles = nanoTitleOriginals
+        return made.found.reels.filter { target, _ in
+            guard made.key.clips[target] == key.clips[target] else { return false }
+            guard let language = target.dubLanguage else { return true }
+            let code = NanoLanguagePick.key(target)
+            return made.key.lipSyncChoices[code] == key.lipSyncChoices[code] && titles.allSatisfy {
+                let title = DubOverlayTranslation.key(text: $0, language: language)
+                return made.key.titles[title] == key.titles[title]
+            }
+        }
     }
 
-    /// Seconds of lip sync still to pay for in all of `dubs`; nil until known.
-    /// A title or look being edited does not change it.
-    /// `languages` narrows it to those dubs.
-    func nanoLipSyncOwed(_ key: NanoMadeKey, languages: [LanguageTarget]? = nil) -> Double? {
+    /// Whether what is made is known for the reel as it is now. Without a
+    /// transcript nothing is looked for, and Generate says why itself.
+    func nanoMadeIsKnown(_ key: NanoMadeKey) -> Bool {
+        nano.made?.key == key || nano.contentVideoID != key.videoID || database == nil
+    }
+
+    /// Seconds of lip sync still to pay for in the dubs of `languages`,
+    /// whether it is switched on or not; nil until known. A title or look
+    /// being edited does not change it.
+    func nanoLipSyncOwed(_ key: NanoMadeKey, languages: [LanguageTarget]) -> Double? {
         guard let made = nano.made, made.key.generation == key.generation, made.key.videoID == key.videoID, made.key.clips == key.clips,
               made.key.lipSync == key.lipSync, made.key.elevenLabs == key.elevenLabs, made.key.transcript == key.transcript, made.key.words == key.words,
               made.key.profile.editing == key.profile.editing, !made.found.owed.isEmpty else { return nil }
-        guard let languages else { return made.found.owed.values.reduce(0, +) }
         let owed = languages.filter(\.isDub).map { made.found.owed[$0] }
         return owed.contains(nil) ? nil : owed.compactMap(\.self).reduce(0, +)
     }

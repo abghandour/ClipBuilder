@@ -159,7 +159,8 @@ nonisolated enum NanoMadeReels {
 
     /// Everything one version is made from, except the dub's own words and
     /// voices (`speechIsCurrent`).
-    static func fingerprint(_ target: LanguageTarget, _ source: Source, _ stored: Stored) throws -> String {
+    /// `withDub`: whether a dub is made in the same run; nil asks the source.
+    static func fingerprint(_ target: LanguageTarget, _ source: Source, _ stored: Stored, withDub: Bool? = nil) throws -> String {
         let clips = (source.clips[target] ?? []).filter(\.isPlayable)
         func played(_ start: Double, _ end: Double) -> Bool { clips.contains { $0.start < end && start < $0.end } }
         var options = source.options
@@ -172,7 +173,8 @@ nonisolated enum NanoMadeReels {
         options.recipeID = nil
         options.recipeVersion = nil
         options.placedBRoll = nil
-        if !target.isDub || options.lipSync != true { options.lipSync = nil }
+        if !options.lipSyncs(target.dubLanguage) { options.lipSync = nil }
+        options.lipSyncOff = nil
         let named = Set([options.fixedOverlayTemplate, options.headlineOverlayTemplate, options.watermarkOverlayTemplate,
                          options.pinnedOverlayTemplate].compactMap { $0?.lowercased() })
         let video = source.video
@@ -207,7 +209,8 @@ nonisolated enum NanoMadeReels {
             elevenLabs: target.isDub && source.engine == .elevenLabs
                 ? [source.elevenLabs.model, String(source.elevenLabs.stability), String(source.elevenLabs.similarity)] : nil,
             lipSyncModel: options.lipSync == true ? source.lipSyncModel.rawValue : nil,
-            keepsFillers: !target.isDub && options.removeFillerWords == true && source.clips.keys.contains(where: \.isDub) ? true : nil)
+            keepsFillers: !target.isDub && options.removeFillerWords == true
+                && withDub ?? source.clips.keys.contains(where: \.isDub) ? true : nil)
         return try RenderSegmentCache.key(evidence, version: version)
     }
 
@@ -328,7 +331,7 @@ nonisolated enum NanoMadeReels {
     struct Found: Sendable {
         /// The finished version of each language that is made as the reel is now.
         var reels: [LanguageTarget: GeneratedVideoRecord] = [:]
-        /// Seconds of lip sync still to pay for, by language; empty when it is off.
+        /// Seconds of lip sync still to pay for, by dub, switched on or not.
         var owed: [LanguageTarget: Double] = [:]
     }
 
@@ -348,11 +351,11 @@ nonisolated enum NanoMadeReels {
             speakers = try await database.fetchDubSpeakerOverrides(videoID: source.video.id)
         }
         let turns = DubPlanning.namingTurns(stored.turns, roster: stored.roster)
-        let lipSync = source.options.lipSync == true
         let path = source.video.path ?? ""
-        let onDisk = lipSync ? LipSyncTakes.all() : []
+        let onDisk = targets.contains(where: \.isDub) ? LipSyncTakes.all() : []
         for target in targets {
             try Task.checkCancellation()
+            let lipSync = source.options.lipSyncs(target.dubLanguage)
             var speech: Speech?
             if let language = target.dubLanguage {
                 let offered: [String] = switch source.engine {
@@ -364,14 +367,19 @@ nonisolated enum NanoMadeReels {
                                 elevenLabs: source.elevenLabs, takes: takes, reviews: reviews, offered: Set(offered), lineEdits: source.lineEdits,
                                 turns: turns, speakers: speakers)
             }
-            let made = try await database.generatedVideos(projectID: projectID, renderFingerprint: fingerprint(target, source, stored))
+            var made = try await database.generatedVideos(projectID: projectID, renderFingerprint: fingerprint(target, source, stored))
+            // An original made on its own, since its dubs were made already.
+            if !target.isDub, source.options.removeFillerWords == true, targets.count > 1 {
+                made += try await database.generatedVideos(projectID: projectID,
+                                                           renderFingerprint: fingerprint(target, source, stored, withDub: false))
+            }
             result.reels[target] = made.first { reel in
                 guard FileManager.default.fileExists(atPath: reel.path) else { return false }
                 guard let speech else { return true }
                 if lipSync, let report = quality(reel)?.lipSync, !report.isComplete, report.remedy != .nothing { return false }
                 return document(reel.timelineJSON).map { speechIsCurrent($0, speech) } ?? false
             }
-            guard lipSync, let language = target.dubLanguage, let speech else { continue }
+            guard let language = target.dubLanguage, let speech else { continue }
             var ranges: [ClosedRange<Double>] = []
             if !onDisk.isEmpty {
                 let lines = try await database.dubbedTimelines(language: language).flatMap { document($0)?.dubLines ?? [] }

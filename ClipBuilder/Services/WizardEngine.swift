@@ -27,7 +27,7 @@ import Foundation
 
 nonisolated struct WizardOptions: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
-        case dubLanguage, dubLanguages, dubLanguagesFrom, manualBRoll, placedBRoll, lipSync, previewLanguage
+        case dubLanguage, dubLanguages, dubLanguagesFrom, manualBRoll, placedBRoll, lipSync, lipSyncOff, previewLanguage
         case voiceOverBedLevel
         case removeFillerWords, drawnPauses, strikeHighlightStyle
         case strikeStats, strikeHighlights, strikeImpactFreeze, strikeSlowMotion, strikeFlash, strikeUnits, strikeSpeedCallouts, strikeGrapplingCard, strikeRoundCard
@@ -58,6 +58,7 @@ nonisolated struct WizardOptions: Codable, Sendable {
         try c.encodeIfPresent(dubLanguages, forKey: .dubLanguages)
         try c.encodeIfPresent(dubLanguagesFrom, forKey: .dubLanguagesFrom)
         try c.encodeIfPresent(lipSync, forKey: .lipSync)
+        try c.encodeIfPresent(lipSyncOff, forKey: .lipSyncOff)
         try c.encodeIfPresent(manualBRoll, forKey: .manualBRoll)
         try c.encodeIfPresent(placedBRoll, forKey: .placedBRoll)
         try c.encodeIfPresent(previewLanguage, forKey: .previewLanguage)
@@ -213,6 +214,14 @@ nonisolated struct WizardOptions: Codable, Sendable {
     }
     /// Re-time the speakers' mouths to the dub after the render (Sync Labs, paid); nil is off.
     var lipSync: Bool?
+    /// Dubs made without it all the same, as `NanoLanguagePick` keys (Nano's
+    /// switch for each language); nil is none.
+    var lipSyncOff: [String]?
+    /// Whether the dub into `language` is lip-synced.
+    func lipSyncs(_ language: String?) -> Bool {
+        guard lipSync == true, let language else { return false }
+        return !(lipSyncOff ?? []).contains(NanoLanguagePick.key(.dub(language)))
+    }
     /// Captions are in the language heard in this version (user rule
     /// 2026-12-15): a dub's language, or nil for the original, whose captions
     /// come from the spoken-language transcript. `captionLanguage` is stored

@@ -117,19 +117,30 @@ private struct NanoPreviewStill: View {
             && nano.draftKey == NanoModel.DraftKey(generation: store.profileGeneration, projectID: projectID, videoID: video.id)
     }
 
+    /// What Play makes, and whose voice it has: a dub's is not made yet.
+    private var note: String {
+        let nano = store.nano
+        guard nano.language != nil else {
+            return nano.roughCutShown && store.nanoRoughCutURL != nil ? "Rough cut: plain framing and cuts. The file is made when you generate."
+                : "Play makes a quick rough cut with plain framing. The file is made when you generate."
+        }
+        return "The rough cut plays the original \(store.nanoLanguageName(nil, video: video)) voice.\nThe \(store.nanoLanguageName(nano.language, video: video)) voice is added when you generate."
+    }
+
     var body: some View {
         let nano = store.nano
         let scope = source.scope
         GeometryReader { geometry in
             VStack(spacing: Theme.spaceS) {
-                let picked = store.nanoSelectedLanguages(store.nanoOptions(nano.settings, video: video), video: video)
-                if picked.count > 1 { NanoLanguageTabs(video: video, languages: picked.map(\.dubLanguage)) }
+                let name = store.nanoLanguageName(nano.language, video: video)
+                Text("\(Text(name).fontWeight(.semibold).foregroundStyle(.primary)) · \(nano.language == nil ? "original" : "dub"), \(NanoPassagePick.clock(nano.reading(nano.language).seconds))")
+                    .foregroundStyle(.secondary).lineLimit(1)
                 if !scope.ready {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let reel, builtFor?.scope == scope {
                     let aspect = reel.options.renderSettings.aspectRatio
-                    // Room for the chevrons, the label, the strip and the buttons.
-                    let height = max(120, min(geometry.size.height - 225, (geometry.size.width - 60) / max(aspect, 0.1)))
+                    // Room for the chevrons, the strip with its names and the buttons.
+                    let height = max(120, min(geometry.size.height - 240, (geometry.size.width - 60) / max(aspect, 0.1)))
                     if nano.roughCutShown, let url = store.nanoRoughCutURL {
                         NanoRoughCutPicture(url: url, playback: roughCut)
                             .frame(width: height * aspect, height: height)
@@ -142,11 +153,8 @@ private struct NanoPreviewStill: View {
                     NanoRoughCutBar(playback: roughCut)
                         // Leaving step 4 lets the player and its observers go.
                         .onDisappear { roughCut.tearDown() }
-                    Text(nano.roughCutShown && store.nanoRoughCutURL != nil
-                         ? "Rough cut: plain framing and cuts. The file is made when you generate."
-                         : builtFor?.language?.dubLanguage.map { "Preview of the \(DubLanguageChoices.languageName($0)) dub. The file is made when you generate." }
-                         ?? "Preview with the recipe. The file is made when you generate.")
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(note).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        .lineLimit(2, reservesSpace: true)
                 } else if builtFor?.scope != scope {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -212,277 +220,135 @@ private struct NanoPreviewStill: View {
     }
 }
 
-/// Title, languages, the recipe's summary, and the buttons that make the reel.
+/// A card per language version, the recipe in short, and Generate with what
+/// it makes and costs.
 private struct NanoPreviewPanel: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
     let video: VideoRecord
+    /// Nil until read, and when the keychain could not be read.
+    @State private var hasLipSyncKey: Bool?
+    @State private var keyProbe = 0
 
     var body: some View {
-        let nano = store.nano
-        let options = store.nanoOptions(nano.settings, video: video)
+        let options = store.nanoOptions(store.nano.settings, video: video)
         let picked = store.nanoSelectedLanguages(options, video: video)
         let key = store.nanoMadeKey(video, picked: picked)
         let made = store.nanoMadeReels(key)
+        let toMake = NanoLanguagePick.toMake(picked, made: Set(made.keys), again: store.nano.makeAgain)
+        let syncs = toMake.contains { options.lipSyncs($0.dubLanguage) }
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.spaceL) {
-                    NanoLanguageWarnings(video: video)
-                    languages(options, picked: picked)
-                    if !made.isEmpty { NanoMadeSection(video: video, made: picked.compactMap { target in made[target].map { (target, $0) } }) }
-                    if picked.contains(where: \.isDub) {
-                        NanoLipSyncSection(isOn: options.lipSync == true, dubs: picked.count(where: \.isDub),
-                                           reelSeconds: dubSeconds(picked), owed: store.nanoLipSyncOwed(key))
-                    }
-                    title(dubs: picked.compactMap(\.dubLanguage))
+                    versions(options, picked: picked, made: made, toMake: toMake, key: key)
                     recipe
                 }
                 .padding(Theme.spaceL)
             }
             Divider()
-            NanoMakeBar(video: video, options: options, picked: picked, made: Set(made.keys))
+            NanoMakeBar(video: video, options: options, picked: picked, toMake: toMake, madeKey: key, anyMade: !made.isEmpty,
+                        hasLipSyncKey: hasLipSyncKey != false,
+                        versions: toMake.map { version($0, options: options, made: made, key: key) })
                 .padding(Theme.spaceL)
         }
         // Per profile too: two profiles can each have a video with this id.
         .task(id: "\(store.profileGeneration):\(video.id)") { store.nanoLoadTitleTranslations() }
         .task(id: key) { await store.nanoFindMade(video, key: key) }
-    }
-
-    /// The dubs' own length, on average: lip sync is priced over all of them.
-    private func dubSeconds(_ picked: [LanguageTarget]) -> Double {
-        let lengths = picked.compactMap(\.dubLanguage).map { store.nano.reading($0).seconds }
-        return lengths.reduce(0, +) / Double(max(1, lengths.count))
-    }
-
-    // MARK: Title
-
-    private var overlayKey: OverlayWords.Key? { store.nanoOverlayKey(videoID: video.id) }
-
-    @ViewBuilder
-    private func title(dubs: [String]) -> some View {
-        let nano = store.nano
-        let design = overlayKey?.design ?? []
-        // An overlay with no words to fill (a static design) shows no typed
-        // title; only the headline card would.
-        let hasTitle = !design.isEmpty || nano.settings.bool("includeHeadline")
-        VStack(alignment: .leading, spacing: Theme.spaceXS) {
-            HStack(spacing: Theme.spaceS) {
-                Text(design.count > 1 ? "Overlay Text" : "Title").font(.headline).lineLimit(1).fixedSize()
-                Spacer(minLength: 0)
-                if hasTitle, design.count > 1 {
-                    writeButton(slot: nil, label: "Write All")
-                }
-            }
-            if hasTitle {
-                if design.isEmpty {
-                    field(placeholder: "Title", slot: 0, text: nano.settings.headline ?? "") { text in
-                        nano.settings.setHeadline(text, overlayDesign: [])
-                    }
-                } else {
-                    ForEach(design.indices, id: \.self) { index in
-                        let words = nano.settings.overlayWords
-                        field(placeholder: design[index], slot: index,
-                              text: words.indices.contains(index) ? words[index] : "") { text in
-                            var next = nano.settings.overlayWords
-                            while next.count < design.count { next.append(design[next.count]) }
-                            next[index] = text
-                            nano.settings.set(OverlayTextFill.textsKey, .string(WizardExpressExtras.joinedTexts(next)))
-                        }
-                    }
-                }
-                if let problem = nano.titleProblem {
-                    Text(problem).font(.caption).foregroundStyle(.orange)
-                }
-                Text(design.isEmpty ? "Shown on the reel. Leave it empty for none, or let the AI write it from the reel's passages."
-                     : "The recipe's overlay shows these. The AI button beside each writes it from the reel's passages.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if store.nanoTranslatesTitle { translations(dubs: dubs, design: design) }
-            } else {
-                Text("This recipe shows no title. Change the recipe to add one.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
+        // Checked again when the app comes forward: the key is added in Settings.
+        // Off reads nothing: a keychain read can raise a password prompt.
+        .task(id: "\(syncs)|\(scenePhase)") { if syncs { await readKey() } }
+        .onReceive(NotificationCenter.default.publisher(for: LipSyncService.keyChanged)) { _ in
+            if syncs { Task { await readKey() } }
         }
     }
 
-    /// A title field with its AI button inside, on the trailing edge.
-    private func field(placeholder: String, slot: Int, text: String, set: @escaping (String) -> Void) -> some View {
-        HStack(spacing: Theme.spaceXS) {
-            TextField(placeholder, text: Binding(get: { text }, set: { value in
-                set(value)
-                store.nanoSettingsChanged()
-                // The words are this video's: remembered for it, so the
-                // next video does not take them and this one gets them back.
-                if let key = overlayKey { OverlayWords.remember(store.nano.settings.overlayWords, for: key) }
-            }))
-            .textFieldStyle(.roundedBorder)
-            .font(slot == 0 ? .title3.weight(.semibold) : .body)
-            .accessibilityLabel(slot == 0 ? "Title" : "Overlay text \(slot + 1)")
-            writeButton(slot: slot, label: nil)
-        }
+    /// Only the newest read counts.
+    private func readKey() async {
+        keyProbe += 1
+        let mine = keyProbe
+        let state = await Task.detached { LipSyncService.keyState }.value
+        guard mine == keyProbe else { return }
+        hasLipSyncKey = state
     }
 
-    @ViewBuilder
-    private func writeButton(slot: Int?, label: String?) -> some View {
-        let nano = store.nano
-        // The recipe's own fill writing these words now (not a Write here).
-        let filling = nano.writingTitle.isEmpty
-            && (store.nanoOverlayKey(videoID: nano.video?.id).map { store.overlayWords.running.contains($0) } ?? false)
-        if nano.writingTitle.contains(slot ?? -1) {
-            ProgressView().controlSize(.small).frame(width: 34)
-                .accessibilityLabel("Writing with AI")
-        } else {
-            NanoAIDirectionMenu(
-                title: label, current: nano.titleDirection,
-                promptExample: "e.g. a question, under 6 words, name the fighter",
-                help: filling ? "The recipe's words are being written now; this waits for them."
-                    : nano.draft.clips.isEmpty ? "Add passages first: the AI writes from what they say"
-                    : (slot == nil ? "Let the AI write every text from the reel's passages."
-                       : "Let the AI write this from the reel's passages.")
-                      + " The menu sets the mood, or Prompt… says what you want.",
-                run: { store.nanoWriteTitle(slot: slot, direction: $0) })
-            .disabled(!nano.writingTitle.isEmpty || filling || nano.draft.clips.isEmpty)
-        }
+    /// Its lines are lip-synced or made as they would be said now, so its
+    /// voices are paid for too.
+    private func voiceReady(_ target: LanguageTarget, made: [LanguageTarget: GeneratedVideoRecord], key: AppStore.NanoMadeKey) -> Bool {
+        made[target] != nil || store.nanoLipSyncOwed(key, languages: [target]).map { $0 < 0.05 } ?? false
     }
 
-    /// The title in each dub, translated when the AI writes it, for the
-    /// user to correct. The dub render uses these words as they are here.
-    @ViewBuilder
-    private func translations(dubs: [String], design: [String]) -> some View {
-        let nano = store.nano
-        let originals = store.nanoTitleOriginals
-        let shown = originals.indices.filter { !originals[$0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        if !dubs.isEmpty, !shown.isEmpty {
-            VStack(alignment: .leading, spacing: Theme.spaceXS) {
-                ForEach(dubs, id: \.self) { language in
-                    let name = DubLanguageChoices.languageName(language)
-                    let missing = shown.contains { store.nanoTitleTranslation(originals[$0], language: language) == nil }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(name).font(.caption.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
-                        HStack(alignment: .firstTextBaseline, spacing: Theme.spaceS) {
-                            VStack(spacing: Theme.spaceXS) {
-                                ForEach(shown, id: \.self) { index in
-                                    let original = originals[index]
-                                    TextField(missing ? "Not translated yet" : original, text: Binding(
-                                        get: { store.nanoTitleTranslation(original, language: language) ?? "" },
-                                        set: { store.nanoSetTitleTranslation($0, original: original, language: language) }))
-                                    .textFieldStyle(.roundedBorder)
-                                    .accessibilityLabel("\(design.count > 1 ? "Overlay text \(index + 1)" : "Title") in \(name)")
-                                }
-                            }
-                            if nano.translatingTitle.contains(language) {
-                                ProgressView().controlSize(.small).frame(width: 22)
-                                    .accessibilityLabel("Translating into \(name)")
-                            } else {
-                                Button(missing ? "Translate into \(name)" : "Translate \(name) Again",
-                                       systemImage: missing ? "character.bubble" : "arrow.clockwise") {
-                                    store.nanoTranslateTitle(languages: [language], force: !missing)
-                                }
-                                .labelStyle(.iconOnly).buttonStyle(.borderlessHover)
-                                .help(missing ? "Translate the title into \(name)" : "Translate it again, replacing these words")
-                            }
-                        }
-                    }
-                }
-                Text("Each dub shows its own title. Edit the words here; the dub uses them as written.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.top, Theme.spaceXS)
-        }
+    private func version(_ target: LanguageTarget, options: WizardOptions, made: [LanguageTarget: GeneratedVideoRecord],
+                         key: AppStore.NanoMadeKey) -> NanoMakeSummary.Version {
+        NanoMakeSummary.Version(
+            name: store.nanoLanguageName(target.dubLanguage, video: video), isDub: target.isDub,
+            lipSyncSeconds: options.lipSyncs(target.dubLanguage)
+                ? store.nanoLipSyncOwed(key, languages: [target]) ?? store.nano.reading(target.dubLanguage).seconds : 0,
+            voiceReady: target.isDub && voiceReady(target, made: made, key: key))
     }
 
-    // MARK: Languages and recipe
+    // MARK: Versions and recipe
 
-    private func languages(_ options: WizardOptions, picked: [LanguageTarget]) -> some View {
-        let spoken = store.runSpokenLanguages(videos: [video]).first.map(DubLanguageChoices.languageName)
+    private func versions(_ options: WizardOptions, picked: [LanguageTarget], made: [LanguageTarget: GeneratedVideoRecord],
+                          toMake: [LanguageTarget], key: AppStore.NanoMadeKey) -> some View {
         // The video's own language is never dubbed (WizardEngine drops it too).
         let all = store.nanoLanguageTargets(options, video: video)
         let dubs = all.compactMap(\.dubLanguage)
-        return VStack(alignment: .leading, spacing: Theme.spaceXS) {
-            SectionLabel("Languages")
-            FlowLayout(spacing: Theme.spaceXS) {
-                ForEach(all, id: \.self) { target in
-                    chip(target.dubLanguage.map { "\(DubLanguageChoices.languageName($0)) dub" } ?? "\(spoken ?? "Original"), original",
-                         on: picked.contains(target)) { store.nanoToggleLanguage(target, video: video) }
+        return VStack(alignment: .leading, spacing: Theme.spaceS) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(all.count > 1 ? "Versions" : "Version").font(.headline).lineLimit(1)
+                Group {
+                    if options.muteSource, RecipeDiff.dubOn(store.nano.settings.fields) {
+                        Text("The recipe mutes the source sound, so there is no speech to dub.")
+                    } else if all.count > 1 {
+                        Text("One reel for each language you tick. Click a version to see it.")
+                    } else if store.nanoDubsFollowProject, dubs.isEmpty {
+                        Text("The recipe dubs into this project's languages, and it has none.")
+                    }
                 }
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if picked.isEmpty {
-                Text("Pick at least one language to make the reel.")
-                    .font(.caption).foregroundStyle(.orange)
-            } else if options.muteSource, RecipeDiff.dubOn(store.nano.settings.fields) {
-                Text("The recipe mutes the source sound, so there is no speech to dub.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if store.nanoDubsFollowProject {
-                Text(dubs.isEmpty ? "The recipe dubs into this project's languages, and it has none."
-                     : "The recipe dubs into this project's languages. Click one to leave it out of this reel.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else {
-                Text(dubs.isEmpty ? "From the recipe." : "From the recipe. Click one to leave it out of this reel.")
-                    .font(.caption).foregroundStyle(.secondary)
+            ForEach(all, id: \.self) { target in
+                let isPicked = picked.contains(target)
+                NanoVersionCard(video: video, target: target, isPicked: isPicked, isTicked: toMake.contains(target), made: made[target],
+                                showsTick: all.count > 1 || made[target] != nil || !isPicked,
+                                isOpen: isPicked ? picked.count < 3 || store.nano.language == target.dubLanguage : !target.isDub,
+                                lipSyncs: options.lipSyncs(target.dubLanguage),
+                                owed: store.nanoLipSyncOwed(key, languages: [target]),
+                                voiceReady: target.isDub && voiceReady(target, made: made, key: key), hasLipSyncKey: hasLipSyncKey)
             }
         }
-    }
-
-    private func chip(_ text: String, on: Bool, toggle: @escaping () -> Void) -> some View {
-        Button(action: toggle) {
-            Label(text, systemImage: on ? "checkmark" : "circle").font(.callout).lineLimit(1).fixedSize()
-                .foregroundStyle(on ? Color.accentColor : Color.secondary)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .overlay { Capsule().strokeBorder(on ? Color.accentColor.opacity(0.5) : Color.secondary.opacity(0.35)) }
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(on ? .isSelected : [])
-        .help(on ? "Leave \(text) out of this reel" : "Make this reel in \(text) too")
     }
 
     @ViewBuilder
     private var recipe: some View {
         if let recipe = store.nanoRecipe {
-            VStack(alignment: .leading, spacing: Theme.spaceS) {
-                SectionLabel("From the recipe")
+            let style = NanoMakeSummary.style(store.nanoRecipeRows(recipe.settings, video: video))
+            VStack(alignment: .leading, spacing: Theme.spaceXS) {
                 HStack(spacing: Theme.spaceS) {
-                    Text(recipe.name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.tail)
+                    Text("Style").font(.headline).lineLimit(1).fixedSize()
                     Spacer(minLength: 0)
-                    Button("Edit") { store.openRecipeEditor(recipe, videoID: video.id, source: .nano) }
-                        .buttonStyle(.borderlessHover).lineLimit(1).fixedSize()
+                    Button("Edit Recipe…") { store.openRecipeEditor(recipe, videoID: video.id, source: .nano) }
+                        .lineLimit(1).fixedSize()
                         .disabled(!store.videoRecipesReady)
                         .help("Change \(recipe.name)'s settings and positions; this reel takes the new version")
-                    Button("Change") { store.nanoGo(.recipe) }
-                        .buttonStyle(.borderlessHover).lineLimit(1).fixedSize()
+                    Button("Pick Another…") { store.nanoGo(.recipe) }
+                        .lineLimit(1).fixedSize()
                         .help("Back to step 2 to pick another recipe")
                 }
-                NanoRecipeRows(rows: store.nanoRecipeRows(recipe.settings, video: video)
-                    .filter { $0.label != "Title" && $0.label != "Languages" && $0.label != "Lip sync" }, trailingValues: true)
-            }
-        }
-    }
-}
-
-/// The versions already generated with nothing changed since, each to watch.
-private struct NanoMadeSection: View {
-    @Environment(AppStore.self) private var store
-    let video: VideoRecord
-    let made: [(target: LanguageTarget, reel: GeneratedVideoRecord)]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Theme.spaceXS) {
-            SectionLabel("Already generated")
-            ForEach(made, id: \.target) { target, reel in
-                HStack(spacing: Theme.spaceS) {
-                    Label(store.nanoLanguageName(target.dubLanguage, video: video), systemImage: "checkmark.circle.fill")
-                        .font(.callout).lineLimit(1).truncationMode(.tail)
-                    Spacer(minLength: 0)
-                    Button("Watch") { store.nanoWatchMade(reel, video: video) }
-                        .controlSize(.small).lineLimit(1).fixedSize()
-                        .help("Watch the version already made")
+                .controlSize(.small)
+                Text(recipe.name).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.tail)
+                Group {
+                    Text(style.on)
+                    if let off = style.off { Text(off) }
+                    Text("Edit Recipe changes it for future reels too.").padding(.top, 2)
                 }
-            }
-            Text("Nothing changed since these were made.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }
 
-/// Generate (⌘↩, split for languages) and Open in Builder side by side,
+/// What Generate makes and costs, Generate (⌘↩) and Open In side by side,
 /// and how the reel being made is getting on.
 private struct NanoMakeBar: View {
     @Environment(AppStore.self) private var store
@@ -490,8 +356,28 @@ private struct NanoMakeBar: View {
     let options: WizardOptions
     /// The languages kept on above; none makes nothing.
     let picked: [LanguageTarget]
-    /// Those already generated as the reel is now.
-    let made: Set<LanguageTarget>
+    /// Of those, the ones ticked: not made yet, or made once more.
+    let toMake: [LanguageTarget]
+    let madeKey: AppStore.NanoMadeKey
+    let anyMade: Bool
+    let hasLipSyncKey: Bool
+    /// `toMake`, for the summary.
+    let versions: [NanoMakeSummary.Version]
+    /// Generate was pressed before it was known what is made already.
+    @State private var isWaiting = false
+
+    private var isBusy: Bool { store.isWizardBatchJobRunning(projectID: store.activeProjectID) }
+    private var canGenerate: Bool {
+        !store.nano.draft.clips.isEmpty && !toMake.isEmpty && (!isBusy || store.isWizardRunning)
+    }
+
+    private func generate() {
+        isWaiting = false
+        // Asked again after a wait: a rough cut may have started meanwhile.
+        guard canGenerate else { return }
+        guard store.nanoMadeIsKnown(madeKey) else { isWaiting = true; return }
+        store.nanoGenerate(languages: toMake)
+    }
 
     var body: some View {
         let nano = store.nano
@@ -499,7 +385,7 @@ private struct NanoMakeBar: View {
         let queue = nano.queue.filter { $0.projectID == store.activeProjectID }
         let ready = nano.finished.first { $0.id == nano.readyID && $0.projectID == store.activeProjectID }
         let empty = nano.draft.clips.isEmpty
-        let busy = store.isWizardBatchJobRunning(projectID: store.activeProjectID)
+        let busy = isBusy
         VStack(alignment: .leading, spacing: Theme.spaceS) {
             if let ready {
                 HStack(spacing: Theme.spaceS) {
@@ -540,31 +426,30 @@ private struct NanoMakeBar: View {
             }
             ReviewedGenerateBar(panel: .nano, videoIDs: [video.id])
             if options.effectiveDubLanguages.isEmpty, store.nanoDubsFollowProject, !options.muteSource { NoProjectDubLanguagesNotice() }
-            let dubs = picked.compactMap(\.dubLanguage)
-            let original = picked.contains(.native)
-            let again = !none && picked.allSatisfy(made.contains)
-            let base = store.isWizardRunning ? "Generate Next" : again ? "Generate Again" : "Generate"
-            HStack(spacing: Theme.spaceS) {
-                Group {
-                    if dubs.isEmpty {
-                        Button { store.nanoGenerate(languages: picked) } label: {
-                            Text(base).lineLimit(1).frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.return, modifiers: .command)
-                    } else {
-                        GenerateLanguagesButton(base: base, controlSize: .large, fullWidth: true,
-                                                shortcut: KeyboardShortcut(.return, modifiers: .command),
-                                                help: store.isWizardRunning ? "Make this reel in every language after the one being made (⌘↩)"
-                                                    : "Make the reel in every language (⌘↩)",
-                                                videoIDs: [video.id], dubLanguages: dubs, includesOriginal: original,
-                                                compactTitle: true, made: made) { languages in
-                            store.nanoGenerate(languages: languages ?? picked)
-                        }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: Theme.spaceS) {
+                    Text(NanoMakeSummary.headline(versions)).fontWeight(.semibold)
+                    Spacer(minLength: 0)
+                    if let cost = NanoMakeSummary.cost(versions, model: LipSync.model(store.settings.ai.lipSync?.model),
+                                                       hasLipSyncKey: hasLipSyncKey, engine: store.dubEngine) {
+                        Text(cost)
                     }
                 }
-                .disabled(empty || none || (busy && !store.isWizardRunning))
-                .help(none ? "Pick a language above first" : empty ? "Add a passage first" : store.isWizardRunning ? "Make this reel after the one being made (⌘↩)" : "Make the reel (⌘↩)")
+                .font(.callout).lineLimit(1)
+                Text(NanoMakeSummary.detail(versions, anyMade: anyMade, engine: store.dubEngine))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            HStack(spacing: Theme.spaceS) {
+                Button(action: generate) {
+                    Text(NanoMakeSummary.button(versions, queued: store.isWizardRunning))
+                        .lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!canGenerate)
+                .help(none ? "Tick a version above first" : empty ? "Add a passage first"
+                      : toMake.isEmpty ? "Tick a version above to make it once more"
+                      : store.isWizardRunning ? "Make this after the reel being made (⌘↩)" : "Make the versions ticked above (⌘↩)")
                 // Open In (docs/Nano-Open-In-Plan.md): the Builder, AI Wizard
                 // Express or the Full AI Wizard, set up with this reel.
                 Menu {
@@ -583,6 +468,14 @@ private struct NanoMakeBar: View {
             }
             .controlSize(.large)
         }
+        // Pressed for the reel as it was: an edit since then, or another
+        // choice of versions, asks for a new press before anything is paid.
+        .onChange(of: madeKey) { isWaiting = false }
+        .onChange(of: store.nano.makeAgain) { isWaiting = false }
+        .onChange(of: canGenerate) { _, can in if !can { isWaiting = false } }
+        .onDisappear { isWaiting = false }
+        // A moment after the last edit it is known: then only what changed is made.
+        .onChange(of: store.nanoMadeIsKnown(madeKey)) { _, known in if known, isWaiting { generate() } }
     }
 }
 
@@ -891,7 +784,7 @@ private struct NanoRoughCutBar: View {
                 }
                 .controlSize(.small).fixedSize()
             } else {
-                Button(playback.isPlaying && shown ? "Pause" : "Play",
+                Button(playback.isPlaying && shown ? "Pause" : shown ? "Play" : "Play Rough Cut",
                        systemImage: playback.isPlaying && shown ? "pause.fill" : "play.fill") {
                     if shown, playback.player != nil {
                         playback.isPlaying ? playback.pause() : playback.play()
@@ -920,15 +813,14 @@ private struct NanoRoughCutBar: View {
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                 }
             }
-            Spacer(minLength: 0)
-            PlaybackSpeedControl(rate: $speed)
-                .fixedSize()
             if shown {
-                Button("Show Still", systemImage: "photo") {
+                PlaybackSpeedControl(rate: $speed)
+                    .fixedSize()
+                Button("Show Still") {
                     playback.pause()
                     store.nano.roughCutShown = false
                 }
-                .labelStyle(.iconOnly).buttonStyle(.borderlessHover)
+                .lineLimit(1).fixedSize()
                 .help("Back to the still with the recipe on")
             }
         }

@@ -66,7 +66,7 @@ struct NanoTranscriptColumn: View {
                 } description: {
                     Text(error)
                 } actions: {
-                    Button("Try Again") { Task { await store.nanoLoadContent() } }
+                    Button("Try Again") { nano.readContentAgain() }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if nano.contentVideoID != video.id {
@@ -177,6 +177,13 @@ enum NanoBRollPalette {
 /// "B2" in the B-roll's colour.
 struct NanoBRollBadge: View {
     let number: Int
+
+    /// "B1, B2 and B3".
+    static func names(_ numbers: [Int]) -> String {
+        let names = numbers.map { "B\($0)" }
+        return names.count <= 1 ? (names.first ?? "") : names.dropLast().joined(separator: ", ") + " and " + names.last!
+    }
+
     var body: some View {
         Label("B\(number)", systemImage: "film")
             .font(.caption2.weight(.bold)).foregroundStyle(.black)

@@ -145,6 +145,8 @@ nonisolated struct NanoReelRequest: Identifiable, Sendable {
     var projectLanguages: ProjectLanguages? = nil
     /// Dub languages added to the recipe's for this reel.
     var addedLanguages: [String] = []
+    /// The reel's own lip sync switches, by `NanoLanguagePick` key.
+    var lipSync: [String: Bool] = [:]
     /// Each dub's own passages by `NanoLanguagePick` key, as they were
     /// checked: Try Again and a queued reel play the same ones. Nil lets the
     /// render move the ends to whole sentences itself (Talking Head).

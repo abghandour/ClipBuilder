@@ -59,16 +59,17 @@ struct NanoRecipeStep: View {
                 if width < gridWidth || width >= gridWidth + 16 { gridWidth = (width / 8).rounded(.down) * 8 }
             }
             Divider()
-            ScrollView {
-                NanoLanguageList(video: video).padding([.horizontal, .top], Theme.spaceL)
+            Group {
                 // Only a recipe offered for this video's type: one picked for
                 // another type is not in use here (Continue is off for it too).
                 if let recipe = store.nanoRecipe,
                    NanoRecipeFilter.offered(store.videoRecipes, type: video.type).contains(where: { $0.id == recipe.id }) {
-                    NanoRecipeInspector(recipe: recipe, video: video)
+                    // A new recipe starts at the top with its description folded.
+                    NanoRecipeInspector(recipe: recipe, video: video).id(recipe.id)
                 } else {
                     Text("Pick a recipe to see what it sets.")
                         .foregroundStyle(.secondary).padding(Theme.spaceL)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
             .frame(width: 340)
@@ -156,55 +157,97 @@ struct NanoRecipeStep: View {
     }
 }
 
-/// What the picked recipe sets, and where to change it.
+/// What the picked recipe sets, and where to change it. The languages are
+/// step 3's; here they are only named.
 struct NanoRecipeInspector: View {
     @Environment(AppStore.self) private var store
     let recipe: VideoRecipe
     let video: VideoRecord
+    @State private var fullDescription = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.spaceM) {
-            VStack(alignment: .leading, spacing: Theme.spaceXS) {
-                Text(recipe.name).font(.headline).lineLimit(2)
-                Text(recipe.shownDescription).font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        let column = NanoRecipeSummary.column(store.nanoRecipeRows(recipe.settings, video: video), languages: languages,
+                                              ending: ending)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Theme.spaceM) {
+                    VStack(alignment: .leading, spacing: Theme.spaceXS) {
+                        Text(recipe.name).font(.headline).lineLimit(2)
+                        description
+                    }
+                    // The looks a reel made with it has, on this video.
+                    // Nano attaches no cutaways (`NanoSettings` sets manual B-roll), as step 4 shows.
+                    RecipeStepPreview(recipe: recipe, source: .run, runVideoIDs: [video.id],
+                                      fitting: CGSize(width: 308, height: 300),
+                                      anotherMoment: false, arrows: false, manualBRoll: true)
+                    Text("What it sets").font(.headline)
+                    NanoRecipeRows(rows: column.rows)
+                    if let off = column.off {
+                        Text(off).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+                .padding(.horizontal, Theme.spaceL).padding(.vertical, Theme.spaceM)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            // The recipe step by step through the reel, on this video.
-            // Nano attaches no cutaways (`NanoSettings` sets manual B-roll), as step 4 shows.
-            RecipeStepPreview(recipe: recipe, source: .run, runVideoIDs: [video.id],
-                              fitting: CGSize(width: 240, height: 300), manualBRoll: true)
-            SectionLabel("What it sets")
-            NanoRecipeRows(rows: rows)
-            SectionLabel("Want a different look?")
-            Text("Change it in the recipe, so every reel made with it matches.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Button { store.openRecipeEditor(recipe, videoID: video.id, source: .nano) } label: {
-                Label("Edit Recipe…", systemImage: "pencil").lineLimit(1).fixedSize()
+            Divider()
+            HStack(spacing: Theme.spaceS) {
+                Button { store.openRecipeEditor(recipe, videoID: video.id, source: .nano) } label: {
+                    Label("Edit Recipe…", systemImage: "pencil").lineLimit(1).fixedSize()
+                }
+                .disabled(!store.videoRecipesReady)
+                .help("Change \(recipe.name)'s settings and move its captions, name tags and overlays, shown on this video")
+                Text("Changes every reel made with it").font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 0)
             }
-            .disabled(!store.videoRecipesReady)
-            .help("Change \(recipe.name)'s settings and move its captions, name tags and overlays, shown on this video")
+            .padding(.horizontal, Theme.spaceL).padding(.vertical, Theme.spaceM)
         }
-        .padding(Theme.spaceL)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var rows: [NanoRecipeSummary.Row] {
-        store.nanoRecipeRows(recipe.settings, video: video)
+    @ViewBuilder
+    private var description: some View {
+        let text = recipe.shownDescription
+        if !text.isEmpty {
+            HStack(alignment: .lastTextBaseline, spacing: Theme.spaceXS) {
+                Text(text).font(.callout).foregroundStyle(.secondary)
+                    .lineLimit(fullDescription ? nil : 2).truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+                // Two lines hold about this much at the column's width.
+                if text.count > 85 {
+                    Button(fullDescription ? "Less" : "More") { fullDescription.toggle() }
+                        .buttonStyle(.borderlessHover).font(.callout).foregroundStyle(Color.accentColor)
+                        .help(fullDescription ? "Show two lines of the description" : "Show the whole description")
+                }
+            }
+        }
+    }
+
+    /// The languages this reel is made in, as step 3 has them.
+    private var languages: [String] {
+        store.nanoLanguageRows(video).filter(\.isOn).map { store.nanoLanguageName($0.target.dubLanguage, video: video) }
+    }
+
+    /// The closing clip's name.
+    private var ending: String? {
+        let options = RecipeOptions.options(recipe.settings, profile: store.activeProfile)
+        return RecipeStepPlan.Bumpers(options: options, settings: recipe.settings, library: store.bumpers).outro?.displayName
     }
 }
 
-/// Label and value rows, as the inspector and step 4 show them.
+/// Label and value rows, as the inspector shows them.
 struct NanoRecipeRows: View {
     let rows: [NanoRecipeSummary.Row]
-    var trailingValues = false
 
     var body: some View {
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Theme.spaceM, verticalSpacing: Theme.spaceS) {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Theme.spaceM, verticalSpacing: 6) {
             ForEach(rows) { row in
                 GridRow {
                     Text(row.label).foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                    Text(row.value).lineLimit(2).truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: trailingValues ? .trailing : .leading)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.value).lineLimit(2).truncationMode(.tail)
+                        if let note = row.note { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }

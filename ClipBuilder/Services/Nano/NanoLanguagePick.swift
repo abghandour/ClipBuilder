@@ -23,8 +23,27 @@ nonisolated enum NanoLanguagePick {
         copy.dubLanguagesFrom = nil
         copy.dubLanguage = target.dubLanguage
         copy.dubLanguages = target.dubLanguage.map { [$0] }
-        if !target.isDub { copy.lipSync = nil }
+        if !options.lipSyncs(target.dubLanguage) { copy.lipSync = nil }
+        copy.lipSyncOff = nil
         return copy
+    }
+
+    /// `options` with the reel's own lip sync switches (by `key`) over the
+    /// recipe's; a dub with none follows the recipe.
+    static func syncing(_ choices: [String: Bool], _ options: WizardOptions) -> WizardOptions {
+        let dubs = options.effectiveDubLanguages.map { key(.dub($0)) }
+        guard dubs.contains(where: { choices[$0] != nil }) else { return options }
+        let off = dubs.filter { !(choices[$0] ?? (options.lipSync == true)) }
+        var copy = options
+        copy.lipSync = off.count < dubs.count ? true : nil
+        copy.lipSyncOff = off.isEmpty || off.count == dubs.count ? nil : off
+        return copy
+    }
+
+    /// The versions Generate makes: those switched on, less the ones already
+    /// made as they are now, unless the user ticked them again.
+    static func toMake(_ picked: [LanguageTarget], made: Set<LanguageTarget>, again: Set<LanguageTarget>) -> [LanguageTarget] {
+        picked.filter { !made.contains($0) || again.contains($0) }
     }
 
     /// `options` dubbing into `added` too: languages chosen for one reel,
@@ -42,7 +61,7 @@ nonisolated enum NanoLanguagePick {
         return copy
     }
 
-    /// One language in step 2's list.
+    /// One language in step 3's list.
     struct Row: Equatable, Sendable, Identifiable {
         enum Source: Equatable, Sendable {
             case original, recipe, project, added
@@ -71,6 +90,12 @@ nonisolated enum NanoLanguagePick {
         append(added, .added)
         if recipe.isEmpty { append(offered, .offered) }
         return rows
+    }
+
+    /// Whether a row can be switched (or removed): the last language on stays on.
+    static func canSwitch(_ target: LanguageTarget, in rows: [Row]) -> Bool {
+        let on = rows.filter(\.isOn)
+        return on.count > 1 || !on.contains { $0.id == key(target) }
     }
 
     static func toggled(_ target: LanguageTarget, in skipped: Set<String>) -> Set<String> {

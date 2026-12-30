@@ -233,11 +233,11 @@ nonisolated enum NanoBRollRules {
 nonisolated enum NanoReelTranscript {
     static func make(_ clips: [NanoClip], source: TranscriptQATrim.Transcript) -> TranscriptQATrim.Transcript {
         var result = TranscriptQATrim.Transcript()
-        for (number, (clip, start)) in zip(clips, NanoReelClock.starts(clips)).enumerated() {
+        for (clip, start) in zip(clips, NanoReelClock.starts(clips)) {
             let shift = start - clip.start
+            /// Who spoke the passage's line before; a line naming nobody continues it.
             var previous: String?
-            /// The previous line's own speaker name, without the passage number.
-            var previousName: String?
+            var isFirst = true
             for line in source.lines {
                 let kept = line.words.filter { TranscriptQATrim.contains($0, in: clip.range) }
                 guard !kept.isEmpty else { continue }
@@ -249,14 +249,12 @@ nonisolated enum NanoReelTranscript {
                     words.append(moved)
                 }
                 let name = line.speaker ?? ""
-                let first = previous == nil
-                let speaker = first ? "\(number + 1) · \(name.isEmpty ? "Passage" : name)" : (name.isEmpty ? previous : name)
+                let speaker = name.isEmpty ? previous : name
                 result.lines.append(TranscriptQATrim.Line(
                     id: result.lines.count, start: words[0].start, end: words.last!.end, speaker: speaker, words: words,
-                    continuesSpeaker: !first && (name.isEmpty || name == previousName)))
-                // A continuing line shows the label it continues.
-                previous = !first && (name.isEmpty || name == previousName) ? previous : speaker
-                if !name.isEmpty { previousName = name }
+                    continuesSpeaker: !isFirst && speaker == previous))
+                previous = speaker
+                isFirst = false
             }
         }
         result.lineOfWord = Array(repeating: 0, count: result.words.count)
@@ -264,6 +262,17 @@ nonisolated enum NanoReelTranscript {
             for word in line.words { result.lineOfWord[word.id] = line.id }
         }
         return result
+    }
+
+    /// Which lines of `make`'s transcript each passage has, in reel order;
+    /// empty for a passage without words.
+    static func sections(_ clips: [NanoClip], source: TranscriptQATrim.Transcript) -> [Range<Int>] {
+        var next = 0
+        return clips.map { clip in
+            let count = source.lines.count { $0.words.contains { TranscriptQATrim.contains($0, in: clip.range) } }
+            defer { next += count }
+            return next..<(next + count)
+        }
     }
 }
 

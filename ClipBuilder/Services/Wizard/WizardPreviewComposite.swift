@@ -122,6 +122,9 @@ nonisolated enum WizardPreviewComposite {
         /// the reel plus its end card (`RecipePreviewSteps.overlayLength`);
         /// nil is `reelLength`.
         var overlayLength: Double? = nil
+        /// The opening or closing clip this step shows, and a still of it.
+        var bumperPath: String? = nil
+        var bumperFrame: Data? = nil
 
         static let sampleHeadline = "Your headline here"
         static let bRollLabel = "B-roll cuts in here"
@@ -251,6 +254,19 @@ nonisolated enum WizardPreviewComposite {
                 context.setFillColor(CGColor(gray: 0, alpha: 1))
                 context.fill(canvas)
                 if let card = BrandRenderer.outroCard(profile: input.profile, to: scratch) { try draw(card) }
+            }
+            if let step, step.bumperPath != nil {
+                // A bumper is a clip of its own; the overlays laid over the
+                // whole cut still draw below (per `shows`).
+                context.setFillColor(CGColor(gray: 0, alpha: 1))
+                context.fill(canvas)
+                if let data = step.bumperFrame, let source = CGImageSourceCreateWithData(data as CFData, nil),
+                   let still = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+                    let scale = min(canvas.width / CGFloat(still.width), canvas.height / CGFloat(still.height))
+                    let size = CGSize(width: CGFloat(still.width) * scale, height: CGFloat(still.height) * scale)
+                    context.draw(still, in: CGRect(x: canvas.midX - size.width / 2, y: canvas.midY - size.height / 2,
+                                                   width: size.width, height: size.height))
+                }
             }
             if let step, step.shows.contains(.bRoll) {
                 if let data = step.bRollFrame, let source = CGImageSourceCreateWithData(data as CFData, nil),

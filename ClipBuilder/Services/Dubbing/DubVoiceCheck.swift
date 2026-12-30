@@ -88,15 +88,20 @@ nonisolated enum DubVoiceCheck {
     /// are already named (`DubPlanning.namingTurns`). With no spoken lines,
     /// the turns' people. Alone time comes from the turns; a speaker the
     /// turns do not know, alone in the video, speaks alone for all their lines.
-    static func heard(rows: [TranscriptRow], turns: [SpeakerTurn]) -> [Heard] {
-        let spoken = rows.filter {
+    /// `within`: only the lines heard in these source times (a reel's
+    /// passages); alone time still covers the whole video, which a clone uses.
+    static func heard(rows: [TranscriptRow], turns: [SpeakerTurn], within: [ClosedRange<Double>]? = nil) -> [Heard] {
+        let turnsHeard = within.map { ranges in turns.filter { turn in ranges.contains { plays(turn.start, turn.end, in: $0) } } } ?? turns
+        let spoken = rows.filter { row in
+            within?.contains { plays(row.startTime, row.endTime, in: $0) } ?? true
+        }.filter {
             !$0.isTranslation && $0.endTime > $0.startTime
                 && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         var order: [String] = []
         var seconds: [String: Double] = [:]
         if spoken.isEmpty {
-            for key in turns.compactMap(\.personKey) where !order.contains(key) { order.append(key) }
+            for key in turnsHeard.compactMap(\.personKey) where !order.contains(key) { order.append(key) }
         }
         for row in spoken {
             let key: String
@@ -117,6 +122,11 @@ nonisolated enum DubVoiceCheck {
                 : order.count == 1 ? seconds[key] ?? 0 : 0
             return Heard(key: key, aloneSeconds: alone)
         }
+    }
+
+    /// A cut's edge touching a line is not hearing it.
+    private static func plays(_ start: Double, _ end: Double, in range: ClosedRange<Double>) -> Bool {
+        min(end, range.upperBound) - max(start, range.lowerBound) > 0.05
     }
 
     /// Several videos' speakers as one list: first heard first, alone time added up.
@@ -145,10 +155,10 @@ nonisolated enum DubVoiceCheck {
     }
 
     /// The sheet's line under the title.
-    static func message(recipe: String?, languages: [String]) -> String {
+    static func message(recipe: String?, languages: [String], inReel: Bool = false) -> String {
         let names = ListFormatter.localizedString(byJoining: languages.map(DubLanguageChoices.languageName))
         let who = recipe.map { "\($0) dubs into \(names)." } ?? "This reel dubs into \(names)."
-        return who + " Every person who speaks in this video needs a voice before the reel can be made."
+        return who + " Every person who speaks in this \(inReel ? "reel" : "video") needs a voice before the reel can be made."
     }
 
     /// A row's second line.

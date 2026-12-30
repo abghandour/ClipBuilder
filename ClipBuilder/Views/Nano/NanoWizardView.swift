@@ -176,7 +176,7 @@ private struct NanoFooter: View {
                 Text("Pick a video. Fights and training are made in Express or Full.")
             }
         case .recipe:
-            Text("The recipe sets everything: layout, captions, title, music, logo. Languages can differ for this reel.")
+            Text("The recipe sets the look. You choose passages and languages next.")
         case .transcript:
             let clips = nano.draft.clips
             let brolls = NanoBRollRules.numbered(clips).count
@@ -188,7 +188,9 @@ private struct NanoFooter: View {
             } else {
                 let tabs = nano.video.map(store.nanoLanguageTabs) ?? [nil]
                 if tabs.count > 1, let video = nano.video {
-                    let lengths = tabs.map { "\(store.nanoLanguageName($0, video: video)) \(NanoPassagePick.clock(nano.reading($0).seconds))" }
+                    // Only the versions that will be made.
+                    let skipped = nano.skippedLanguages[video.id] ?? []
+                    let lengths = tabs.filter { !skipped.contains(NanoModel.languageKey($0)) }.map { "\(store.nanoLanguageName($0, video: video)) \(NanoPassagePick.clock(nano.reading($0).seconds))" }
                     Text("\(clips.count) passage\(clips.count == 1 ? "" : "s") · \(lengths.joined(separator: " · "))\(extra)")
                 } else {
                     Text("\(clips.count) passage\(clips.count == 1 ? "" : "s") · \(nano.draft.duration.timecode)\(extra)")
@@ -196,7 +198,7 @@ private struct NanoFooter: View {
             }
         case .preview:
             Text(nano.watchingID != nil ? "Another from This Video keeps the recipe and goes back to step 3."
-                 : "Only the title is yours to change here. Anything else comes from the recipe.")
+                 : "Tick the versions to make and check their titles. The rest comes from the recipe.")
         }
     }
 }

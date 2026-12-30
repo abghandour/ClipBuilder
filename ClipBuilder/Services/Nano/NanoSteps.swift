@@ -137,13 +137,11 @@ nonisolated enum NanoVideoFilter {
         return one + "s"
     }
 
-    /// The search field and the All / Ready switch. Ready: has a transcript.
-    static func filtered(_ videos: [VideoRecord], search: String, readyOnly: Bool,
-                         transcribed: Set<Int64>) -> [VideoRecord] {
+    /// The search field.
+    static func filtered(_ videos: [VideoRecord], search: String) -> [VideoRecord] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return videos.filter { video in
-            (!readyOnly || transcribed.contains(video.id))
-                && (query.isEmpty || video.filename.localizedCaseInsensitiveContains(query))
+            query.isEmpty || video.filename.localizedCaseInsensitiveContains(query)
         }
     }
 }
@@ -221,7 +219,41 @@ nonisolated enum NanoRecipeSummary {
     struct Row: Equatable, Sendable, Identifiable {
         var label: String
         var value: String
+        /// A quieter second line.
+        var note: String? = nil
         var id: String { label }
+    }
+
+    /// Step 2's column: only what the recipe turns on, and one line naming
+    /// what it leaves off. `languages`: this reel's, by name. `ending`: the
+    /// closing clip's name.
+    static func column(_ rows: [Row], languages: [String], ending: String?) -> (rows: [Row], off: String?) {
+        var shown: [Row] = [], off: [String] = []
+        let length = rows.first { $0.label == "Length" }?.value
+        for row in rows where row.label != "Length" {
+            if row.value == "None" || row.value == "Off" { off.append(row.label.lowercased()); continue }
+            switch row.label {
+            case "Layout":
+                shown.append(Row(label: "Layout", value: [row.value, length].compactMap { $0 }.enumerated().map { index, part in
+                    // One sentence: "16:9, original framing, about 58 s".
+                    index == 0 ? part.split(separator: ", ").enumerated().map { $0 == 0 ? String($1) : $1.lowercased() }.joined(separator: ", ")
+                        : part.prefix(1).lowercased() + part.dropFirst()
+                }.joined(separator: ", ")))
+            case "Title":
+                // The design's name is in the recipe; two lines of it push Languages off.
+                shown.append(Row(label: "Title", value: row.value.hasPrefix("AI writes it") ? "AI writes it, you can edit it" : row.value))
+            case "Music":
+                shown.append(Row(label: "Sound", value: row.value == "Any track" ? "Music, any track" : row.value))
+            case "End":
+                shown.append(Row(label: "Ends with", value: row.value == "Outro video" ? ending ?? row.value : row.value))
+            case "Languages":
+                shown.append(Row(label: "Languages",
+                                 value: languages.isEmpty ? row.value : languages.formatted(.list(type: .and).locale(Locale(identifier: "en_US"))),
+                                 note: "Change them in the next step"))
+            default: shown.append(row)
+            }
+        }
+        return (shown, off.isEmpty ? nil : "Off: " + off.joined(separator: ", "))
     }
 
     /// - Parameters:
@@ -390,6 +422,8 @@ nonisolated enum NanoPassagePick {
         var fraction: Double
         var fit: Fit
         var caption: String
+        /// "4 s over", beside the bar; empty when there is nothing to say.
+        var short = ""
         var isOver: Bool { fit == .long }
     }
 
@@ -404,7 +438,8 @@ nonisolated enum NanoPassagePick {
         if wholeClip || (target ?? 0) <= 0 {
             let whole = max(recorded, 0.1)
             return Meter(fraction: min(1, seconds / whole), fit: .none,
-                         caption: wholeClip ? "Of \(clock(recorded)) recorded" : "No set length · \(clock(recorded)) recorded")
+                         caption: wholeClip ? "Of \(clock(recorded)) recorded" : "No set length · \(clock(recorded)) recorded",
+                         short: wholeClip ? "of \(clock(recorded))" : "")
         }
         let target = target!
         // Whole seconds, as the meter shows them: 0:14 against 0:13 is on length.
@@ -417,7 +452,12 @@ nonisolated enum NanoPassagePick {
         case .short: "\(difference) s shorter than \(whose) \(clock(target))"
         default: "\(difference) s longer than \(whose) \(clock(target))"
         }
-        return Meter(fraction: min(1, seconds / target * targetFraction), fit: fit, caption: caption)
+        let short = switch fit {
+        case .short: "\(difference) s short"
+        case .long: "\(difference) s over"
+        default: ""
+        }
+        return Meter(fraction: min(1, seconds / target * targetFraction), fit: fit, caption: caption, short: short)
     }
 
     /// "0:33", "1:04:10".

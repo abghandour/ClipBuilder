@@ -214,7 +214,9 @@ struct NanoBRollTests {
         let reel = NanoReelTranscript.make([NanoClip(start: 40, end: 46), NanoClip(start: 4, end: 8)], source: source)
         #expect(reel.words.map(\.text) == ["w20", "w21", "w22", "w2", "w3"])
         #expect(reel.words.map(\.start) == [0, 2, 4, 6, 8])
-        #expect(reel.lines.map(\.speaker) == ["1 · Raoni", "2 · Ana"])
+        #expect(reel.lines.map(\.speaker) == ["Raoni", "Ana"])
+        #expect(NanoReelTranscript.sections([NanoClip(start: 40, end: 46), NanoClip(start: 100, end: 101), NanoClip(start: 4, end: 8)],
+                                            source: source) == [0..<1, 1..<1, 1..<2])
         #expect(reel.lineOfWord == [0, 0, 0, 1, 1])
     }
 

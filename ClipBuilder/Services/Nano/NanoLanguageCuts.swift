@@ -35,7 +35,10 @@ nonisolated struct NanoReelLanguages: Codable, Equatable, Sendable {
     var added: [String] = []
     /// By `NanoLanguagePick` key, then passage id.
     var edits: NanoLanguageEdits = [:]
-    var isEmpty: Bool { added.isEmpty && edits.allSatisfy { $0.value.isEmpty } }
+    /// Lip sync switched on or off for this reel, by `NanoLanguagePick` key;
+    /// a dub that is missing follows the recipe.
+    var lipSync: [String: Bool]?
+    var isEmpty: Bool { added.isEmpty && edits.allSatisfy { $0.value.isEmpty } && (lipSync ?? [:]).isEmpty }
 }
 
 typealias NanoLanguageEdits = [String: [UUID: NanoPassageEdit]]
