@@ -33,13 +33,14 @@ run_tests() {
 # engine's ten-second budget, the main-thread watchdog) and time out in
 # that stampede (Siri dub voices: the Shortcuts runner writes no audio
 # under that load; the wizard sheet previews scripts on that budget, and the
-# feed seam queue waited 50 of its 60 seconds for a turn). They run in a second phase on an idle host. A targeted
+# feed seam queue waited 50 of its 60 seconds for a turn; the 8K lip sync clip
+# takes seconds alone and hit its three-minute limit twice). They run in a second phase on an idle host. A targeted
 # run (any argument) is a single phase.
 TIMING_SUITES=(ScriptEngineTests ScriptReplayTests ScriptValidationTests ScriptExamplesTests
                BuilderScriptSessionTests MainThreadWatchdogTests SourceScanTests WizardReelBatchTests
                BuilderClaudeClientTests BuilderAgentRunTests ProviderAuthTests AssistantModelTests
                MediaSchedulingTests MCPServerTests SyncMergeTests SiriDubVoicesTests
-               WizardSheetModelTests FeedSeamsTests)
+               WizardSheetModelTests FeedSeamsTests LipSyncLargeSourceTests)
 if (( $# > 0 )); then
     run_tests "$@"
     exit 0
