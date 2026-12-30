@@ -52,6 +52,19 @@ nonisolated enum NanoLipSync {
         "\(model.label), \(estimate(reelSeconds: reelSeconds, dubs: dubs, model: model))"
     }
 
+    /// The row once it is known how much is already lip-synced: `owed`
+    /// seconds of `total` are still to pay for.
+    static func value(owed: Double, model: LipSync.Model) -> String {
+        owed < 0.05 ? "Already lip-synced, nothing to pay" : "\(model.label), \(LipSync.estimateLabel(seconds: owed, model: model))"
+    }
+
+    static func caption(owed: Double, total: Double) -> String {
+        if owed < 0.05 { return "The lip-synced clips are saved. Captions, titles and other overlays can change without paying again." }
+        let saved = max(0, total - owed)
+        guard saved >= 0.5 else { return "For \(LipSync.length(owed)), paid to Sync Labs once. The clips are saved and reused." }
+        return "For \(LipSync.length(owed)), paid to Sync Labs. The other \(LipSync.length(saved)) already lip-synced cost nothing."
+    }
+
     static func caption(reelSeconds: Double, dubs: Int) -> String {
         "For \(dubs == 1 ? "1 dub" : "\(dubs) dubs") of \(LipSync.length(reelSeconds)), paid to Sync Labs. Clips already lip-synced cost nothing."
     }

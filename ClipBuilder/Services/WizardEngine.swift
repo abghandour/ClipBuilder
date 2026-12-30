@@ -4669,6 +4669,12 @@ actor WizardEngine {
                 if let words = translated.first, words != headline {
                     languagePlan.fileName = plan.outputBaseName
                     languagePlan.headline = words
+                    // Kept, so making the reel again says the same title and
+                    // Nano's Title section shows it.
+                    let file = DubOverlayTranslation.file(database: database.path)
+                    if DubOverlayTranslation.remembered(texts: [headline], language: code, in: DubOverlayTranslation.load(file)) == nil {
+                        await DubOverlayTranslation.rememberLater([.init(original: headline, language: code, text: words)], file: file)
+                    }
                 }
             }
             let scratch: URL

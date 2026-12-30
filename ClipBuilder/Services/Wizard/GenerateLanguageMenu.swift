@@ -83,16 +83,24 @@ nonisolated enum GenerateLanguageMenu {
     /// reviewed; "Spanish — not reviewed"; "Arabic — not translated yet";
     /// with several videos, "Spanish — not reviewed in 2 of 5 videos".
     /// `states` nil (not read yet) shows the names alone.
-    static func items(dubLanguages: [String], includesOriginal: Bool = true, videoIDs: [Int64], states: States?) -> [Item] {
+    /// A language in `made` says it is generated already as the reel is now.
+    static func items(dubLanguages: [String], includesOriginal: Bool = true, videoIDs: [Int64], states: States?,
+                      made: Set<LanguageTarget> = []) -> [Item] {
         let spoken = states.flatMap { spokenName(videoIDs: videoIDs, states: $0) }
         return targets(dubLanguages: dubLanguages, includesOriginal: includesOriginal).map { target in
             let original = !target.isDub
             let name = original ? (spoken.map { "\($0) (original)" } ?? "Original") : target.label
+            let isMade = made.contains(target)
             guard let states, !videoIDs.isEmpty else {
-                return Item(target: target, title: name, systemImage: original ? "waveform" : "globe", state: nil)
+                return Item(target: target, title: isMade ? "\(name) — already generated" : name,
+                            systemImage: isMade ? "film" : original ? "waveform" : "globe", state: nil)
             }
             let each = videoIDs.map { state(of: target, in: states[$0] ?? [:]) }
             let state = worst(each) ?? .missing
+            if isMade {
+                return Item(target: target, title: "\(name) — already generated" + (state == .reviewed ? "" : ", \(phrase(state, original: original))"),
+                            systemImage: "film", state: state)
+            }
             guard state != .reviewed else {
                 return Item(target: target, title: name, systemImage: "checkmark.seal.fill", state: state)
             }

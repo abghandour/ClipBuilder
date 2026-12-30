@@ -33,27 +33,18 @@ nonisolated enum DubPlanning {
                 // inside one long row (a transcript pick of a few words) keeps
                 // the row: it covers most of the clip, so it is the clip's speech.
                 guard span > 0, end > start,
-                      phrase != nil || (end - start) / span >= 0.4 - 1e-9
-                        || (end - start) / (sourceEnd - sourceStart) >= 0.5 - 1e-9 else { continue }
+                      phrase != nil || keeps(start..<end, of: row, in: range) else { continue }
                 let text = phrase?.text ?? trimmedText(row, start: start, end: end)
                 guard !text.isEmpty else { continue }
-                let speaker: String
-                switch row.speaker {
-                case .person(let key): speaker = key
-                case .unknown: speaker = "unknown"
-                case .automatic:
-                    let midpoint = (row.startTime + row.endTime) / 2
-                    speaker = (turns[clip.uid] ?? []).first {
-                        $0.videoID == row.videoID && $0.start <= midpoint && midpoint < $0.end
-                    }?.personKey ?? "unknown"
-                }
+                let speaker = speaker(of: row, turns: turns[clip.uid] ?? [])
                 result.append(DubLine(clipUID: clip.uid, speakerKey: speaker,
                     voice: settings.voices[speaker] ?? settings.voices["unknown"] ?? "", text: text,
                     sourceStart: start, sourceEnd: end,
                     start: clip.startTime + (start - sourceStart) / speed, duration: (end - start) / speed,
                     takeSource: DubTakeSource(videoID: row.videoID, transcriptionKey: row.transcriptionKey ?? "",
                         rowStart: row.startTime, rowEnd: row.endTime, language: row.language, text: row.text, wordsJSON: row.wordsJSON),
-                    plannedText: text, plannedSpeaker: speaker, cut: phrase?.cut))
+                    plannedText: text, plannedSpeaker: speaker, cut: phrase?.cut, wordsEdit: phrase?.edit,
+                    wordsKey: DubLineEdits.key(row, phrase: phrase, start: start, end: end)))
             }
         }
         // Stable input order breaks ties; overlapping speakers keep both lines.
@@ -83,6 +74,24 @@ nonisolated enum DubPlanning {
                 line.start = freeze.upperBound
             }
             return line
+        }
+    }
+
+    /// Whether enough of a line is heard in a clip (or in all the pieces of
+    /// one) to be said, when no word times tell which words those are.
+    static func keeps(_ heard: Range<Double>, of row: TranscriptRow, in clip: Range<Double>) -> Bool {
+        let length = heard.upperBound - heard.lowerBound
+        return length / (row.endTime - row.startTime) >= 0.4 - 1e-9 || length / (clip.upperBound - clip.lowerBound) >= 0.5 - 1e-9
+    }
+
+    /// Who says a line: the transcript's own answer, else the speaker turn at its middle.
+    static func speaker(of row: TranscriptRow, turns: [SpeakerTurn]) -> String {
+        switch row.speaker {
+        case .person(let key): return key
+        case .unknown: return "unknown"
+        case .automatic:
+            let midpoint = (row.startTime + row.endTime) / 2
+            return turns.first { $0.videoID == row.videoID && $0.start <= midpoint && midpoint < $0.end }?.personKey ?? "unknown"
         }
     }
 

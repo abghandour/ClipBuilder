@@ -177,6 +177,18 @@ extension AppStore {
     }
 
     private func commitDubReview(_ review: DubReview, remember: Bool) {
+        var review = review
+        if let path = database?.path {
+            // Words of Nano changed again here: kept there, and named by the reel.
+            let edits = DubLineEdits.load(DubLineEdits.file(database: path))
+            let changes = DubLineEdits.reviewed(review.languages.flatMap(\.lines), edits: edits)
+            if !changes.isEmpty, nanoSaveLineEdits(changes.mapValues { $0 }) {
+                for var prepared in review.languages {
+                    prepared.lines = prepared.lines.map { DubLineEdits.renamed($0, edits: edits) }
+                    review.replace(prepared)
+                }
+            }
+        }
         switch review.target {
         case .builder:
             builder.setDub(settings: review.prepared.settings, lines: review.prepared.lines)

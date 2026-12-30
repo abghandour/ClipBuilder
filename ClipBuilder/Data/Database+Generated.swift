@@ -123,6 +123,29 @@ extension Database {
             .first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
+    /// The reels made from exactly these inputs, newest first.
+    func generatedVideos(projectID: Int64, renderFingerprint: String) throws -> [GeneratedVideoRecord] {
+        try connection.query("""
+            SELECT * FROM generated_videos WHERE project_id = ? AND COALESCE(deleted, 0) = 0
+            AND CASE WHEN json_valid(settings_json) THEN json_extract(settings_json, '$.renderFingerprint') END = ?
+            ORDER BY generated_at DESC, id DESC
+            """, [.integer(projectID), .text(renderFingerprint)]).map(Self.generatedVideoRecord)
+    }
+
+    func saveRenderFingerprint(_ fingerprint: String, generatedVideoID: Int64) throws {
+        try connection.execute("""
+            UPDATE generated_videos SET settings_json = json_set(settings_json, '$.renderFingerprint', ?)
+            WHERE id = ? AND json_valid(settings_json)
+            """, [.text(fingerprint), .integer(generatedVideoID)])
+    }
+
+    /// The Builder documents of the newest reels dubbed into a language. A
+    /// deleted reel counts: the lip sync it paid for is still on disk.
+    func dubbedTimelines(language: String, limit: Int64 = 60) throws -> [String] {
+        try connection.query("SELECT timeline_json FROM generated_videos WHERE lower(language) = lower(?) ORDER BY id DESC LIMIT ?",
+                             [.text(language), .integer(limit)]).compactMap { $0["timeline_json"]?.stringValue }
+    }
+
     func fetchGeneratedVideos(projectID: Int64? = nil) throws -> [GeneratedVideoRecord] {
         let projectID = try scopedProjectID(projectID)
         var sql = """

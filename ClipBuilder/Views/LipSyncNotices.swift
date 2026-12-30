@@ -25,18 +25,21 @@ struct NanoLipSyncSection: View {
     let isOn: Bool
     let dubs: Int
     let reelSeconds: Double
+    /// Seconds still to pay for in all the dubs; nil until known.
+    var owed: Double?
     /// Nil until read, and when the keychain could not be read.
     @State private var hasKey: Bool?
     @State private var probe = 0
 
     var body: some View {
         let model = LipSync.model(store.settings.ai.lipSync?.model)
-        let missing = isOn && hasKey == false
+        let missing = isOn && hasKey == false && (owed ?? 1) >= 0.05
         VStack(alignment: .leading, spacing: Theme.spaceXS) {
             SectionLabel("Lip sync")
             HStack(spacing: Theme.spaceS) {
                 Label(!isOn ? "Off" : missing ? "No Sync Labs key on this Mac"
-                      : NanoLipSync.value(reelSeconds: reelSeconds, dubs: dubs, model: model),
+                      : owed.map { NanoLipSync.value(owed: $0, model: model) }
+                          ?? NanoLipSync.value(reelSeconds: reelSeconds, dubs: dubs, model: model),
                       systemImage: missing ? "exclamationmark.triangle.fill" : "mouth")
                     .font(.callout).foregroundStyle(missing ? Color.orange : Color.primary)
                     .lineLimit(1).truncationMode(.tail)
@@ -49,7 +52,8 @@ struct NanoLipSyncSection: View {
             }
             Text(!isOn ? "The recipe leaves it off, so mouths follow the original speech. Edit the recipe to turn it on."
                  : missing ? "The dub will be made without lip sync, except for clips your team already synced."
-                 : NanoLipSync.caption(reelSeconds: reelSeconds, dubs: dubs))
+                 : owed.map { NanoLipSync.caption(owed: $0, total: reelSeconds * Double(dubs)) }
+                     ?? NanoLipSync.caption(reelSeconds: reelSeconds, dubs: dubs))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         // Checked again when the app comes forward: the key is added in Settings.

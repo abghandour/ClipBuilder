@@ -226,5 +226,17 @@ struct DubClipPhrasesTests {
             onDevice: { rows, _ in Dictionary(uniqueKeysWithValues: rows.map { ($0.id, Self.translation) }) })
         #expect(prepared.lines.map(\.text) == ["It's a good fight"])
         #expect(prepared.lines.first?.cut?.heard == "é uma luta boa")
+
+        // Words the user gives it in Nano are said instead, and nothing is asked again.
+        let line = try #require(prepared.lines.first)
+        try DubLineEdits.save([try #require(DubLineEdits.key(line)):
+            .init(text: "Good fight", base: try #require(line.takeSource).text)], file: DubLineEdits.file(database: temp.database.path))
+        let edited = try await DubPreparation.prepare(document: Fixtures.timelineDocument(clips: [clip]), scenes: scenes,
+            settings: .init(language: "en-US"), database: temp.database,
+            ai: CaptionTranslationStub().service { _, _ in Issue.record("asked again"); return "" },
+            speech: .init(voices: { _ in [.init(identifier: "v", language: "en-US", name: "V")] },
+                          synthesize: { _, _, _ in URL(fileURLWithPath: "/tmp/v.caf") }, duration: { _ in 1 }),
+            onDevice: { _, _ in [:] })
+        #expect(edited.lines.map(\.text) == ["Good fight"] && edited.lines.first?.wordsEdit == "Good fight")
     }
 }

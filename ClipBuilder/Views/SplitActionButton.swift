@@ -152,6 +152,8 @@ struct GenerateLanguagesButton: View {
     var includesOriginal = true
     /// A narrow column: "Generate 2" rather than "Generate · 2 languages".
     var compactTitle = false
+    /// Languages generated already with nothing changed since.
+    var made: Set<LanguageTarget> = []
     let generate: ([LanguageTarget]?) -> Void
     @State private var states: GenerateLanguageMenu.States?
 
@@ -164,7 +166,7 @@ struct GenerateLanguagesButton: View {
 
     var body: some View {
         let items = GenerateLanguageMenu.items(dubLanguages: dubLanguages, includesOriginal: includesOriginal,
-                                               videoIDs: videoIDs, states: states)
+                                               videoIDs: videoIDs, states: states, made: made)
         let title = compactTitle ? (items.count > 1 ? "\(base) \(items.count)" : base)
             : GenerateLanguageMenu.mainTitle(base: base, reelCount: reelCount, languageCount: items.count)
         SplitActionButton(title: title, icon: icon, controlSize: controlSize, fullWidth: fullWidth,

@@ -11,6 +11,17 @@ nonisolated struct NanoSettings: Codable, Equatable, Sendable {
     /// Typed for this reel, not part of the recipe.
     var headline: String?
 
+    /// The title's words as they are translated: the overlay's slots, blank
+    /// where the example still stands, else the headline.
+    func titleOriginals(design: [String]) -> [String] {
+        if design.isEmpty { return [headline ?? ""] }
+        let words = overlayWords
+        return design.indices.map { index in
+            let text = words.indices.contains(index) ? words[index] : ""
+            return text == design[index] ? "" : text
+        }
+    }
+
     static func key(profileName: String) -> String { "neo.\(profileName).settings" }
     static func videoKey(profileName: String, projectID: Int64) -> String { "neo.\(profileName).video.\(projectID)" }
 

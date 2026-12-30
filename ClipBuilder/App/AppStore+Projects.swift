@@ -480,6 +480,7 @@ extension AppStore {
             let count = nano.pendingTitleTranslations?.entries.count ?? 0
             logEvent("error", "Title translations: \(count) not saved before quitting (\(error.localizedDescription))")
         }
+        nano.flushWords()
         clearBuilderPreviewCache()
         guard let database else { return }
         await flushMiniReel()

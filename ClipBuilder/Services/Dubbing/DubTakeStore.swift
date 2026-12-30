@@ -112,7 +112,8 @@ actor DubTakeStore {
                 audioFile: id + ".caf", alignment: nil, edited: false)
             let destination = folder.appendingPathComponent(take.audioFile)
             try Data(contentsOf: plain).write(to: destination, options: .atomic)
-            do { try await database.upsertDubTake(take) }
+            // Words from Nano are not a review: taken back there, they must not return.
+            do { try await database.upsertDubTake(take, keepsReview: line.wordsEdit == nil) }
             catch { try? FileManager.default.removeItem(at: destination); throw error }
             hit = true
         } else {
@@ -147,7 +148,8 @@ actor DubTakeStore {
             // Re-check removal after the network/ffmpeg awaits, before publishing anything.
             _ = try await database.dubVideoHash(source.videoID)
             try Data(contentsOf: converted).write(to: folder.appendingPathComponent(take.audioFile), options: .atomic)
-            do { try await database.upsertDubTake(take) }
+            // Words from Nano are not a review: taken back there, they must not return.
+            do { try await database.upsertDubTake(take, keepsReview: line.wordsEdit == nil) }
             catch {
                 try? FileManager.default.removeItem(at: folder.appendingPathComponent(take.audioFile))
                 throw error
@@ -219,7 +221,8 @@ actor DubTakeStore {
             // Exact-span corrections win over the whole row's wording.
             let take = edited.first { $0.source.rowStart == line.sourceStart && $0.source.rowEnd == line.sourceEnd }
                 ?? edited.first { $0.source.rowStart == source.rowStart && $0.source.rowEnd == source.rowEnd }
-            if let take {
+            // Words given in Nano are newer (a later review changes them there too).
+            if let take, line.wordsEdit == nil {
                 if take.source.rowStart == source.rowStart && take.source.rowEnd == source.rowEnd {
                     if DubTakeCutter.normalized(source.text) != DubTakeCutter.normalized(take.text) { source.wordsJSON = nil }
                     source.text = take.text

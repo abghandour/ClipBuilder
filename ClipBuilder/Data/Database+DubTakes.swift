@@ -69,7 +69,8 @@ extension Database {
         return uses
     }
 
-    func upsertDubTake(_ take: DubTake) throws {
+    /// `keepsReview` false: words that are no review replace reviewed ones.
+    func upsertDubTake(_ take: DubTake, keepsReview: Bool = true) throws {
         guard !take.audioFile.isEmpty, take.audioFile == URL(fileURLWithPath: take.audioFile).lastPathComponent else {
             throw ScriptError.invalid("A dub take must reference an audio leaf name.")
         }
@@ -82,7 +83,7 @@ extension Database {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET speaker_key=excluded.speaker_key, text=excluded.text,
                 audio_file=excluded.audio_file, alignment_json=excluded.alignment_json, drive_file_id=excluded.drive_file_id,
-                edited=MAX(dub_takes.edited, excluded.edited), updated_at=excluded.updated_at
+                edited=\(keepsReview ? "MAX(dub_takes.edited, excluded.edited)" : "excluded.edited"), updated_at=excluded.updated_at
             """, [.text(take.id), .integer(take.source.videoID), .text(take.source.transcriptionKey),
                   .real(take.source.rowStart), .real(take.source.rowEnd), .text(take.source.language),
                   .text(take.speakerKey), .text(take.text), .text(take.voice), .text(take.model),
@@ -110,6 +111,16 @@ extension Database {
             """, sourceBindings(source)).first?["speaker_key"]?.stringValue
     }
 
+    /// Speakers chosen in Dub Review for one video's lines.
+    func fetchDubSpeakerOverrides(videoID: Int64) throws -> [DubSpeakerOverride] {
+        try connection.query("SELECT * FROM dub_speaker_overrides WHERE video_id = ?", [.integer(videoID)]).compactMap { row in
+            guard let start = row["row_start"]?.doubleValue, let end = row["row_end"]?.doubleValue,
+                  let speaker = row["speaker_key"]?.stringValue else { return nil }
+            return DubSpeakerOverride(transcriptionKey: row["transcription_key"]?.stringValue ?? "", rowStart: start, rowEnd: end,
+                                      language: row["language"]?.stringValue ?? "", speakerKey: speaker)
+        }
+    }
+
     func rememberDubReview(_ lines: [DubLine]) throws {
         try connection.transaction {
             for line in lines {
@@ -117,7 +128,8 @@ extension Database {
                 let textChanged = line.plannedText.map { DubTakeCutter.normalized($0) != DubTakeCutter.normalized(line.text) } ?? false
                 let speakerChanged = line.plannedSpeaker.map { $0 != line.speakerKey } ?? false
                 guard textChanged || speakerChanged else { continue }
-                if let id = line.takeID {
+                // Reworded Nano words are kept with them (`DubLineEdits`).
+                if let id = line.takeID, line.wordsEdit == nil {
                     try connection.execute("UPDATE dub_takes SET edited = 1, speaker_key = ?, updated_at = ? WHERE id = ?",
                         [.text(line.speakerKey), .text(Date().ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true))), .text(id)])
                 }
@@ -166,4 +178,12 @@ extension Database {
             if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
         }
     }
+}
+
+nonisolated struct DubSpeakerOverride: Sendable, Equatable {
+    var transcriptionKey: String
+    var rowStart: Double
+    var rowEnd: Double
+    var language: String
+    var speakerKey: String
 }

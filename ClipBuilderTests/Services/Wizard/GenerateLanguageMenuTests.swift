@@ -29,6 +29,13 @@ struct GenerateLanguageMenuTests {
         #expect(items.allSatisfy { $0.state == nil })
     }
 
+    @Test func aLanguageAlreadyMadeSaysSo() {
+        let states: GenerateLanguageMenu.States = [1: [english: .reviewed, spanish: .notReviewed]]
+        let items = GenerateLanguageMenu.items(dubLanguages: ["es"], videoIDs: [1], states: states, made: [.native, .dub("es")])
+        #expect(items[0].title.hasSuffix("(original) — already generated"))
+        #expect(items[1].title.hasSuffix("— already generated, not reviewed"))
+    }
+
     @Test func severalVideosTakeTheLeastReadyState() {
         let states: GenerateLanguageMenu.States = [1: [english: .reviewed, spanish: .reviewed],
                                                    2: [english: .reviewed, spanish: .changedSinceReview]]

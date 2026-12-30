@@ -66,7 +66,7 @@ extension AppStore {
     }
 
     func nanoOpenLanguage(_ language: String?) {
-        guard nano.language != language else { return }
+        guard nano.language != language, nanoSaveWords() else { return }
         let selected = nano.selectedClipID
         nanoStopReelPlay()
         nano.clearSelection()
@@ -79,6 +79,8 @@ extension AppStore {
     /// The open language went out of the reel: back to the original. Step 4
     /// shows only what will be made, so there the first one switched on.
     func nanoCloseMissingLanguage(_ video: VideoRecord) {
+        // Its words cannot stay open: they are saved, or the reason is told.
+        if let draft = nano.wordsDraft, !nanoLanguageTabs(video).contains(where: { $0 == draft.language }), !nanoSaveWords() { nano.wordsDraft = nil }
         if nano.step == .preview {
             let picked = nanoSelectedLanguages(nanoOptions(nano.settings, video: video), video: video)
             if !picked.contains(where: { $0.dubLanguage == nano.language }), let first = picked.first {
@@ -147,7 +149,7 @@ extension AppStore {
 
     /// Step 4's Fix: that language's passage in step 3.
     func nanoFix(_ language: String?, number: Int) {
-        nanoGo(.transcript)
+        guard nanoGo(.transcript) else { return }
         nanoOpenLanguage(language)
         if let clip = nano.draft.clips[safe: number - 1] { nanoSelect(clip.id) }
     }
@@ -170,16 +172,18 @@ extension AppStore {
     /// background job; the answers are remembered, so the same passages are
     /// never asked about twice. `again` asks about all of them.
     func nanoCheckPassages(again: Bool = false) {
-        guard let video = nano.video, nano.contentVideoID == video.id, let database, let key = nano.draftKey else { return }
+        guard let video = nano.video, nano.contentVideoID == video.id, let database, let key = nano.draftKey, nanoSaveWords() else { return }
         let language = nano.language, code = NanoModel.languageKey(language)
         let entries = again ? nano.reading(language).entries.filter { $0.passage.state != .leftOut && !$0.words.isEmpty } : nanoUnchecked(language)
         guard !entries.isEmpty, !nanoIsChecking(language) else { return }
         nano.checkProblems[code] = nil
+        nano.checkingPassages[code] = Set(entries.map(\.id))
         let name = nanoLanguageName(language, video: video)
         let original = runSpokenLanguages(videos: [video]).first
         let meaning = NanoPassageCheck.meaningLanguage
         let generation = profileGeneration
         let ai = ai
+        let edits = nano.lineEdits
         jobs.start(.passageCheck, title: "Check \(name) passages — \(video.filename)", project: activeProject,
                    profileGeneration: generation, subjectID: nanoCheckJobID(video.id, language), reportsFailure: false) { [weak self] log in
             do {
@@ -187,7 +191,7 @@ extension AppStore {
                 var spoken: [UUID: String] = [:]
                 var rows: [TranscriptRow] = []
                 if let language {
-                    spoken = try await NanoPassageCheck.spoken(clips, video: video, language: language, ai: ai, database: database, log: log)
+                    spoken = try await NanoPassageCheck.spoken(clips, video: video, language: language, edits: edits, ai: ai, database: database, log: log)
                     // Lines translated just now are part of what was checked.
                     rows = try await database.fetchTranscripts(videoID: video.id)
                     // They go under the transcript's lines and into the keys,
@@ -202,7 +206,7 @@ extension AppStore {
                 let items = entries.map { entry in
                     NanoPassageCheck.Item(
                         key: language == nil ? entry.key : NanoPassageCheck.key(entry.passage.clip.range, language: language, meaning: meaning,
-                                                                                 original: entry.words, rows: rows),
+                                                                                 original: entry.words, rows: rows, edits: edits),
                         range: entry.passage.clip.range, original: entry.words,
                         spoken: language == nil ? entry.words : spoken[entry.id] ?? "")
                 }.filter { !$0.spoken.isEmpty }

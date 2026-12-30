@@ -33,21 +33,22 @@ nonisolated enum NanoPassageCheck {
     }
 
     /// Whether the estimate fits: a dub may be sped up a little.
-    static func fits(_ text: String, in seconds: Double) -> Bool { estimatedSeconds(text) <= seconds * 1.25 }
+    static func fits(_ text: String, in seconds: Double) -> Bool { NanoDubWords.fit(text, in: seconds) == .fits }
 
     /// The language meanings are given in.
     static var meaningLanguage: String { Locale.current.language.languageCode?.identifier ?? "en" }
 
     /// Changes with anything the answer depends on: the ends, the original's
-    /// words there and, for a dub, its translation of those lines.
+    /// words there and, for a dub, its translation of those lines and the
+    /// words the user gave them.
     static func key(_ range: ClosedRange<Double>, language: String?, meaning: String, original: String,
-                    rows: [TranscriptRow]) -> String {
+                    rows: [TranscriptRow], edits: DubLineEdits.Stored = [:]) -> String {
         let translated = language.map { language in
             rows.filter { $0.isTranslation && $0.language == language && $0.startTime < range.upperBound && $0.endTime > range.lowerBound }
                 .map(\.text)
         } ?? []
         let parts = [language?.lowercased() ?? "native", meaning, String(format: "%.3f-%.3f", range.lowerBound, range.upperBound), original]
-            + translated
+            + translated + (language.map { DubLineEdits.words(in: range, language: $0, rows: rows, edits: edits) } ?? [])
         let data = (try? JSONEncoder().encode(parts)) ?? Data()
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
@@ -56,32 +57,24 @@ nonisolated enum NanoPassageCheck {
     /// wording and line rules as the dub itself, so the words shown here are
     /// the ones its voices are given.
     @concurrent
-    static func spoken(_ clips: [NanoClip], video: VideoRecord, language: String, ai: AIService, database: Database,
+    static func spoken(_ clips: [NanoClip], video: VideoRecord, language: String, edits: DubLineEdits.Stored, ai: AIService, database: Database,
                        onDevice: TranscriptTranslator.InstalledTranslation = TranscriptTranslator.translateInstalled,
                        log: @escaping @Sendable (String) -> Void) async throws -> [UUID: String] {
         let translated = try await DubTranslationGate.ensure(videoID: video.id, file: video.filename,
             ranges: clips.map { $0.start..<$0.end }, language: language, ai: ai, database: database, onDevice: onDevice,
             log: { log($0) })
         let originals = try await database.fetchTranscripts(videoID: video.id).filter { !$0.isTranslation }
-        var document = TimelineDocument()
-        var at = 0.0
-        document.videoTrack = clips.map { clip in
-            var piece = TimelineClip()
-            piece.uid = clip.id
-            piece.videoFile = video.path
-            piece.sourceStart = clip.start
-            piece.sourceEnd = clip.end
-            piece.startTime = at
-            piece.duration = clip.duration
-            at += clip.duration
-            return piece
-        }
+        let document = NanoDubWords.document(clips, path: video.path)
         let rows = Dictionary(uniqueKeysWithValues: clips.map { ($0.id, translated) })
         let phrases = try await DubClipPhrases.translated(
-            DubClipPhrases.find(document: document, rows: rows, originals: rows.mapValues { _ in originals }, language: language),
+            DubLineEdits.applied(to: DubClipPhrases.find(document: document, rows: rows, originals: rows.mapValues { _ in originals },
+                                                         language: language),
+                                 document: document, rows: rows, language: language,
+                                 edits: edits),
             language: language, file: DubClipPhrases.file(database: database.path), ai: ai, onDevice: onDevice, log: log)
-        let lines = DubPlanning.lines(document: document, rows: rows, turns: [:], settings: DubSettings(language: language),
-                                      phrases: phrases)
+        let lines = try await DubTakeStore.applyingReviews(
+            DubPlanning.lines(document: document, rows: rows, turns: [:], settings: DubSettings(language: language), phrases: phrases),
+            database: database)
         return Dictionary(uniqueKeysWithValues: clips.map { clip in
             (clip.id, lines.filter { $0.clipUID == clip.id }.map(\.text).joined(separator: " "))
         })
@@ -166,6 +159,8 @@ nonisolated struct NanoLanguageReading: Equatable, Sendable {
         var key: String
         var cutsStart: Bool
         var cutsEnd: Bool
+        /// The user gave some of its lines words of their own.
+        var edited = false
         var id: UUID { passage.id }
     }
     var entries: [Entry] = []
@@ -179,7 +174,7 @@ nonisolated struct NanoLanguageReading: Equatable, Sendable {
         guard entry.passage.state != .leftOut else { return nil }
         if entry.passage.originalChanged { return "The original changed after you set this passage." }
         if let note, !note.makesSense { return note.problem ?? "It may not make sense by itself." }
-        if isDub, note != nil { return nil }
+        if isDub, note != nil || entry.edited { return nil }
         switch (entry.cutsStart, entry.cutsEnd) {
         case (true, true): return "It starts and ends inside a sentence."
         case (true, false): return "It starts inside a sentence."

@@ -145,10 +145,7 @@ nonisolated enum LipSyncTakes {
                 guard heard >= run.start - 0.001, heard < run.end else { continue }
                 cues.append(Cue(audio: audio, offset: max(0, rounded(heard - run.start)), stretch: rounded(line.stretch),
                                 seconds: rounded(max(0, line.duration) * owner.effectiveSpeed),
-                                identity: line.takeID.map {
-                                    DubTake.digest([$0, line.takeSource?.text ?? "", line.text, line.voice, String(rounded(line.sourceStart)),
-                                                    String(rounded(line.sourceEnd)), String(line.rate)])
-                                },
+                                identity: identity(line),
                                 speaker: places[run.path]?[line.speakerKey] == nil ? nil : line.speakerKey))
             }
             cues.sort { ($0.offset, $0.spoken) < ($1.offset, $1.spoken) }
@@ -156,6 +153,14 @@ nonisolated enum LipSyncTakes {
             return Request(sourcePath: run.path, sourceStart: rounded(run.start), sourceEnd: rounded(run.end), cues: cues,
                            places: places[run.path] ?? [:])
         })
+    }
+
+    /// What a paid line says and how; nil for one with no take behind it.
+    static func identity(_ line: DubLine) -> String? {
+        line.takeID.map {
+            DubTake.digest([$0, line.takeSource?.text ?? "", line.text, line.voice, String(rounded(line.sourceStart)),
+                            String(rounded(line.sourceEnd)), String(line.rate)])
+        }
     }
 
     /// A read is matched to a take by source and range alone. The same

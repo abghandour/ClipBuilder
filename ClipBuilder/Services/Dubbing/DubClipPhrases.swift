@@ -39,6 +39,12 @@ nonisolated enum DubClipPhrases {
         var across: DubLineCut?
         /// ...and this piece's share of that translation.
         var part: Range<Double>?
+        /// The stretch its pieces make up, when no original says which words are heard.
+        var span: Range<Double>?
+        /// Nothing of the line is said here, whatever words it is given.
+        var silent = false
+        /// The user's own words for the line (`DubLineEdits`), in full.
+        var edit: String?
 
         /// The words to translate.
         var asked: DubLineCut? { across ?? cut }
@@ -93,25 +99,38 @@ nonisolated enum DubClipPhrases {
                                        midSentence: across.midSentence, across: across.heard)
                         }
                         phrase.across = across
-                        if across.heard.isEmpty || to - from < shortest { phrase.text = "" }
+                        if across.heard.isEmpty || to - from < shortest { phrase.text = ""; phrase.silent = true }
                     } else if across != nil || from <= row.startTime && to >= row.endTime {
                         phrase.text = row.wordsJSON == nil ? phrase.spokenText(row.text) : DubPlanning.trimmedText(row, start: start, end: end)
-                    } else if (to - from) / (row.endTime - row.startTime) >= 0.4 {
-                        phrase.text = DubPlanning.trimmedText(row, start: start, end: end)
+                    } else if DubPlanning.keeps(from..<to, of: row, in: heard) {
+                        // The lines `DubPlanning` keeps, each word said by one piece.
+                        phrase.text = row.wordsJSON == nil ? phrase.spokenText(DubPlanning.trimmedText(row, start: from, end: to))
+                            : DubPlanning.trimmedText(row, start: start, end: end)
+                        phrase.span = from..<to
                     } else {
-                        continue
+                        // Too little of it across all the pieces: none of them says it.
+                        phrase.text = ""
+                        phrase.silent = true
                     }
                     found[clip.uid, default: [:]][row.id] = phrase
                     continue
                 }
                 guard let original = original(of: row, in: originals[clip.uid] ?? []),
-                      let cut = cut(original, start: start, end: end) else { continue }
+                      let cut = cut(original, start: start, end: end) else {
+                    // Judged over the whole kept clip, wherever a cut splits it.
+                    if !DubPlanning.keeps(start..<end, of: row, in: heard) {
+                        found[clip.uid, default: [:]][row.id] = Phrase(text: "", cut: nil, translation: row.text, seconds: end - start,
+                                                                       silent: true)
+                    }
+                    continue
+                }
                 var phrase = Phrase(text: nil, cut: cut, translation: row.text, seconds: end - start,
                                     spoken: original.language)
                 if !cut.isCut {
                     phrase.text = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 } else if cut.heard.isEmpty || end - start < shortest {
                     phrase.text = ""
+                    phrase.silent = true
                 }
                 found[clip.uid, default: [:]][row.id] = phrase
             }
@@ -212,7 +231,6 @@ nonisolated enum DubClipPhrases {
     static func translated(_ found: Found, language: String, file: URL, ai: AIService,
                            onDevice: TranscriptTranslator.InstalledTranslation,
                            log: @escaping @Sendable (String) -> Void) async throws -> Found {
-        var result = found
         var stored = load(file)
         var open: [String: Phrase] = [:]
         for phrase in found.values.flatMap(\.values) where phrase.text == nil {
@@ -260,6 +278,12 @@ nonisolated enum DubClipPhrases {
             stored.merge(answers) { $1 }
         }
         try Task.checkCancellation()
+        return filled(found, stored: stored, language: language)
+    }
+
+    /// Every phrase whose translation is known, with its words.
+    static func filled(_ found: Found, stored: [String: String], language: String) -> Found {
+        var result = found
         for (clip, phrases) in found {
             for (rowID, phrase) in phrases where phrase.text == nil {
                 guard let cut = phrase.asked else { continue }

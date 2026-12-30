@@ -62,6 +62,8 @@ extension AppStore {
         guard force || nano.videoID != video?.id else { return }
         // A voice check for the video left would hold Continue until it ends.
         cancelGenerateCheck(panels: [.nano])
+        // Told when they cannot be saved; unseen, they would block the next video's.
+        if !nanoSaveWords() { nano.wordsDraft = nil }
         nano.reelPlayTask?.cancel()
         nano.reelPlayTask = nil
         nano.playback.tearDown()
@@ -151,6 +153,8 @@ extension AppStore {
                     NanoPassageCheck.load(file)
                 }.value
                 guard current() else { return }
+                // Read here and now: a change made while waiting must not be undone.
+                nano.lineEdits = DubLineEdits.load(DubLineEdits.file(database: database.path))
                 nano.skippedLanguages[video.id] = skipped
                 nano.addedLanguages[video.id] = languages.added
                 // A check that finished while the file was read knows more.
@@ -231,6 +235,8 @@ extension AppStore {
     /// Change the reel and save it.
     func nanoEdit(_ change: (inout NanoDraft) -> Void) {
         guard nano.draftKey != nil else { return }
+        // Words being typed belong to the passages as they are now.
+        guard nanoSaveWords() else { return }
         let before = nano.draft.snapshot
         change(&nano.draft)
         guard nano.draft.snapshot != before else { return }
@@ -698,13 +704,7 @@ extension AppStore {
     /// The title words a dub translates: the plain headline, or each overlay
     /// slot that says something other than the design's example.
     var nanoTitleOriginals: [String] {
-        let design = nanoOverlayKey(videoID: nano.videoID)?.design ?? []
-        if design.isEmpty { return [nano.settings.headline ?? ""] }
-        let words = nano.settings.overlayWords
-        return design.indices.map { index in
-            let text = words.indices.contains(index) ? words[index] : ""
-            return text == design[index] ? "" : text
-        }
+        nano.settings.titleOriginals(design: nanoOverlayKey(videoID: nano.videoID)?.design ?? [])
     }
 
     private var nanoTitleTranslationsFile: URL? {
@@ -775,6 +775,7 @@ extension AppStore {
         }
         var entries = nano.pendingTitleTranslations?.entries ?? []
         for entry in new {
+            nano.titleEdits[DubOverlayTranslation.key(text: entry.original, language: entry.language), default: 0] += 1
             entries.removeAll { $0.original == entry.original && $0.language == entry.language }
             entries.append(entry)
         }
@@ -1047,6 +1048,13 @@ extension AppStore {
 
     private func nanoStart(_ request: NanoReelRequest, mode: WizardBatchMode) {
         guard request.projectID == activeProjectID else { return }
+        // A reel from the queue starts by itself, maybe in the middle of a word.
+        if mode == .render, !nanoFlushTitleTranslations(),
+           DubOverlayTranslation.translates(nanoOptions(request.settings, video: request.video, languages: request.projectLanguages,
+                                                        added: request.addedLanguages)) {
+            presentError(Self.titleSaveProblem)
+            return
+        }
         let free = (try? FileManager.default.attributesOfFileSystem(forPath: SettingsStore.dataDirectory.path)[.systemFreeSize]) as? Int64
         if let free, free < Self.nanoMinimumFreeBytes {
             presentError("Not enough room to make the reel: \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file)) is free. Free up at least 2 GB and try again.")
@@ -1061,13 +1069,17 @@ extension AppStore {
         if request.clips.contains(where: { !($0.brollCuts ?? []).isEmpty }) { options.placedBRoll = true }
         let step1 = options.step1
         let generation = profileGeneration
+        let made = mode == .render ? nanoMadeSnapshot(request, options: options) : nil
         generateWizardBatch(projectID: request.projectID, options: options, oneReel: true,
                             cameraFocus: options.formatPreset == "podcast", formatName: options.formatPreset,
                             stopMessage: "Nano: stopped.", failureTitle: "Could not make the reel",
                             gatherTakes: { [try await $0.nanoTake(request, options: step1)] },
                             combine: { _, takes in takes[0] },
                             mode: mode,
-                            nano: NanoBatch { [weak self] reels in self?.nanoShow(reels, of: request, generation: generation) },
+                            nano: NanoBatch { [weak self] reels in
+                                self?.nanoShow(reels, of: request, generation: generation)
+                                if let made { Task { await self?.nanoRememberMade(reels, made) } }
+                            },
                             languages: request.targets)
         guard mode == .render, isWizardRunning else { return }
         nano.running = request
@@ -1155,6 +1167,7 @@ extension AppStore {
 
     /// Show a finished reel in step 4, in place of the preview.
     func nanoWatch(_ id: Int64) {
+        guard nanoSaveWords() else { return }
         cancelGenerateCheck(panels: [.nano])
         nanoStopReelPlay()
         nano.step = .preview
@@ -1244,6 +1257,8 @@ extension AppStore {
         guard clamped != nano.step else { return }
         // Leaving step 4: its Generate check ends with it, as on a step change.
         if nano.step == .preview { cancelGenerateCheck(panels: [.nano]) }
+        // The words being typed go out of sight: saved, or told why not.
+        if nano.step == .transcript, !nanoSaveWords() { nano.wordsDraft = nil }
         nano.step = clamped
         if clamped != .preview { nano.watchingID = nil }
     }
@@ -1307,7 +1322,12 @@ extension AppStore {
         nanoGo(previous)
     }
 
-    func nanoGo(_ step: NanoStep) {
+    /// False when it could not leave.
+    @discardableResult
+    func nanoGo(_ step: NanoStep) -> Bool {
+        // Words still being typed count, as in any field left. The step stays
+        // open when they cannot be saved.
+        guard nanoSaveWords() else { return false }
         // A voice or review check for the step left behind ends with it.
         cancelGenerateCheck(panels: [.nano])
         nanoStopReelPlay()
@@ -1316,12 +1336,13 @@ extension AppStore {
         nano.step = step
         if let video = nano.video { nanoCloseMissingLanguage(video) }
         if step == .transcript { nanoSuggestIfNew() }
+        return true
     }
 
     /// Another from This Video: the recipe stays, the reel starts again from
     /// the AI's passages, avoiding the ones just used.
     func nanoAnotherFromThisVideo() {
-        guard nanoAnotherTargetsWatched else { return }
+        guard nanoAnotherTargetsWatched, nanoSaveWords() else { return }
         let used = nano.draft.clips.map(\.range)
         nano.watchingID = nil
         nano.previewClipID = nil
@@ -1339,6 +1360,7 @@ extension AppStore {
 
     /// New Video: back to step 1; the reel of this video is kept.
     func nanoNewVideo() {
+        guard nanoSaveWords() else { return }
         cancelGenerateCheck(panels: [.nano])
         nano.watchingID = nil
         nanoGo(.video)
@@ -1575,11 +1597,13 @@ extension AppStore {
         guard !requested.isEmpty else { return }
         let dubs = requested.compactMap(\.dubLanguage)
         let settings = nano.settings
+        // Clips already lip-synced need no key.
+        let owed = nanoLipSyncOwed(nanoMadeKey(video, picked: nanoSelectedLanguages(options, video: video)), languages: requested)
         // Only while step 4's preview is still open: Generate left for another
         // step or a finished reel neither prompts nor renders.
         let onPreview: @MainActor () -> Bool = { [weak self] in self?.nano.step == .preview && self?.nano.watchingID == nil }
         generateCheckingTranscripts(panel: .nano, videos: [video], captions: options.addCaptions, dubLanguages: dubs,
-                                    lipSync: options.lipSync == true, recipeName: nanoRecipe?.name,
+                                    lipSync: options.lipSync == true && (owed ?? 1) >= 0.05, recipeName: nanoRecipe?.name,
                                     stillWanted: onPreview) { [weak self] skipped in
             // Answered prompts make the reel even when an earlier one finished
             // meanwhile and is being watched.

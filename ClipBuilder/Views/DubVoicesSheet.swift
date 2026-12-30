@@ -13,6 +13,10 @@ struct DubVoicesSheet: View {
     @State private var read: (key: ListsKey, lists: [String: [DubSynthesizer.Voice]])?
     @State private var revision = 0
     @State private var cloning: DubVoiceCheck.Speaker?
+    /// How much each ElevenLabs voice was used lately, and past dubs' voices,
+    /// for the picker's order, captions and Suggested section.
+    @State private var usage: [String: ElevenLabsVoiceUse] = [:]
+    @State private var history: [DubVoiceUse] = []
 
     private var usable: [DubSynthesizer.Voice] { DubVoiceCheck.usable(available: lists ?? [:]) }
 
@@ -103,6 +107,12 @@ struct DubVoicesSheet: View {
             let lists = await store.dubVoiceLists(key.checked)
             guard !Task.isCancelled else { return }
             read = (key, lists)
+            guard key.engine == .elevenLabs else { return }
+            let past = (try? await store.database?.fetchDubVoiceHistory()) ?? []
+            let used = await ElevenLabsVoiceCache.shared.usage()
+            guard !Task.isCancelled, prompt.isCurrent(in: store) else { return }
+            history = past
+            usage = used
         }
         // A clone made from the sheet arrives in the account's list.
         .onReceive(NotificationCenter.default.publisher(for: ElevenLabsVoices.settingsChanged)) { _ in revision += 1 }
@@ -138,7 +148,7 @@ struct DubVoicesSheet: View {
                     .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: Theme.spaceS)
-                voiceMenu(speaker, current: missing ? nil : voice)
+                voicePicker(speaker, current: missing ? nil : voice)
             }
             if canClone {
                 HStack(spacing: Theme.spaceS) {
@@ -184,45 +194,55 @@ struct DubVoicesSheet: View {
         return ["\(title) · cloned voice", source].compactMap { $0 }.joined(separator: ", ")
     }
 
-    /// Their clones, then the profile's other voices, then stock voices.
-    private func voiceMenu(_ speaker: DubVoiceCheck.Speaker, current: DubSynthesizer.Voice?) -> some View {
+    /// The app's voice picker, as in the dub review. A choice is saved on the
+    /// person at once.
+    private func voicePicker(_ speaker: DubVoiceCheck.Speaker, current: DubSynthesizer.Voice?) -> some View {
         let editing = store.editingDefaults
-        let sections = VoicePickerRules.sections(voices: usable, clones: editing.clonedVoices ?? [:],
-                                                 people: store.voicePeople, owners: editing.voiceOwners ?? [:])
-        let theirs = sections.cloned.filter { $0.personKey == speaker.key }
-        let inProfile = Set((editing.dubVoices ?? [:]).values)
-        let profile = sections.cloned.filter { $0.personKey != speaker.key }
-            + sections.stock.filter { inProfile.contains($0.id) }
-        let stock = sections.stock.filter { !inProfile.contains($0.id) }
-        let title = current.map { VoicePickerRules.split($0.name).title + ($0.isCloned ? " (clone)" : "") } ?? "Choose a Voice"
-        return Menu {
-            if !theirs.isEmpty {
-                Section("\(firstName(speaker.name))'s Clones") { choices(theirs, speaker: speaker) }
+        let isElevenLabs = store.dubEngine == .elevenLabs
+        let base = VoicePickerRules.sections(voices: usable, clones: isElevenLabs ? editing.clonedVoices ?? [:] : [:],
+                                             people: store.voicePeople, owners: editing.voiceOwners ?? [:], usage: usage)
+        let sections = isElevenLabs
+            ? base.suggesting(VoiceSuggestions.suggest(for: speaker.key, choices: base.all, context: suggestionContext)) : base
+        return VoicePickerButton(
+            title: "Voice for \(speaker.name)", sections: sections, selection: current?.identifier ?? "",
+            placeholder: "Choose a Voice",
+            noClonesHint: isElevenLabs ? "No cloned voices yet. A person's voices in People can be cloned from their own speech." : nil,
+            preview: VoicePreview(
+                samplePhrase: VoicePreview.standardPhrase(brand: store.activeProfile.brandName),
+                phraseKey: VoicePreview.phraseKey(profileName: store.activeProfile.profileName),
+                note: isElevenLabs ? "A phrase a voice has not said yet uses ElevenLabs credits." : nil,
+                synthesize: { voice, phrase in
+                    try await DubSynthesizer.shared.synthesize(text: phrase, voice: voice, rate: 1)
+                }),
+            people: isElevenLabs ? store.assignablePeople : [], assign: { voice, person in
+                ifCurrent {
+                    store.assignVoice(voice, to: person)
+                    // Said to be this speaker's: it speaks their lines too.
+                    if person == speaker.key { store.useVoiceForDubs(voice, personKey: speaker.key) }
+                }
+            },
+            select: { voice in ifCurrent { store.useVoiceForDubs(voice, personKey: speaker.key) } }
+        ) { personKey, size in
+            if let person = store.people.first(where: { $0.key == personKey }) {
+                PersonFaceAvatar(person: person, size: size).environment(store)
             }
-            if !profile.isEmpty {
-                Section("This Profile's Voices") { choices(profile, speaker: speaker) }
-            }
-            if !stock.isEmpty {
-                Section("Stock Voices") { choices(stock, speaker: speaker) }
-            }
-        } label: {
-            Text(title).lineLimit(1)
         }
-        .fixedSize()
+        .frame(width: 240)
         .disabled(usable.isEmpty)
         .help("The voice \(speaker.name)'s lines are dubbed with, in every dub")
-        .accessibilityLabel("Voice for \(speaker.name)")
     }
 
-    private func choices(_ list: [VoiceChoice], speaker: DubVoiceCheck.Speaker) -> some View {
-        ForEach(list) { choice in
-            Button {
-                // A sheet left over from another profile must not write into this one.
-                guard prompt.isCurrent(in: store) else { store.dubVoicesPrompt = nil; return }
-                store.useVoiceForDubs(choice.id, personKey: speaker.key)
-            } label: {
-                Text(choice.detail.isEmpty ? choice.title : "\(choice.title) · \(choice.detail)")
-            }
-        }
+    private var suggestionContext: VoiceSuggestions.Context {
+        VoiceSuggestions.Context(
+            people: store.voicePeople, clones: store.editingDefaults.clonedVoices ?? [:],
+            accepted: store.editingDefaults.dubVoices ?? [:], history: history,
+            filenames: Dictionary(store.videos.map { ($0.id, $0.filename) }, uniquingKeysWith: { first, _ in first }),
+            currentVideoIDs: Set([prompt.videoID].compactMap { $0 }))
+    }
+
+    /// A sheet left over from another profile must not write into this one.
+    private func ifCurrent(_ change: () -> Void) {
+        guard prompt.isCurrent(in: store) else { store.dubVoicesPrompt = nil; return }
+        change()
     }
 }

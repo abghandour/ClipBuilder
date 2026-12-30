@@ -85,10 +85,11 @@ struct NanoWizardView: View {
         }
     }
 
-    /// Space plays and Return adds the dragged words, on step 3 only.
+    /// Space plays and Return adds the dragged words, on step 3 only. No key
+    /// changes a passage while its words are being edited.
     private func handleUnhandledKey(_ event: NSEvent) -> Bool {
         let nano = store.nano
-        guard pageVisible, store.wizardMode == .nano, nano.step == .transcript, nano.video != nil,
+        guard pageVisible, store.wizardMode == .nano, nano.step == .transcript, nano.video != nil, nano.wordsDraft == nil,
               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
         switch event.keyCode {
         case 49: // Space: as the transcript's Play button
@@ -105,7 +106,7 @@ struct NanoWizardView: View {
 
     private func handleKey(_ event: NSEvent) -> Bool {
         let nano = store.nano
-        guard pageVisible, store.wizardMode == .nano, nano.step == .transcript, nano.video != nil else { return false }
+        guard pageVisible, store.wizardMode == .nano, nano.step == .transcript, nano.video != nil, nano.wordsDraft == nil else { return false }
         if event.keyCode == 123 || event.keyCode == 124, event.modifierFlags.contains(.option) {
             let left = event.keyCode == 123
             store.nanoStep(event.modifierFlags.contains(.shift)

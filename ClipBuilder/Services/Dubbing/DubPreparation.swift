@@ -140,8 +140,11 @@ nonisolated enum DubPreparation {
                 + (alreadySpoken.count == 1 ? "is" : "are") + " already spoken in \(settings.language).")
         }
         // Before any voice is bought: a sentence its clip cuts is said as the words heard.
+        // Words the user wrote in Nano are said as written, and never translated.
         let phrases = try await DubClipPhrases.translated(
-            DubClipPhrases.find(document: document, rows: rows, originals: originals, language: settings.language),
+            DubLineEdits.applied(to: DubClipPhrases.find(document: document, rows: rows, originals: originals, language: settings.language),
+                                 document: document, rows: rows, language: settings.language,
+                                 edits: DubLineEdits.load(DubLineEdits.file(database: database.path))),
             language: settings.language, file: DubClipPhrases.file(database: database.path), ai: ai,
             onDevice: onDevice, log: log)
         let people = try await database.fetchPeople()

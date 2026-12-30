@@ -215,16 +215,46 @@ struct NanoDubPassages: View {
     @Environment(AppStore.self) private var store
     let video: VideoRecord
     let language: String
+    /// What the dub says, by passage, for the clips it was read for.
+    @State private var spoken: [UUID: [NanoDubWords.Line]] = [:]
+    @State private var spokenKey: WordsKey?
+
+    private struct WordsKey: Equatable {
+        var language: String
+        var clips: [ClosedRange<Double>]
+        var ids: [UUID]
+        var stamp: UUID
+        var edits: DubLineEdits.Stored
+        /// A check translates cut lines.
+        var checked: Int
+    }
 
     var body: some View {
         let nano = store.nano
         let reading = nano.reading(language)
+        let key = WordsKey(language: language, clips: reading.clips.map(\.range), ids: reading.clips.map(\.id), stamp: nano.content.stamp,
+                           edits: nano.lineEdits, checked: nano.passageNotes.count)
         VStack(alignment: .leading, spacing: Theme.spaceS) {
             ForEach(Array(reading.entries.enumerated()), id: \.element.id) { index, entry in
                 card(entry, number: index + 1, canLeaveOut: reading.clips.count > 1)
             }
         }
         .padding(.vertical, Theme.spaceS)
+        .task(id: key) {
+            guard let database = store.database else { return }
+            let found = try? await NanoDubWords.read(reading.clips, path: video.path, language: language, rows: nano.content.rows,
+                                                     edits: nano.lineEdits, database: database)
+            guard !Task.isCancelled else { return }
+            spoken = found ?? [:]
+            spokenKey = key
+        }
+    }
+
+    /// The lines of a passage; none while its ends are being read again.
+    private func lines(_ passage: NanoLanguagePassage) -> [NanoDubWords.Line] {
+        guard let spokenKey, spokenKey.language == language, let index = spokenKey.ids.firstIndex(of: passage.id),
+              spokenKey.clips[index] == passage.clip.range else { return [] }
+        return spoken[passage.id] ?? []
     }
 
     private var name: String { DubLanguageChoices.languageName(language) }
@@ -236,6 +266,10 @@ struct NanoDubPassages: View {
         let note = nano.passageNotes[entry.key]
         let warning = NanoLanguageReading.warning(entry, note: note, isDub: true)
         let selected = nano.selectedClipID == entry.id
+        let lines = lines(passage)
+        let draft = nano.wordsDraft.flatMap { $0.passage == entry.id && $0.language == language ? $0 : nil }
+        let checking = store.nanoIsChecking(language) && nano.checkingPassages[NanoModel.languageKey(language)]?.contains(entry.id) == true
+        let shortening = store.nanoIsShortening(entry.id, language: language)
         VStack(alignment: .leading, spacing: Theme.spaceXS) {
             HStack(spacing: Theme.spaceS) {
                 Text("\(number)").font(.caption.monospacedDigit().weight(.bold)).foregroundStyle(.black)
@@ -255,29 +289,52 @@ struct NanoDubPassages: View {
                 }
             }
             if passage.state == .leftOut {
-                Text(entry.words).font(.callout).foregroundStyle(.tertiary).lineLimit(2)
+                Text(note?.spoken ?? entry.words).font(.callout).foregroundStyle(.tertiary).lineLimit(2)
             } else {
-                if let note {
-                    Text(note.spoken).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    if let meaning = note.meaning {
-                        Text("Means: \(meaning)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let draft {
+                    NanoWordsEditor(draft: draft)
+                } else {
+                    VStack(alignment: .leading, spacing: Theme.spaceXS) {
+                        let words = lines.isEmpty ? note?.spoken : lines.map(\.text).joined(separator: " ")
+                        // Not selectable: a click anywhere on the card shows the
+                        // original words in the transcript. The original's
+                        // stand in until the dub's own are known.
+                        Text(words ?? entry.words).font(.callout).foregroundStyle(words == nil ? .secondary : .primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let meaning = note?.meaning {
+                            Text("Means: \(meaning)").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .opacity(checking || shortening ? 0.3 : 1)
+                    .overlay {
+                        if checking || shortening {
+                            ProgressView().controlSize(.small)
+                                .accessibilityLabel(shortening ? "Shortening the words" : "Checking this passage")
+                        }
                     }
                 }
-                Text(note == nil ? entry.words : "From: \(entry.words)")
-                    .font(note == nil ? .callout : .caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
                 if let warning {
                     Text(warning).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
-                if let note, !NanoPassageCheck.fits(note.spoken, in: passage.clip.duration) {
-                    Text("About \(seconds(NanoPassageCheck.estimatedSeconds(note.spoken))) of speech in \(seconds(passage.clip.duration)): it may sound rushed.")
-                        .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                }
+                if draft == nil, !lines.isEmpty { timing(entry, lines: lines, busy: checking || shortening) }
             }
             HStack(spacing: Theme.spaceS) {
+                if lines.contains(where: { $0.edit != nil }) {
+                    let typed = lines.contains { $0.edit != nil && $0.edit?.shortened != true }
+                    Label(typed ? "Edited by you" : "Shortened to fit", systemImage: "pencil")
+                        .font(.caption).foregroundStyle(Color.accentColor).lineLimit(1).fixedSize()
+                        .help("The transcript's translation says: \(lines.map(\.base).joined(separator: " "))")
+                }
                 Text(state(passage)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
-                actions(passage, canLeaveOut: canLeaveOut)
+                if draft == nil, !lines.isEmpty {
+                    button("Edit", "Change what the \(name) version says here") {
+                        store.nanoEditWords(entry.id, language: language, lines: lines)
+                    }
+                    .disabled(checking || shortening)
+                }
+                actions(passage, lines: lines, canLeaveOut: canLeaveOut)
             }
             .controlSize(.small)
         }
@@ -285,12 +342,33 @@ struct NanoDubPassages: View {
         .background(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
         .contentShape(Rectangle())
         .onTapGesture { store.nanoSelect(entry.id) }
+        .help(passage.state == .leftOut ? "" : "Click to show the original words in the transcript")
         .accessibilityElement(children: .contain)
+        .accessibilityAction(named: "Show in Transcript") { store.nanoSelect(entry.id) }
         .accessibilityLabel("Passage \(number) in \(name)")
     }
 
+    /// Words that do not fit their time, and what to do about it.
     @ViewBuilder
-    private func actions(_ passage: NanoLanguagePassage, canLeaveOut: Bool) -> some View {
+    private func timing(_ entry: NanoLanguageReading.Entry, lines: [NanoDubWords.Line], busy: Bool) -> some View {
+        if let problem = NanoDubWords.problem(lines.map { ($0.text, $0.seconds) }) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.spaceS) {
+                Text(problem).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button { store.nanoShortenWords(entry.id, language: language, lines: lines) } label: {
+                    Label("Shorten to Fit", systemImage: "sparkles").lineLimit(1).fixedSize()
+                }
+                .controlSize(.small).disabled(busy)
+                .help("Let the AI say the same in fewer words. You can edit the result or go back.")
+            }
+        }
+        if let problem = store.nano.shortenProblems[entry.id], !busy {
+            Text("Could not shorten: \(problem)").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private func actions(_ passage: NanoLanguagePassage, lines: [NanoDubWords.Line], canLeaveOut: Bool) -> some View {
         if passage.state == .leftOut {
             button("Put Back", "Play this passage in \(name) again") { store.nanoChoose(.putBack, passage: passage.id) }
         } else {
@@ -305,6 +383,9 @@ struct NanoDubPassages: View {
             }
             Menu {
                 Button("Leave Out of \(name)") { store.nanoChoose(.leaveOut, passage: passage.id) }.disabled(!canLeaveOut)
+                if lines.contains(where: { $0.edit != nil }) {
+                    Button("Use the Transcript's Translation") { store.nanoForgetWords(lines, passage: passage.id) }
+                }
                 if passage.state == .custom {
                     Button("Whole Sentences Again") { store.nanoChoose(.suggested, passage: passage.id) }
                 }
@@ -336,6 +417,52 @@ struct NanoDubPassages: View {
         case .custom: "Set by you for \(name)"
         case .matched: "Kept as the original"
         case .leftOut: "Only in the other languages"
+        }
+    }
+}
+
+/// A passage's dub words being edited, a field per line of the transcript,
+/// each told at once when it no longer fits its time.
+private struct NanoWordsEditor: View {
+    @Environment(AppStore.self) private var store
+    let draft: NanoWordsDraft
+    @FocusState private var focused: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.spaceS) {
+            ForEach(draft.lines) { line in
+                VStack(alignment: .leading, spacing: 2) {
+                    TextField("Words", text: Binding(get: { store.nano.wordsDraft?.text(line) ?? line.text },
+                                                     set: { store.nano.wordsDraft?.texts[line.id] = $0 }), axis: .vertical)
+                        .textFieldStyle(.roundedBorder).font(.callout)
+                        .focused($focused, equals: line.id)
+                    let text = draft.text(line)
+                    if DubTakeCutter.normalized(text).isEmpty {
+                        Text("A line needs words. To drop the passage, use Leave Out.").foregroundStyle(.orange)
+                    } else if let problem = NanoDubWords.message(NanoDubWords.fit(text, in: line.seconds)) {
+                        Text(problem).foregroundStyle(.orange)
+                    } else {
+                        Text(NanoDubWords.fitting(text, in: line.seconds))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .font(.caption).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: Theme.spaceS) {
+                Text("New words need a new voice and lip sync.").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Spacer(minLength: 0)
+                Button("Cancel") { store.nano.wordsDraft = nil }.lineLimit(1).fixedSize()
+                Button(draft.problem == nil ? "Save" : "Save Anyway") { store.nanoSaveWords() }
+                    .buttonStyle(.borderedProminent).lineLimit(1).fixedSize()
+                    .disabled(!draft.isComplete || draft.changes.isEmpty)
+                    .help(draft.problem ?? "Use these words in the dub")
+            }
+            .controlSize(.small)
+        }
+        .task {
+            // The Edit button that opened this gives up the keyboard first.
+            try? await Task.sleep(for: .milliseconds(100))
+            if !Task.isCancelled, focused == nil { focused = draft.lines.first?.id }
         }
     }
 }

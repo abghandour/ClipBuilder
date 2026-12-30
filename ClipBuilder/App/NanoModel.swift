@@ -110,6 +110,10 @@ final class NanoModel {
     /// A reel that finished while the user was working on something else.
     var readyID: Int64?
     @ObservationIgnored var madeReel = false
+    /// Which versions are made as the reel is now, and what that was read for.
+    var made: (key: AppStore.NanoMadeKey, found: NanoMadeReels.Found)?
+    /// Changes when a finished reel's fingerprint is saved.
+    var madeRevision = 0
     /// Starts the reels in `queue` that are not held, one by one.
     @ObservationIgnored var queueTask: Task<Void, Never>?
 
@@ -161,6 +165,16 @@ final class NanoModel {
     var passageNotes: [String: NanoPassageCheck.Note] = [:]
     /// Why a language's last check failed, by `languageKey`.
     var checkProblems: [String: String] = [:]
+    /// The passages being checked now, by `languageKey`.
+    var checkingPassages: [String: Set<UUID>] = [:]
+    /// Dub words the user changed, as `DubLineEdits` keeps them.
+    var lineEdits: DubLineEdits.Stored = [:]
+    /// The words open for editing on a passage's card.
+    var wordsDraft: NanoWordsDraft?
+    /// How often each title translation was changed here, by its key.
+    @ObservationIgnored var titleEdits: [String: Int] = [:]
+    /// Why Shorten to Fit failed, by passage.
+    var shortenProblems: [UUID: String] = [:]
     @ObservationIgnored private var readings: [String: (key: ReadingKey, value: NanoLanguageReading)] = [:]
 
     private struct ReadingKey: Equatable {
@@ -169,6 +183,7 @@ final class NanoModel {
         var clips: [NanoClip]
         var edits: [UUID: NanoPassageEdit]?
         var stamp: UUID
+        var lineEdits: DubLineEdits.Stored
     }
 
     static func languageKey(_ language: String?) -> String {
@@ -179,7 +194,8 @@ final class NanoModel {
     /// come from changed.
     func reading(_ language: String?) -> NanoLanguageReading {
         let code = Self.languageKey(language)
-        let key = ReadingKey(language: language, clips: draft.clips, edits: language == nil ? nil : draft.edits[code], stamp: content.stamp)
+        let key = ReadingKey(language: language, clips: draft.clips, edits: language == nil ? nil : draft.edits[code], stamp: content.stamp,
+                             lineEdits: language == nil ? [:] : lineEdits)
         if let known = readings[code], known.key == key { return known.value }
         let speech = content.speech
         let passages = language == nil
@@ -191,8 +207,10 @@ final class NanoModel {
             let text = words.filter { TranscriptQATrim.contains($0, in: range) }.map(\.text).joined(separator: " ")
             let cut = NanoLanguageCuts.cutSentence(range, speech: speech)
             return .init(passage: passage, words: text,
-                         key: NanoPassageCheck.key(range, language: language, meaning: meaning, original: text, rows: content.rows),
-                         cutsStart: cut.start, cutsEnd: cut.end)
+                         key: NanoPassageCheck.key(range, language: language, meaning: meaning, original: text, rows: content.rows,
+                                                   edits: key.lineEdits),
+                         cutsStart: cut.start, cutsEnd: cut.end,
+                         edited: language.map { !DubLineEdits.words(in: range, language: $0, rows: content.rows, edits: key.lineEdits).isEmpty } ?? false)
         })
         readings[code] = (key, value)
         return value
@@ -211,6 +229,21 @@ final class NanoModel {
     /// of the profile they were typed in.
     @ObservationIgnored var pendingTitleTranslations: (file: URL, entries: [DubOverlayTranslation.Entry])?
     @ObservationIgnored var titleSaveTask: Task<Void, Never>?
+
+    /// Saves the dub words being typed, in the profile they were typed in.
+    /// The error when that failed; they then stay open.
+    @discardableResult
+    func flushWords() -> (any Error)? {
+        guard let draft = wordsDraft else { return nil }
+        do {
+            if !draft.changes.isEmpty { lineEdits = try DubLineEdits.save(draft.changes, file: draft.file) }
+            wordsDraft = nil
+            return nil
+        } catch {
+            ErrorLog.record("Dub words: could not save \(draft.changes.count)", error.localizedDescription)
+            return error
+        }
+    }
 
     /// Writes typed translations now: before a render or a translation
     /// reads the file, and before another profile's state replaces this one.
@@ -262,6 +295,8 @@ final class NanoModel {
 
     func reset(generation: Int) {
         flushTitleTranslations()
+        flushWords()
+        titleEdits = [:]
         // Another profile's words never stay pending into this one.
         pendingTitleTranslations = nil
         reelPlayTask?.cancel()
@@ -278,6 +313,10 @@ final class NanoModel {
         language = nil
         passageNotes = [:]
         checkProblems = [:]
+        checkingPassages = [:]
+        lineEdits = [:]
+        wordsDraft = nil
+        shortenProblems = [:]
         readings = [:]
         roughCut = nil
         roughCutShown = false
@@ -314,6 +353,7 @@ final class NanoModel {
         finished = []
         finishedVideoIDs = [:]
         finishedRequests = [:]
+        made = nil
         watchingID = nil
         readyID = nil
         step = .video

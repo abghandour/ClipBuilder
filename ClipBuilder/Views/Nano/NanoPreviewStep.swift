@@ -221,14 +221,17 @@ private struct NanoPreviewPanel: View {
         let nano = store.nano
         let options = store.nanoOptions(nano.settings, video: video)
         let picked = store.nanoSelectedLanguages(options, video: video)
+        let key = store.nanoMadeKey(video, picked: picked)
+        let made = store.nanoMadeReels(key)
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.spaceL) {
                     NanoLanguageWarnings(video: video)
                     languages(options, picked: picked)
+                    if !made.isEmpty { NanoMadeSection(video: video, made: picked.compactMap { target in made[target].map { (target, $0) } }) }
                     if picked.contains(where: \.isDub) {
                         NanoLipSyncSection(isOn: options.lipSync == true, dubs: picked.count(where: \.isDub),
-                                           reelSeconds: dubSeconds(picked))
+                                           reelSeconds: dubSeconds(picked), owed: store.nanoLipSyncOwed(key))
                     }
                     title(dubs: picked.compactMap(\.dubLanguage))
                     recipe
@@ -236,11 +239,12 @@ private struct NanoPreviewPanel: View {
                 .padding(Theme.spaceL)
             }
             Divider()
-            NanoMakeBar(video: video, options: options, picked: picked)
+            NanoMakeBar(video: video, options: options, picked: picked, made: Set(made.keys))
                 .padding(Theme.spaceL)
         }
         // Per profile too: two profiles can each have a video with this id.
         .task(id: "\(store.profileGeneration):\(video.id)") { store.nanoLoadTitleTranslations() }
+        .task(id: key) { await store.nanoFindMade(video, key: key) }
     }
 
     /// The dubs' own length, on average: lip sync is priced over all of them.
@@ -453,6 +457,31 @@ private struct NanoPreviewPanel: View {
     }
 }
 
+/// The versions already generated with nothing changed since, each to watch.
+private struct NanoMadeSection: View {
+    @Environment(AppStore.self) private var store
+    let video: VideoRecord
+    let made: [(target: LanguageTarget, reel: GeneratedVideoRecord)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.spaceXS) {
+            SectionLabel("Already generated")
+            ForEach(made, id: \.target) { target, reel in
+                HStack(spacing: Theme.spaceS) {
+                    Label(store.nanoLanguageName(target.dubLanguage, video: video), systemImage: "checkmark.circle.fill")
+                        .font(.callout).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    Button("Watch") { store.nanoWatchMade(reel, video: video) }
+                        .controlSize(.small).lineLimit(1).fixedSize()
+                        .help("Watch the version already made")
+                }
+            }
+            Text("Nothing changed since these were made.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 /// Generate (⌘↩, split for languages) and Open in Builder side by side,
 /// and how the reel being made is getting on.
 private struct NanoMakeBar: View {
@@ -461,6 +490,8 @@ private struct NanoMakeBar: View {
     let options: WizardOptions
     /// The languages kept on above; none makes nothing.
     let picked: [LanguageTarget]
+    /// Those already generated as the reel is now.
+    let made: Set<LanguageTarget>
 
     var body: some View {
         let nano = store.nano
@@ -511,7 +542,8 @@ private struct NanoMakeBar: View {
             if options.effectiveDubLanguages.isEmpty, store.nanoDubsFollowProject, !options.muteSource { NoProjectDubLanguagesNotice() }
             let dubs = picked.compactMap(\.dubLanguage)
             let original = picked.contains(.native)
-            let base = store.isWizardRunning ? "Generate Next" : "Generate"
+            let again = !none && picked.allSatisfy(made.contains)
+            let base = store.isWizardRunning ? "Generate Next" : again ? "Generate Again" : "Generate"
             HStack(spacing: Theme.spaceS) {
                 Group {
                     if dubs.isEmpty {
@@ -526,7 +558,7 @@ private struct NanoMakeBar: View {
                                                 help: store.isWizardRunning ? "Make this reel in every language after the one being made (⌘↩)"
                                                     : "Make the reel in every language (⌘↩)",
                                                 videoIDs: [video.id], dubLanguages: dubs, includesOriginal: original,
-                                                compactTitle: true) { languages in
+                                                compactTitle: true, made: made) { languages in
                             store.nanoGenerate(languages: languages ?? picked)
                         }
                     }
