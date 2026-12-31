@@ -8,6 +8,8 @@ nonisolated enum NanoDubSound {
     struct Tracks: Sendable {
         var original: [CMPersistentTrackID] = []
         var dub: [CMPersistentTrackID] = []
+        /// The picture's room: heard with the dub.
+        var room: [CMPersistentTrackID] = []
     }
 
     /// Which track each line goes on: people who talk at once need one each.
@@ -23,7 +25,7 @@ nonisolated enum NanoDubSound {
 
     /// `picture` nil plays the voices alone.
     @concurrent
-    static func item(picture: URL?, lines: [DubLine],
+    static func item(picture: URL?, lines: [DubLine], keepsRoom: Bool = false,
                      directory: URL = DubSynthesizer.cacheDirectory) async throws -> sending (item: AVPlayerItem, tracks: Tracks) {
         let composition = AVMutableComposition()
         var tracks = Tracks()
@@ -40,6 +42,20 @@ nonisolated enum NanoDubSound {
                 try track.insertTimeRange(range, of: source, at: range.start)
                 if type == .video { track.preferredTransform = try await source.load(.preferredTransform) }
                 else { tracks.original.append(track.trackID) }
+            }
+        }
+        if keepsRoom, let picture, !tracks.original.isEmpty {
+            do {
+                let asset = AVURLAsset(url: try await DubRoomSound.kept(for: picture, directory: directory))
+                if let source = try await asset.loadTracks(withMediaType: .audio).first,
+                   let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                    try track.insertTimeRange(try await source.load(.timeRange), of: source, at: .zero)
+                    tracks.room.append(track.trackID)
+                }
+            } catch {
+                try Task.checkCancellation()
+                // The voices are worth hearing without it.
+                ErrorLog.record("Dub", "The room sound could not be played: \(error.localizedDescription)")
             }
         }
         let lines = lines.sorted { $0.start < $1.start }
@@ -75,7 +91,7 @@ nonisolated enum NanoDubSound {
 
     static func mix(_ tracks: Tracks, hearsDub: Bool) -> AVAudioMix {
         let mix = AVMutableAudioMix()
-        mix.inputParameters = (tracks.original.map { ($0, Float(hearsDub ? 0 : 1)) } + tracks.dub.map { ($0, Float(hearsDub ? 1 : 0)) }).map { id, volume in
+        mix.inputParameters = (tracks.original.map { ($0, Float(hearsDub ? 0 : 1)) } + (tracks.dub + tracks.room).map { ($0, Float(hearsDub ? 1 : 0)) }).map { id, volume in
             let parameters = AVMutableAudioMixInputParameters()
             parameters.trackID = id
             parameters.setVolume(volume, at: .zero)

@@ -17,6 +17,9 @@ nonisolated enum WizardPresetBridge {
         // Keep the remembered choice even when the toggle is off in an Express preset.
         fields["dub"] = .bool(settings.dub)
         fields["lipSync"] = .bool(settings.lipSync)
+        fields["dubRoomSound"] = .bool(settings.dubRoomSound)
+        fields["dubContext"] = .bool(settings.dubContext)
+        fields["dubExpressive"] = .bool(settings.dubExpressive)
         fields["overlayTextLanguage"] = settings.overlayTextLanguage.map(JSONSetting.string) ?? .null
         fields["miniDubLanguage"] = settings.dubLanguage.map(JSONSetting.string) ?? .null
         // Off sends no list: a stale one would read as dubbing on.
@@ -185,6 +188,9 @@ nonisolated enum WizardPresetBridge {
         }
         if let value = fields["dub"]?.bool { settings.dub = value }
         if let value = fields["lipSync"]?.bool { settings.lipSync = value }
+        if let value = fields["dubRoomSound"]?.bool { settings.dubRoomSound = value }
+        if let value = fields["dubContext"]?.bool { settings.dubContext = value }
+        if let value = fields["dubExpressive"]?.bool { settings.dubExpressive = value }
         if let value = fields["overlayTextLanguage"] { settings.overlayTextLanguage = value.string.flatMap { $0.isEmpty ? nil : $0 } }
         if let value = fields["drawnPauses"] { settings.drawnPauses = value.bool }
         if let value = fields["removeFillerWords"] { settings.removeFillerWords = value.bool }

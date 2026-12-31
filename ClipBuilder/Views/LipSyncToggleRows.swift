@@ -1,5 +1,52 @@
 import SwiftUI
 
+/// Under Dub in the Audio panel (Express, the full wizard and the recipe
+/// editor): the recording's own room under the dub.
+struct DubRoomSoundRow: View {
+    @Binding var isOn: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingsRow("Keep room sound") {
+                Toggle("Keep room sound", isOn: $isOn).labelsHidden()
+            }
+            Text("Takes the voices out of the recording and plays the rest under the dub, so it is not silent behind the words. Free, on this Mac.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// Under Dub in the Audio panel: how Eleven v4 says the lines (`DubDelivery`).
+struct DubDeliveryRows: View {
+    @Environment(AppStore.self) private var store
+    @Binding var context: Bool
+    @Binding var expressive: Bool
+
+    var body: some View {
+        let available = store.dubTakesDelivery
+        VStack(alignment: .leading, spacing: 6) {
+            row("Match the conversation", $context, available: available)
+            note("ElevenLabs hears the lines before and after each one, so it answers them instead of reading them alone.")
+            row("Expressive voices", $expressive, available: available).padding(.top, 8)
+            note("The AI adds a laugh, a sigh or a tone where the words call for it. Never shown in captions.")
+            note(available ? "Changing either makes the lines it touches again, for ElevenLabs credits. The voices you already have are kept, so going back is free."
+                 : "Both need ElevenLabs voices with the Eleven v4 model, chosen in Settings > AI. Until then dubs are said plainly.")
+        }
+    }
+
+    private func row(_ title: String, _ isOn: Binding<Bool>, available: Bool) -> some View {
+        SettingsRow(title) {
+            // One left on by a recipe can still be switched off.
+            Toggle(title, isOn: isOn).labelsHidden().disabled(!available && !isOn.wrappedValue)
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// Under Dub in the Audio panel (Express and the full wizard): re-time the
 /// speakers' mouths to the dub after the render. Paid and remote, so the
 /// row says what it costs and is disabled until a Sync Labs key is saved.

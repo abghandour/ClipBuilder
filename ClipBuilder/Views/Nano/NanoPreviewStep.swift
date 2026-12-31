@@ -190,7 +190,7 @@ private struct NanoPreviewStill: View {
     private func picture(_ reel: RecipeStepReel, height: Double, dub: [DubLine]) -> some View {
         let aspect = reel.options.renderSettings.aspectRatio
         if store.nano.roughCutShown, let url = store.nanoRoughCutURL {
-            NanoRoughCutPicture(source: .init(url: url, dub: dub), playback: roughCut)
+            NanoRoughCutPicture(source: .init(url: url, dub: dub, keepsRoom: !dub.isEmpty && store.nanoKeepsRoom(video)), playback: roughCut)
                 .frame(width: height * aspect, height: height)
                 .frame(width: max(240, height * aspect + 60))
         } else {
@@ -724,6 +724,8 @@ final class NanoRoughCutPlayback {
     struct Source: Equatable {
         var url: URL
         var dub: [DubLine] = []
+        /// The rough cut's room under the voices.
+        var keepsRoom = false
     }
 
     /// Being put together; a later load or teardown makes it nobody's.
@@ -755,7 +757,7 @@ final class NanoRoughCutPlayback {
                 item = AVPlayerItem(url: source.url)
                 item.audioTimePitchAlgorithm = .timeDomain
             } else {
-                let made = try await NanoDubSound.item(picture: source.url, lines: source.dub)
+                let made = try await NanoDubSound.item(picture: source.url, lines: source.dub, keepsRoom: source.keepsRoom)
                 item = made.item
                 tracks = made.tracks
             }

@@ -110,6 +110,11 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
     var dubLanguagesFrom: String?
     /// With a dub: re-time the mouths to it after the render (Sync Labs, paid).
     var lipSync = false
+    /// With a dub: the recording's room under it (`DubRoomSound`).
+    var dubRoomSound = false
+    /// With a dub by Eleven v4: `DubDelivery`.
+    var dubContext = false
+    var dubExpressive = false
     /// "original" keeps the fixed overlay's words in every dub; nil
     /// translates them. Set by a recipe; Express has no control of its own.
     var overlayTextLanguage: String?
@@ -177,7 +182,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         case removeFillerWords, drawnPauses, strikeHighlightStyle
         case actionOverlays, pauseOnContact, pauseOnContactSeconds, slowIntoContact, slowIntoContactStrength, flashOnContact
         case overlay, overlayTemplate, overlayStart, overlayDuration, overlayTexts, overlayPosition, overlayEdits, overlayAvoidOverlap, textAvoidance, outputMode, transition, look
-        case muteSourceAudio, music, musicTrack, dub, dubLanguage, dubLanguages, dubLanguagesFrom, lipSync
+        case muteSourceAudio, music, musicTrack, dub, dubLanguage, dubLanguages, dubLanguagesFrom, lipSync, dubRoomSound, dubContext, dubExpressive
         case overlayTextLanguage
     }
     /// Legacy controls remain readable; new snapshots carry only Framing.
@@ -240,6 +245,9 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         try c.encodeIfPresent(dubLanguagesFrom, forKey: .dubLanguagesFrom)
         try c.encodeIfPresent(overlayTextLanguage, forKey: .overlayTextLanguage)
         if lipSync { try c.encode(lipSync, forKey: .lipSync) }
+        if dubRoomSound { try c.encode(dubRoomSound, forKey: .dubRoomSound) }
+        if dubContext { try c.encode(dubContext, forKey: .dubContext) }
+        if dubExpressive { try c.encode(dubExpressive, forKey: .dubExpressive) }
     }
 
 
@@ -309,6 +317,9 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         dubLanguagesFrom = try? c.decodeIfPresent(String.self, forKey: .dubLanguagesFrom)
         overlayTextLanguage = try? c.decodeIfPresent(String.self, forKey: .overlayTextLanguage)
         lipSync = try c.decodeIfPresent(Bool.self, forKey: .lipSync) ?? false
+        dubRoomSound = try c.decodeIfPresent(Bool.self, forKey: .dubRoomSound) ?? false
+        dubContext = try c.decodeIfPresent(Bool.self, forKey: .dubContext) ?? false
+        dubExpressive = try c.decodeIfPresent(Bool.self, forKey: .dubExpressive) ?? false
         framing = try c.decodeIfPresent(Framing.self, forKey: .framing) ?? Framing()
         let oldKeys: [WizardOptions.CodingKeys] = [.podcastFraming, .highlightFraming, .interviewZoom,
             .interviewZoomMoves, .interviewCuts, .interviewPunchIn, .framingCamera]
@@ -353,6 +364,9 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         result.dubLanguages = dub ? effectiveDubLanguages : nil
         result.dubLanguagesFrom = dub ? dubLanguagesFrom : nil
         result.lipSync = dub && lipSync ? true : nil
+        result.dubRoomSound = dub && dubRoomSound ? true : nil
+        result.dubContext = dub && dubContext ? true : nil
+        result.dubExpressive = dub && dubExpressive ? true : nil
         result.overlayTextLanguage = overlayTextLanguage
         result.includeIntroBumper = introVideo
         result.includeOutroBumper = outroVideo
@@ -753,7 +767,8 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
     private static var booleanFields: [(MiniWizardMemory.Field, WritableKeyPath<Self, Bool>)] {
         [(.captions, \.captions), (.englishCaptions, \.englishCaptions), (.introVideo, \.introVideo),
          (.outroVideo, \.outroVideo), (.nameTags, \.nameTags), (.watermark, \.watermark), (.overlay, \.overlay), (.overlayAvoidOverlap, \.overlayAvoidOverlap),
-         (.safeAreaOnly, \.safeAreaOnly), (.muteSourceAudio, \.muteSourceAudio), (.music, \.music), (.dub, \.dub), (.lipSync, \.lipSync),
+         (.safeAreaOnly, \.safeAreaOnly), (.muteSourceAudio, \.muteSourceAudio), (.music, \.music), (.dub, \.dub), (.lipSync, \.lipSync), (.dubRoomSound, \.dubRoomSound),
+         (.dubContext, \.dubContext), (.dubExpressive, \.dubExpressive),
          (.interviewZoomMoves, \.interviewZoomMoves), (.interviewCuts, \.resolvedInterviewCuts)]
     }
 }

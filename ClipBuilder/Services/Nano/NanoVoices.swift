@@ -18,6 +18,8 @@ nonisolated enum NanoVoices {
         /// As it will be heard; nil until its voice is made.
         var voice: DubLine?
         var problem: Problem?
+        /// The acting tags its voice was, or will be, given.
+        var tags: [String] = []
         /// For editing its words.
         var words: NanoDubWords.Line?
         /// ElevenLabs credits to say it (again); 0 for the Mac's voices.
@@ -123,6 +125,9 @@ nonisolated enum NanoVoices {
         let planned = DubPlanning.lines(document: document, rows: rows, turns: rows.mapValues { _ in turns }, settings: source.settings, phrases: phrases)
         let bases = Dictionary(planned.map { ($0.id, $0.takeSource?.text ?? "") }, uniquingKeysWith: { first, _ in first })
         var lines = try await DubTakeStore.applyingReviews(DubPacing.planned(planned, document: document, originals: spoken), database: database)
+        lines = DubDelivery.planned(lines, asked: .init(context: source.settings.context, expressive: source.settings.expressive,
+                                                        engine: source.settings.engine, model: source.elevenLabs.model),
+                                    spoken: DubDelivery.load(DubDelivery.file(database: database.path)))
 
         // The voices it will be made with, as `DubPreparation.synthesize` gives them out.
         let installed = try await DubPreparation.includingReusableVoices(await speech.voices(language), lines: lines, settings: source.settings,
@@ -149,12 +154,13 @@ nonisolated enum NanoVoices {
             // A sentence cut by its passage that nobody translated yet.
             let row = translated.first { $0.startTime == rowSource.rowStart && $0.endTime == rowSource.rowEnd }
             let isOpen = row.map { phrases[line.clipUID]?[$0.id] }.flatMap { $0 }.map { $0.text == nil } ?? false
-            let voice = isOpen || line.voice.isEmpty ? nil
+            let voice = isOpen || line.voice.isEmpty || DubDelivery.isPending(line) ? nil
                 : try await DubPreparation.made(line, slot: slot, overlapping: line.tight, speech: speech, database: database,
                                                 takeStore: takeStore, directory: directory)
             var item = Line(id: "\(line.clipUID)|\(DubPlanning.number(line.sourceStart))|\(line.speakerKey)", passage: line.clipUID,
                             speaker: name(line.speakerKey), text: line.text, isTranslated: !isOpen, start: line.start, voice: voice)
             item.problem = voice.flatMap { problem($0, slot: slot, overlapping: line.tight) }
+            item.tags = line.delivery?.tags(for: DubDelivery.said(line)) ?? []
             item.credits = cost(DubTakeStore.requestSource(line)?.text ?? line.text)
             if voice?.takeID != nil {
                 item.readings = await DubTakeStore.readings(of: line, versions: versions, folder: folder, settings: source.elevenLabs)

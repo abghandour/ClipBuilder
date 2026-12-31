@@ -225,6 +225,9 @@ nonisolated struct MiniWizardFlow: Sendable {
         if settings.dub { audio.append(DubLanguageChoices.summary(settings.effectiveDubLanguages)) }
         if settings.removeFillerWords == true, settings.dub { audio.append(DubLanguageChoices.fillerCutsOffNote) }
         if settings.dub, settings.lipSync { audio.append("Lip sync") }
+        if settings.dub, settings.dubRoomSound { audio.append("Room sound") }
+        if settings.dub, settings.dubContext { audio.append("Matched to the conversation") }
+        if settings.dub, settings.dubExpressive { audio.append("Expressive voices") }
         var overlays: [String] = []
         if showsStrikeActions, settings.actionOverlays == true { overlays.append("Action overlays") }
         if showsStrikeActions, settings.slowIntoContact == true { overlays.append("Slow motion into contact (\(settings.resolvedSlowIntoContactStrength))") }

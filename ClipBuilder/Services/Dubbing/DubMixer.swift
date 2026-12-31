@@ -51,7 +51,7 @@ nonisolated enum DubMixer {
     /// Replacing the original silences the whole source track, speech and
     /// background noise alike; otherwise it is ducked under each line.
     static func overlayFilter(lines: [DubLine], settings: DubSettings, freezes: [Range<Double>] = [],
-                              bumpers: [Range<Double>] = [], sourceAlreadyReplaced: Bool = false) -> String {
+                              bumpers: [Range<Double>] = [], sourceAlreadyReplaced: Bool = false, hasRoom: Bool = false) -> String {
         var settings = settings
         if sourceAlreadyReplaced { settings.replaceOriginal = false }
         let ranges = DubSourceEnvelope.sourceRanges(lines: lines, settings: settings, freezes: freezes, bumpers: bumpers)
@@ -65,6 +65,13 @@ nonisolated enum DubMixer {
         let shortFrames = (!settings.replaceOriginal || !bumpers.isEmpty) && lines.contains {
             DubPauseRules.layout($0, freezes: freezes).stopsForFreeze
         } ? "aresample=48000,asetnsamples=n=256:p=0," : ""
+        if hasRoom {
+            // The room wherever the original is silent, never over itself.
+            let own = ranges.replacementExclusions.map { "between(t\\,\(DubPlanning.number($0.lowerBound))\\,\(DubPlanning.number($0.upperBound)))" }
+            let room = own.isEmpty ? "1.0" : "if(\(DubPlanning.balancedMax(own[...]))\\,0.0\\,1.0)"
+            return "[0:a]\(shortFrames)volume='\(expression)':eval=frame[orig];[2:a]\(shortFrames)volume='\(room)':eval=frame[room];" +
+                "[orig][1:a][room]amix=inputs=3:duration=first:dropout_transition=0:normalize=0[aout]"
+        }
         return "[0:a]\(shortFrames)volume='\(expression)':eval=frame[orig];" +
             "[orig][1:a]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]"
     }
@@ -91,12 +98,25 @@ nonisolated enum DubMixer {
     @concurrent
     static func overlay(video: URL, track: URL, lines: [DubLine], settings: DubSettings, output: URL,
                         freezes: [Range<Double>] = [], bumpers: [Range<Double>] = [],
-                        sourceAlreadyReplaced: Bool = false) async throws {
+                        sourceAlreadyReplaced: Bool = false, log: @Sendable (String) -> Void = { _ in }) async throws {
         try Task.checkCancellation()
         var arguments = ["-y", "-i", video.path, "-i", track.path]
+        let room = output.deletingLastPathComponent().appendingPathComponent("room-\(UUID().uuidString).caf")
+        defer { try? FileManager.default.removeItem(at: room) }
         if await FFmpeg.hasAudioStream(video) {
+            var hasRoom = settings.keepsRoom && !sourceAlreadyReplaced
+            if hasRoom {
+                log("Keeping the room sound…")
+                do { try await DubRoomSound.make(from: video, output: room) } catch {
+                    try Task.checkCancellation()
+                    // The reel is worth having without it.
+                    log("The room sound could not be kept: \(error.localizedDescription)")
+                    hasRoom = false
+                }
+            }
+            if hasRoom { arguments += ["-i", room.path] }
             arguments += ["-filter_complex", overlayFilter(lines: lines, settings: settings, freezes: freezes,
-                bumpers: bumpers, sourceAlreadyReplaced: sourceAlreadyReplaced), "-map", "0:v", "-map", "[aout]"]
+                bumpers: bumpers, sourceAlreadyReplaced: sourceAlreadyReplaced, hasRoom: hasRoom), "-map", "0:v", "-map", "[aout]"]
         } else {
             arguments += ["-map", "0:v", "-map", "1:a"]
         }

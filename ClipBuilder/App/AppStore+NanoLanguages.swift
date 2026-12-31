@@ -52,6 +52,40 @@ extension AppStore {
         nanoSaveDraft()
     }
 
+    /// Whether the room is heard under this reel's dubs.
+    func nanoKeepsRoom(_ video: VideoRecord) -> Bool {
+        nano.roomSoundChoices[video.id] ?? (nano.settings.bool("dubRoomSound"))
+    }
+
+    /// Step 4's room sound switch: for every dub of this reel; the recipe stays as it is.
+    func nanoSetRoomSound(_ on: Bool, video: VideoRecord) {
+        guard nano.draftKey?.videoID == video.id else { return }
+        nano.roomSoundChoices[video.id] = on == nano.settings.bool("dubRoomSound") ? nil : on
+        nanoSaveDraft()
+    }
+
+    /// The switches for how this reel's dubs are said, the recipe's where it has no own.
+    func nanoDelivery(_ video: VideoRecord) -> (context: Bool, expressive: Bool) {
+        let own = nano.deliveryChoices[video.id]
+        return (own?.context ?? nano.settings.bool("dubContext"), own?.expressive ?? nano.settings.bool("dubExpressive"))
+    }
+
+    /// The same, as they count with the voices chosen now.
+    func nanoAskedDelivery(_ video: VideoRecord) -> DubDelivery.Asked {
+        let said = nanoDelivery(video)
+        return .init(context: said.context, expressive: said.expressive, engine: dubEngine, model: elevenLabsModel)
+    }
+
+    /// Step 4's Delivery menu: for every dub of this reel; the recipe stays as it is.
+    func nanoSetDelivery(context: Bool? = nil, expressive: Bool? = nil, video: VideoRecord) {
+        guard nano.draftKey?.videoID == video.id else { return }
+        var own = nano.deliveryChoices[video.id] ?? DubDeliveryChoice()
+        if let context { own.context = context == nano.settings.bool("dubContext") ? nil : context }
+        if let expressive { own.expressive = expressive == nano.settings.bool("dubExpressive") ? nil : expressive }
+        nano.deliveryChoices[video.id] = own.isEmpty ? nil : own
+        nanoSaveDraft()
+    }
+
     /// A version's tick in step 4. One already made is ticked to make it once more.
     func nanoTick(_ target: LanguageTarget, video: VideoRecord, made: Bool) {
         guard made else { nanoToggleLanguage(target, video: video); return }

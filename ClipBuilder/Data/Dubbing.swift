@@ -15,6 +15,13 @@ nonisolated struct DubSettings: Codable, Sendable, Equatable {
     /// (`TimelineClip.originKey`), which survive save, reload and splits;
     /// a clip's `uid` does not. nil for none.
     var ownSpeechClips: [String]? = nil
+    /// The recording's room is heard under the dub that replaces it
+    /// (`DubRoomSound`); nil is off.
+    var roomSound: Bool? = nil
+    /// How Eleven v4 says it (`DubDelivery`); nil is plainly.
+    var context: Bool? = nil
+    var expressive: Bool? = nil
+    var keepsRoom: Bool { enabled && replaceOriginal && roomSound == true }
 }
 
 /// A speaker's or a voice's gender, so a man is never dubbed by a woman's voice or the reverse.
@@ -79,6 +86,8 @@ nonisolated struct DubLine: Codable, Sendable, Identifiable, Equatable {
     /// When the original speaks inside this line, and how a voice shorter
     /// than that was slowed and spread over it (`DubPacing`).
     var pacing: DubPacing?
+    /// How its voice was asked to say it; nil is plainly.
+    var delivery: DubDelivery?
     /// Timeline extent is derived from the document, never persisted on a line.
     func timelineDuration(freezes: [Range<Double>]) -> Double {
         DubPauseRules.layout(self, freezes: freezes).end - start

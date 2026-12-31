@@ -14,6 +14,7 @@ extension AppStore {
         var voices: [String: String]
         var engine: DubVoiceEngine
         var elevenLabs: ElevenLabsSettings
+        var delivery: DubDelivery.Asked
         var revision: Int
     }
 
@@ -23,7 +24,8 @@ extension AppStore {
         guard !clips.isEmpty else { return nil }
         return NanoVoicesKey(generation: profileGeneration, videoID: video.id, language: language, clips: clips, stamp: nano.content.stamp,
                              edits: nano.lineEdits, voices: editingDefaults.dubVoices ?? [:], engine: dubEngine,
-                             elevenLabs: settings.ai.elevenLabs ?? ElevenLabsSettings(), revision: nano.voicesRevision)
+                             elevenLabs: settings.ai.elevenLabs ?? ElevenLabsSettings(), delivery: nanoAskedDelivery(video),
+                             revision: nano.voicesRevision)
     }
 
     /// The dub's lines, known to be as it is now; nil until read.
@@ -40,7 +42,8 @@ extension AppStore {
     }
 
     private func nanoDubSettings(_ key: NanoVoicesKey) -> DubSettings {
-        DubSettings(language: key.language, voices: key.voices, engine: key.engine == .mac ? nil : key.engine)
+        DubSettings(language: key.language, voices: key.voices, engine: key.engine == .mac ? nil : key.engine,
+                    context: key.delivery.context ? true : nil, expressive: key.delivery.expressive ? true : nil)
     }
 
     func nanoReadVoices(_ keys: [NanoVoicesKey]) async {

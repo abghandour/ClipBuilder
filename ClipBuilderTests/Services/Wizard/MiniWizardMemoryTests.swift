@@ -47,7 +47,7 @@ struct MiniWizardMemoryTests {
             "interviewZoomMoves", "interviewCuts", "interviewPunchIn", "captions", "englishCaptions", "captionPosition", "speakerCaptionPositions", "captionStyleID", "introVideo", "outroVideo", "nameTags", "nameTagContent", "nameTagStyle", "nameTagStyleID", "nameTagPosition", "watermark", "outputMode",
             "overlay", "overlayTemplate", "overlayStart", "overlayDuration", "overlayTexts", "overlayPosition", "overlayEdits", "overlayAvoidOverlap", "introBumper", "outroBumper", "watermarkOverlay", "watermarkOpacity", "transition", "look",
                                   "removeFillerWords", "muteSourceAudio", "music", "musicTrack", "settingsTab", "safeAreaOnly", "safeAreaPlatforms",
-                                  "dub", "dubLanguage", "dubLanguages", "dubLanguagesFrom", "lipSync", "actionOverlays", "pauseOnContact", "pauseOnContactSeconds", "overlayTextLanguage",
+                                  "dub", "dubLanguage", "dubLanguages", "dubLanguagesFrom", "lipSync", "dubRoomSound", "dubContext", "dubExpressive", "actionOverlays", "pauseOnContact", "pauseOnContactSeconds", "overlayTextLanguage",
                                   "speakerCaptionStyles", "aiModels", "textAvoidance", "nameTagPlacement", "watermarkPosition"]
         #expect(Set(MiniWizardMemory.Field.allCases.map(\.rawValue)) == names)
         for profile in ["First", "First.Second", "Profile with spaces", "عربي"] {

@@ -27,7 +27,7 @@ import Foundation
 
 nonisolated struct WizardOptions: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
-        case dubLanguage, dubLanguages, dubLanguagesFrom, manualBRoll, placedBRoll, lipSync, lipSyncOff, previewLanguage
+        case dubLanguage, dubLanguages, dubLanguagesFrom, manualBRoll, placedBRoll, lipSync, lipSyncOff, previewLanguage, dubRoomSound, dubContext, dubExpressive
         case voiceOverBedLevel
         case removeFillerWords, drawnPauses, strikeHighlightStyle
         case strikeStats, strikeHighlights, strikeImpactFreeze, strikeSlowMotion, strikeFlash, strikeUnits, strikeSpeedCallouts, strikeGrapplingCard, strikeRoundCard
@@ -59,6 +59,9 @@ nonisolated struct WizardOptions: Codable, Sendable {
         try c.encodeIfPresent(dubLanguagesFrom, forKey: .dubLanguagesFrom)
         try c.encodeIfPresent(lipSync, forKey: .lipSync)
         try c.encodeIfPresent(lipSyncOff, forKey: .lipSyncOff)
+        try c.encodeIfPresent(dubRoomSound, forKey: .dubRoomSound)
+        try c.encodeIfPresent(dubContext, forKey: .dubContext)
+        try c.encodeIfPresent(dubExpressive, forKey: .dubExpressive)
         try c.encodeIfPresent(manualBRoll, forKey: .manualBRoll)
         try c.encodeIfPresent(placedBRoll, forKey: .placedBRoll)
         try c.encodeIfPresent(previewLanguage, forKey: .previewLanguage)
@@ -217,6 +220,12 @@ nonisolated struct WizardOptions: Codable, Sendable {
     /// Dubs made without it all the same, as `NanoLanguagePick` keys (Nano's
     /// switch for each language); nil is none.
     var lipSyncOff: [String]?
+    /// The recording's room is heard under the dubs (`DubRoomSound`, free); nil is off.
+    var dubRoomSound: Bool?
+    /// Eleven v4 hears the lines around each one, and is given acting tags
+    /// (`DubDelivery`); nil is off.
+    var dubContext: Bool?
+    var dubExpressive: Bool?
     /// Whether the dub into `language` is lip-synced.
     func lipSyncs(_ language: String?) -> Bool {
         guard lipSync == true, let language else { return false }
@@ -5334,7 +5343,8 @@ actor WizardEngine {
             }
             let engine = profile.editing?.footage.dubEngine.flatMap(DubVoiceEngine.init(rawValue:))
             let settings = DubSettings(language: language, voices: profile.editing?.dubVoices ?? [:],
-                                       engine: engine == .mac ? nil : engine)
+                                       engine: engine == .mac ? nil : engine, roomSound: options.dubRoomSound,
+                                       context: options.dubContext, expressive: options.dubExpressive)
             emit(engine == .siri ? "Preparing dub with Siri voices…" : "Preparing dub…")
             let prepared = try await DubPreparation.prepare(document: speechDocument, scenes: Array(sceneMap.values),
                 settings: settings, database: database, ai: ai, words: profile.dubWords ?? [], speech: .forEngine(settings.engine),

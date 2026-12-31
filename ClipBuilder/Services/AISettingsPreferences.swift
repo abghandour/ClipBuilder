@@ -22,7 +22,8 @@ import Foundation
         // older builds left in "wizard.captionLanguage" is never read.
         "dubLanguage": "wizard.dubLanguage",
         "dubLanguagesFrom": "wizard.dubLanguagesFrom",
-        "lipSync": "wizard.lipSync",
+        "lipSync": "wizard.lipSync", "dubRoomSound": "wizard.dubRoomSound",
+        "dubContext": "wizard.dubContext", "dubExpressive": "wizard.dubExpressive",
         "drawnPauses": "wizard.drawnPauses",
         "removeFillerWords": "wizard.removeFillerWords",
         "strikeHighlightStyle": "wizard.strikeHighlightStyle",
@@ -314,8 +315,10 @@ import Foundation
             }
         }
         // Paid: a preset that does not ask for lip sync turns it off, never leaves it as it was.
-        if kind == .wizard, allowed.contains("lipSync"), result["lipSync"] == nil {
-            defaults.removeObject(forKey: "wizard.lipSync")
+        // Nor how its dubs sound, which another profile or preset may have set.
+        for field in ["lipSync", "dubRoomSound", "dubContext", "dubExpressive"]
+        where kind == .wizard && allowed.contains(field) && result[field] == nil {
+            defaults.removeObject(forKey: "wizard." + field)
         }
         // A preset asking for it while no key is saved is stored off too: the
         // toggle shows off then, and a key added later must not switch it on.

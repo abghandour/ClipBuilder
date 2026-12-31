@@ -76,6 +76,9 @@ struct WizardView: View {
     /// "project": Generate dubs into the project's languages; "" is the fixed list.
     @AppStorage("wizard.dubLanguagesFrom") var dubLanguagesFromRaw = ""
     @AppStorage("wizard.lipSync") var lipSync = false
+    @AppStorage("wizard.dubRoomSound") var dubRoomSound = false
+    @AppStorage("wizard.dubContext") var dubContext = false
+    @AppStorage("wizard.dubExpressive") var dubExpressive = false
     @AppStorage(WizardDefaults.workflowKey) var reviewWorkflowRaw = WizardWorkflow.automatic.rawValue
     @AppStorage("wizard.musicTrack") var musicTrackRaw = ""
     @AppStorage("wizard.overlayStyle") var overlayStyleRaw = ""
@@ -1948,6 +1951,9 @@ struct WizardView: View {
         options.dubLanguages = dubs.isEmpty ? nil : dubs
         options.dubLanguagesFrom = !dubLanguage.isEmpty && dubsFollowProject ? LanguageTarget.fromProject : nil
         options.lipSync = !dubs.isEmpty && lipSync ? true : nil
+        options.dubRoomSound = !dubs.isEmpty && dubRoomSound ? true : nil
+        options.dubContext = !dubs.isEmpty && dubContext ? true : nil
+        options.dubExpressive = !dubs.isEmpty && dubExpressive ? true : nil
         options.workflow = reviewWorkflow
         options.projectID = store.activeProjectID
         options.musicTrack = musicTrackRaw.isEmpty ? nil : musicTrackRaw

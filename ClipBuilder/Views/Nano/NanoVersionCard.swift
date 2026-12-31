@@ -60,7 +60,15 @@ struct NanoVersionCard: View {
                             .controlSize(.small).lineLimit(1).fixedSize()
                             .help("Choose who speaks for each person in the dubs")
                     }
+                    delivery
                     lipSync(seconds: reading.seconds)
+                    row("Room") {
+                        Toggle("Keep room sound", isOn: Binding(get: { store.nanoKeepsRoom(video) }, set: { store.nanoSetRoomSound($0, video: video) }))
+                            .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                        Text(store.nanoKeepsRoom(video) ? "Heard under the dub, free" : "Silent behind the dub")
+                            .foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                    }
+                    .help("Take the voices out of the recording and play the rest under every dub of this reel. The recipe stays as it is.")
                 }
             }
         }
@@ -120,6 +128,28 @@ struct NanoVersionCard: View {
                 Button("Fix…") { store.nanoFix(target.dubLanguage, number: first.number) }
                     .controlSize(.small).lineLimit(1).fixedSize()
                     .help("Open it in step 3")
+            }
+        }
+    }
+
+    /// How ElevenLabs says it: only its voices take directions.
+    @ViewBuilder
+    private var delivery: some View {
+        if store.dubEngine == .elevenLabs {
+            let said = store.nanoDelivery(video)
+            row("Delivery") {
+                if store.dubTakesDelivery {
+                    Menu(said.context ? said.expressive ? "Both" : "Conversation" : said.expressive ? "Expressive" : "Plain") {
+                        Toggle("Match the Conversation", isOn: Binding(get: { said.context }, set: { store.nanoSetDelivery(context: $0, video: video) }))
+                        Toggle("Expressive Voices", isOn: Binding(get: { said.expressive }, set: { store.nanoSetDelivery(expressive: $0, video: video) }))
+                    }
+                    .controlSize(.small).lineLimit(1).fixedSize()
+                    .help("Match the Conversation: each line is said knowing the lines around it. Expressive Voices: the AI adds a laugh, a sigh or a tone where the words call for it. For every dub of this reel; the voices are made again, and those you have are kept.")
+                    Spacer(minLength: 0)
+                } else {
+                    Text("Plain, more with Eleven v4").foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                        .help("Matching the conversation and expressive voices need the Eleven v4 model, in Settings › AI › ElevenLabs.")
+                }
             }
         }
     }

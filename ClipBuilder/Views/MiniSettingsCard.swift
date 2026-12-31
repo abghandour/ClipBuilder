@@ -231,6 +231,8 @@ struct MiniSettingsCard: View {
                 // Reviewing a dub runs on Express's clips: not in the recipe editor.
                 if !keptAsGiven { dubReviewRow }
                 LipSyncToggleRows(isOn: $settings.lipSync)
+                DubRoomSoundRow(isOn: $settings.dubRoomSound)
+                DubDeliveryRows(context: $settings.dubContext, expressive: $settings.dubExpressive)
             }
         }
     }

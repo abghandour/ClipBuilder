@@ -132,7 +132,7 @@ nonisolated struct AISettingsEnvelope: Codable, Sendable {
             ]
         case .options:
             return [
-                "renderSettings", "pacing", "captionLanguage", "dubLanguage", "dubLanguages", "dubLanguagesFrom", "lipSync", "captionPosition", "speakerCaptionPositions", "captionStyleID", "muteSource",
+                "renderSettings", "pacing", "captionLanguage", "dubLanguage", "dubLanguages", "dubLanguagesFrom", "lipSync", "dubRoomSound", "dubContext", "dubExpressive", "captionPosition", "speakerCaptionPositions", "captionStyleID", "muteSource",
                 "addCaptions", "enableTextOverlays", "nameTagsOnly", "nameTags", "nameTagContent", "nameTagStyle", "nameTagStyleID", "nameTagPosition",
                 "nameTagPlacement", "headlinePosition", "watermarkPosition",
                 "headlineOverlayTemplate", "headlineStart", "headlineDuration",

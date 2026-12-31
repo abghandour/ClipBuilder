@@ -1466,7 +1466,7 @@ actor MultitrackRenderer {
                 try await DubMixer.overlay(video: assembled, track: track, lines: lines,
                                            settings: settings, output: withDub, freezes: freezes,
                                            bumpers: DubSourceEnvelope.bumpers(in: document, clock: clock),
-                                           sourceAlreadyReplaced: replaceFootage && ownSpeech.isEmpty)
+                                           sourceAlreadyReplaced: replaceFootage && ownSpeech.isEmpty, log: emit)
                 assembled = withDub
             }
 

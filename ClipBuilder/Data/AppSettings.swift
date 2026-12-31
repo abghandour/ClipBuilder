@@ -316,6 +316,8 @@ nonisolated struct ElevenLabsSettings: Codable, Sendable, Equatable {
     var stability = 0.5
     var similarity = 0.75
     var concurrency = 2
+    /// `DubDelivery.style` of the line being said (`saying`), never saved.
+    var delivery: String?
 }
 
 nonisolated struct LipSyncSettings: Codable, Sendable, Equatable {

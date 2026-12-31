@@ -175,6 +175,12 @@ nonisolated enum NanoMadeReels {
         options.placedBRoll = nil
         if !options.lipSyncs(target.dubLanguage) { options.lipSync = nil }
         options.lipSyncOff = nil
+        // Under a dub only.
+        if !target.isDub || options.dubRoomSound == false { options.dubRoomSound = nil }
+        let asked = DubDelivery.Asked(context: options.dubContext, expressive: options.dubExpressive, engine: source.engine,
+                                      model: source.elevenLabs.model)
+        options.dubContext = target.isDub && asked.context ? true : nil
+        options.dubExpressive = target.isDub && asked.expressive ? true : nil
         let named = Set([options.fixedOverlayTemplate, options.headlineOverlayTemplate, options.watermarkOverlayTemplate,
                          options.pinnedOverlayTemplate].compactMap { $0?.lowercased() })
         let video = source.video
@@ -225,6 +231,7 @@ nonisolated enum NanoMadeReels {
         var voices: [String: String]
         var engine: DubVoiceEngine
         var elevenLabs: ElevenLabsSettings
+        var delivery = DubDelivery.Asked()
         /// Paid takes by id.
         var takes: [String: DubTake]
         /// Those other words have replaced since, still on this Mac.
@@ -282,14 +289,14 @@ nonisolated enum NanoMadeReels {
         }?.speakerKey ?? speaker
         guard speaker == line.speakerKey else { return false }
         let engine: DubVoiceEngine = ElevenLabsVoices.isElevenLabs(line.voice) ? .elevenLabs : SiriDubVoices.isSiri(line.voice) ? .siri : .mac
-        guard engine == speech.engine else { return false }
+        guard engine == speech.engine, engine != .elevenLabs || DubDelivery.matches(line, speech.delivery) else { return false }
         if let chosen = speech.voices[line.speakerKey], chosen != line.voice,
            speech.engine == .elevenLabs || speech.offered.contains(chosen) { return false }
         if let id = line.takeID {
             // Another ElevenLabs model or setting says it anew.
             guard let asked = DubTakeStore.requestSource(line),
                   let said = ([speech.takes[id]].compactMap { $0 } + speech.versions.filter { $0.id == id }).first(where: {
-                      $0.model == speech.elevenLabs.model && $0.settingsHash == DubTake.settingsHash(speech.elevenLabs)
+                      $0.model == speech.elevenLabs.model && $0.settingsHash == DubTake.settingsHash(speech.elevenLabs.saying(line))
                           // Its take may say other words by now.
                           && same($0.text, asked.text)
                   }),
@@ -373,7 +380,10 @@ nonisolated enum NanoMadeReels {
                 case .elevenLabs: Array(source.voices.values)
                 }
                 speech = Speech(language: language, rows: stored.rows, voices: source.voices, engine: source.engine,
-                                elevenLabs: source.elevenLabs, takes: takes, versions: versions, reviews: reviews, offered: Set(offered), lineEdits: source.lineEdits,
+                                elevenLabs: source.elevenLabs,
+                                delivery: .init(context: source.options.dubContext, expressive: source.options.dubExpressive,
+                                                engine: source.engine, model: source.elevenLabs.model),
+                                takes: takes, versions: versions, reviews: reviews, offered: Set(offered), lineEdits: source.lineEdits,
                                 turns: turns, speakers: speakers)
             }
             var made = try await database.generatedVideos(projectID: projectID, renderFingerprint: fingerprint(target, source, stored))

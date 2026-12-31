@@ -22,6 +22,8 @@ extension AppStore {
         var elevenLabs: ElevenLabsSettings
         var lipSync: LipSync.Model
         var lipSyncChoices: [String: Bool]
+        var roomSound: Bool
+        var delivery: DubDelivery.Asked
         var reels: [Int64]
         var revision: Int
     }
@@ -33,7 +35,8 @@ extension AppStore {
                     transcript: nano.content.stamp, transcripts: transcriptCountsVersion,
                     templates: AssetCatalogChanges.shared.revision, elevenLabs: settings.ai.elevenLabs ?? ElevenLabsSettings(),
                     lipSync: LipSync.model(settings.ai.lipSync?.model),
-                    lipSyncChoices: nano.lipSyncChoices[video.id] ?? [:], reels: generatedVideos.map(\.id), revision: nano.madeRevision)
+                    lipSyncChoices: nano.lipSyncChoices[video.id] ?? [:], roomSound: nanoKeepsRoom(video),
+                    delivery: nanoAskedDelivery(video), reels: generatedVideos.map(\.id), revision: nano.madeRevision)
     }
 
     private func nanoClips(for targets: [LanguageTarget]) -> [LanguageTarget: [NanoClip]] {
@@ -89,13 +92,15 @@ extension AppStore {
         same.titles = key.titles
         same.clips = key.clips
         same.lipSyncChoices = key.lipSyncChoices
+        same.roomSound = key.roomSound
+        same.delivery = key.delivery
         guard same == key else { return [:] }
         let titles = nanoTitleOriginals
         return made.found.reels.filter { target, _ in
             guard made.key.clips[target] == key.clips[target] else { return false }
             guard let language = target.dubLanguage else { return true }
             let code = NanoLanguagePick.key(target)
-            return made.key.lipSyncChoices[code] == key.lipSyncChoices[code] && titles.allSatisfy {
+            return made.key.roomSound == key.roomSound && made.key.delivery == key.delivery && made.key.lipSyncChoices[code] == key.lipSyncChoices[code] && titles.allSatisfy {
                 let title = DubOverlayTranslation.key(text: $0, language: language)
                 return made.key.titles[title] == key.titles[title]
             }
@@ -113,7 +118,7 @@ extension AppStore {
     /// being edited does not change it.
     func nanoLipSyncOwed(_ key: NanoMadeKey, languages: [LanguageTarget]) -> Double? {
         guard let made = nano.made, made.key.generation == key.generation, made.key.videoID == key.videoID, made.key.clips == key.clips,
-              made.key.lipSync == key.lipSync, made.key.elevenLabs == key.elevenLabs, made.key.transcript == key.transcript, made.key.words == key.words,
+              made.key.lipSync == key.lipSync, made.key.elevenLabs == key.elevenLabs, made.key.delivery == key.delivery, made.key.transcript == key.transcript, made.key.words == key.words,
               made.key.revision == key.revision,
               made.key.profile.editing == key.profile.editing, !made.found.owed.isEmpty else { return nil }
         let owed = languages.filter(\.isDub).map { made.found.owed[$0] }
@@ -126,7 +131,7 @@ extension AppStore {
         guard let made = nano.made, made.key.generation == profileGeneration, made.key.videoID == nano.videoID,
               made.key.transcript == nano.content.stamp, made.key.words == nano.lineEdits, made.key.revision == nano.madeRevision,
               made.key.lipSync == LipSync.model(settings.ai.lipSync?.model), made.key.elevenLabs == settings.ai.elevenLabs ?? ElevenLabsSettings(),
-              made.key.profile.editing == activeProfile.editing,
+              made.key.profile.editing == activeProfile.editing, let video = nano.video, made.key.delivery == nanoAskedDelivery(video),
               let ranges = made.found.synced[.dub(language)], let clip = nano.reading(language).clips.first(where: { $0.id == passage })
         else { return false }
         return NanoMadeReels.owed([clip], synced: ranges) < 0.05

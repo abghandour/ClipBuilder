@@ -168,14 +168,16 @@ nonisolated struct ElevenLabsClient: Sendable {
         var audio: Data? { Data(base64Encoded: audio_base64) }
     }
 
-    func speakWithTimestamps(text: String, voiceID: String, model: String,
+    /// `before` and `after`: what is said around it, not said here.
+    func speakWithTimestamps(text: String, voiceID: String, model: String, before: String? = nil, after: String? = nil,
                              settings: ElevenLabsSettings) async throws -> TimestampSpeech {
         guard !voiceID.isEmpty,
               let escaped = voiceID.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else {
             throw ElevenLabsError.badRequest("Choose a voice")
         }
         let body = try JSONEncoder().encode(SpeechRequest(text: text, model_id: model,
-            voice_settings: .init(stability: settings.stability, similarity_boost: settings.similarity)))
+            voice_settings: .init(stability: settings.stability, similarity_boost: settings.similarity),
+            previous_text: before, next_text: after))
         let data = try await send(path: "/v1/text-to-speech/" + escaped + "/with-timestamps",
             query: [.init(name: "output_format", value: "mp3_44100_128")], body: body)
         return try JSONDecoder().decode(TimestampSpeech.self, from: data)
@@ -329,6 +331,8 @@ nonisolated struct ElevenLabsClient: Sendable {
         var text: String
         var model_id: String
         var voice_settings: VoiceSettings
+        var previous_text: String?
+        var next_text: String?
 
         nonisolated struct VoiceSettings: Encodable {
             var stability: Double

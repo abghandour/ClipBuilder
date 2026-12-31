@@ -75,6 +75,9 @@ extension ElevenLabsDubUsage {
             try Task.checkCancellation()
             line.voice = voices[line.speakerKey] ?? line.voice
             guard ElevenLabsVoices.isElevenLabs(line.voice) else { result.reusedLines += 1; continue }
+            // Tags nobody chose yet may ask for another voice than there is.
+            let isPending = settings.model == DubDefaults.elevenV4 && DubDelivery.isPending(line)
+            let plainSettings = settings, settings = settings.saying(line)
             if let old = cached[line.id], old.draft != true, DubTakeCutter.normalized(old.text) == DubTakeCutter.normalized(line.text),
                old.voice == line.voice, let audio = old.audio,
                DubTakeStore.hasAudio(directory.appendingPathComponent(audio)) {
@@ -83,7 +86,7 @@ extension ElevenLabsDubUsage {
             }
             let plain = try DubSynthesizer.cacheName(language: "elevenlabs", voice: DubTake.cacheVoice(line.voice, settings: settings),
                                                       rate: 1, text: line.text)
-            if line.draft != true, DubTakeStore.hasAudio(directory.appendingPathComponent(plain)) {
+            if line.draft != true, !isPending, DubTakeStore.hasAudio(directory.appendingPathComponent(plain)) {
                 result.reusedLines += 1
                 continue
             }
@@ -94,7 +97,7 @@ extension ElevenLabsDubUsage {
                     byVideo[source.videoID] = try await database.fetchDubTakes(videoID: source.videoID)
                         + database.fetchDubTakeVersions(videoID: source.videoID)
                 }
-                let take = (byVideo[source.videoID] ?? []).first {
+                let take = isPending ? nil : (byVideo[source.videoID] ?? []).first {
                     DubTakeStore.matches($0, source: source, voice: line.voice, settings: settings)
                         && (DubTakeStore.hasAudio(folder.appendingPathComponent($0.audioFile))
                             || $0.driveFileID?.isEmpty == false)
@@ -106,10 +109,16 @@ extension ElevenLabsDubUsage {
                         continue
                     }
                     // A known alignment-less row needs plain synthesis for this fragment.
+                    let alone = try DubSynthesizer.cacheName(language: "elevenlabs", voice: DubTake.cacheVoice(line.voice, settings: plainSettings),
+                                                             rate: 1, text: line.text)
+                    if line.draft != true, DubTakeStore.hasAudio(directory.appendingPathComponent(alone)) {
+                        result.reusedLines += 1
+                        continue
+                    }
                 } else {
                     let hash = try await database.dubVideoHash(source.videoID)
                     identity = DubTake.key(videoHash: hash, source: source, voice: line.voice, settings: settings)
-                    count = source.text.count
+                    count = (settings.delivery == nil ? nil : line.delivery?.tagged(source.text))?.count ?? source.text.count
                 }
             }
             if requested.insert(identity).inserted { result.characters += count }

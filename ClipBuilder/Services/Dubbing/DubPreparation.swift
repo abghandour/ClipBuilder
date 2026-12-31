@@ -162,7 +162,10 @@ nonisolated enum DubPreparation {
         let genders = Dictionary(uniqueKeysWithValues: people.map { ($0.key, DubVoiceGender.inferred(from: $0.descriptor)) })
         var prepared = try await synthesize(document: document, rows: rows, turns: turns,
                                              settings: settings, speech: speech, genders: genders, database: database,
-                                             phrases: phrases, originals: originals, log: log)
+                                             phrases: phrases, originals: originals,
+                                             expressions: { try await DubDelivery.ensure($0, names: names, ai: ai,
+                                                                                         file: DubDelivery.file(database: database.path), log: log) },
+                                             log: log)
         prepared.speakerNames = names
         prepared.speakerChoices = choices
         prepared.settings.ownSpeechClips = ownSpeechClips.isEmpty ? nil : ownSpeechClips
@@ -206,6 +209,20 @@ nonisolated enum DubPreparation {
         return result
     }
 
+    /// The lines told how to be said, with the voice and model chosen now.
+    @concurrent
+    static func directed(_ lines: [DubLine], settings: DubSettings, elevenLabs: ElevenLabsSettings? = nil,
+                         expressions: (@Sendable ([DubLine]) async throws -> DubDelivery.Stored)?,
+                         log: @escaping @Sendable (String) -> Void) async throws -> [DubLine] {
+        var asked = DubDelivery.Asked()
+        if settings.engine == .elevenLabs, settings.context == true || settings.expressive == true {
+            asked = .init(context: settings.context, expressive: settings.expressive, engine: settings.engine,
+                          model: (elevenLabs ?? SettingsStore.loadSettings().ai.elevenLabs ?? ElevenLabsSettings()).model)
+            if asked.isPlain { log("Dub: matching the conversation and expressive voices need Eleven v4; the lines are said plainly") }
+        }
+        return DubDelivery.planned(lines, asked: asked, spoken: asked.expressive ? try await expressions?(lines) ?? [:] : [:])
+    }
+
     /// A teammate's clone may be absent from this account's voice list, but its
     /// paid take is still playable. Keep that remembered voice when all of its
     /// lines can be reused; missing speech still needs an available voice.
@@ -234,6 +251,7 @@ nonisolated enum DubPreparation {
                            genders: [String: DubVoiceGender] = [:], database: Database? = nil,
                            preview: Bool = false, phrases: DubClipPhrases.Found = [:],
                            originals: [UUID: [TranscriptRow]] = [:],
+                           expressions: (@Sendable ([DubLine]) async throws -> DubDelivery.Stored)? = nil,
                            log: @escaping @Sendable (String) -> Void = { _ in }) async throws -> Prepared {
         var lines = DubPlanning.lines(document: document, rows: rows, turns: turns, settings: settings, phrases: phrases)
         lines = DubPacing.planned(lines, document: document, originals: originals)
@@ -241,6 +259,7 @@ nonisolated enum DubPreparation {
             lines = try await DubTakeStore.applyingReviews(lines, database: database)
         }
         guard !lines.isEmpty else { throw ScriptError.invalid("No translated speech in this timeline's audible clips.") }
+        lines = try await directed(lines, settings: settings, expressions: expressions, log: log)
         let installed = try await includingReusableVoices(await speech.voices(settings.language), lines: lines,
             settings: settings, genders: genders, database: database)
         if settings.engine == .siri, installed.isEmpty {
@@ -304,14 +323,19 @@ nonisolated enum DubPreparation {
         result.draft = nil
         result.pacing?.made = nil
         let take: (line: DubLine, url: URL)?
-        if let database, ElevenLabsVoices.isElevenLabs(line.voice) {
+        // Only looked for: with no tags chosen yet, no voice there is can be its own.
+        let isPending = preview && DubDelivery.isPending(line)
+        if !isPending, let database, ElevenLabsVoices.isElevenLabs(line.voice) {
             take = try await takeStore.audio(for: line, database: database, directory: directory, reuseOnly: preview)
         } else { take = nil }
         if let take { result = take.line; result.rate = 1; result.draft = nil; result.pacing?.made = nil }
         // A line with no take can still have its final audio cached (a
         // fragment spoken before takes could cut it): that is free, a draft is not.
         var isDraft = preview && ElevenLabsVoices.isElevenLabs(line.voice) && take == nil
-        if isDraft, await speech.hasFinalAudio(line.text, line.voice) { isDraft = false }
+        // The plain voice there is of a line said another way is not its voice.
+        var isPlain = !isPending && line.delivery?.style(for: DubDelivery.said(line)) == nil
+        if isDraft, !isPlain, !isPending, let database { isPlain = try await takeStore.isUncut(line, database: database) }
+        if isDraft, isPlain, await speech.hasFinalAudio(line.text, line.voice) { isDraft = false }
         let synthesize = isDraft ? speech.synthesizeDraft : speech.synthesize
         result.draft = isDraft ? true : nil
         var url: URL

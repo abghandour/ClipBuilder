@@ -489,6 +489,11 @@ extension AISettingsTests {
             AISettingsPreferences.write(preset, kind: .wizard, scopes: [.options], defaults: defaults)
             #expect(!defaults.bool(forKey: "wizard.lipSync"), "\(preset)")
         }
+        // Nor does how another profile's dubs sound stay behind.
+        let sound = ["wizard.dubRoomSound", "wizard.dubContext", "wizard.dubExpressive"]
+        for key in sound { defaults.set(true, forKey: key) }
+        AISettingsPreferences.write(["dubLanguage": .string("pt-BR"), "dubContext": .bool(true)], kind: .wizard, scopes: [.options], defaults: defaults)
+        #expect(sound.map { defaults.bool(forKey: $0) } == [false, true, false])
         // Asked for with no key saved: stored off, so a key added later does not start it.
         AISettingsPreferences.write(["lipSync": .bool(true)], kind: .wizard, scopes: [.options], defaults: defaults,
                                     lipSyncKey: { false })

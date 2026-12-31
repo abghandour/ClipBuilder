@@ -83,6 +83,8 @@ extension WizardView {
             }), from: dubLanguagesFromBinding, spoken: dubSpokenLanguages)
                 .formDependent()
             LipSyncToggleRows(isOn: $lipSync).formDependent()
+            DubRoomSoundRow(isOn: $dubRoomSound).formDependent()
+            DubDeliveryRows(context: $dubContext, expressive: $dubExpressive).formDependent()
             if removeFillerWords, lookTranscriptsAvailable, !generateDubLanguages.isEmpty {
                 FormCaption(DubLanguageChoices.fillerCutsOffNote + ".").formDependent()
             }
@@ -418,6 +420,9 @@ extension WizardView {
         if !dubs.isEmpty { audio.append(DubLanguageChoices.summary(dubs)) }
         if lookTranscriptsAvailable, removeFillerWords, !dubs.isEmpty { audio.append(DubLanguageChoices.fillerCutsOffNote) }
         if !dubs.isEmpty, lipSync { audio.append("Lip sync") }
+        if !dubs.isEmpty, dubRoomSound { audio.append("Room sound") }
+        if !dubs.isEmpty, dubContext { audio.append("Matched to the conversation") }
+        if !dubs.isEmpty, dubExpressive { audio.append("Expressive voices") }
         if lookCapabilities.audioMusic {
             audio.append(audioMode.title)
             if audioMode.useMusic {

@@ -299,6 +299,10 @@ nonisolated enum NanoRecipeSummary {
         rows.append(Row(label: "Languages", value: languagesValue(settings, spokenLanguage: spokenLanguage, projectDubs: projectDubs)))
         if let lipSyncModel, dubs(settings, spokenLanguage: spokenLanguage, projectDubs: projectDubs) {
             rows.append(Row(label: "Lip sync", value: settings["lipSync"]?.bool == true ? "On, with \(lipSyncModel.label)" : "Off"))
+            if settings["dubRoomSound"]?.bool == true { rows.append(Row(label: "Room sound", value: "Kept")) }
+            let delivery = [settings["dubContext"]?.bool == true ? "Matches the conversation" : nil,
+                            settings["dubExpressive"]?.bool == true ? "Expressive" : nil].compactMap(\.self)
+            if !delivery.isEmpty { rows.append(Row(label: "Delivery", value: delivery.joined(separator: ", "))) }
         }
         return rows
     }

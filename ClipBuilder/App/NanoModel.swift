@@ -169,6 +169,10 @@ final class NanoModel {
     var addedLanguages: [Int64: [String]] = [:]
     /// Lip sync switched for one reel's dubs, by video (NanoReelLanguages.lipSync).
     var lipSyncChoices: [Int64: [String: Bool]] = [:]
+    /// Room sound switched for one reel's dubs, by video (NanoReelLanguages.roomSound).
+    var roomSoundChoices: [Int64: Bool] = [:]
+    /// How one reel's dubs are said, by video (NanoReelLanguages.delivery).
+    var deliveryChoices: [Int64: DubDeliveryChoice] = [:]
     /// Versions already made that the user ticked to make once more.
     var makeAgain: Set<LanguageTarget> = []
     /// The language open in steps 3 and 4: a dub's code, or nil for the original.
@@ -344,6 +348,8 @@ final class NanoModel {
         skippedLanguages = [:]
         addedLanguages = [:]
         lipSyncChoices = [:]
+        roomSoundChoices = [:]
+        deliveryChoices = [:]
         makeAgain = []
         language = nil
         passageNotes = [:]

@@ -71,6 +71,9 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
     var dubLanguagesFrom: String?
     var lipSync: Bool?
     var lipSyncOff: [String]?
+    var dubRoomSound: Bool?
+    var dubContext: Bool?
+    var dubExpressive: Bool?
     var pinnedOverlayTemplate: String?
     var overlayStyle: String?
     var overlayAnimation: String?
@@ -156,7 +159,7 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
         case dubLanguage
         case dubLanguages
         case dubLanguagesFrom
-        case lipSync, lipSyncOff
+        case lipSync, lipSyncOff, dubRoomSound, dubContext, dubExpressive
         case pinnedOverlayTemplate
         case overlayStyle
         case overlayAnimation
@@ -241,6 +244,9 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
         try c.encodeIfPresent(dubLanguagesFrom, forKey: .dubLanguagesFrom)
         try c.encodeIfPresent(lipSync, forKey: .lipSync)
         try c.encodeIfPresent(lipSyncOff, forKey: .lipSyncOff)
+        try c.encodeIfPresent(dubRoomSound, forKey: .dubRoomSound)
+        try c.encodeIfPresent(dubContext, forKey: .dubContext)
+        try c.encodeIfPresent(dubExpressive, forKey: .dubExpressive)
         try c.encodeIfPresent(pinnedOverlayTemplate, forKey: .pinnedOverlayTemplate)
         try c.encodeIfPresent(overlayStyle, forKey: .overlayStyle)
         try c.encodeIfPresent(overlayAnimation, forKey: .overlayAnimation)
@@ -362,6 +368,9 @@ nonisolated extension WizardOptions {
         result.dubLanguagesFrom = dubLanguagesFrom
         result.lipSync = lipSync
         result.lipSyncOff = lipSyncOff
+        result.dubRoomSound = dubRoomSound
+        result.dubContext = dubContext
+        result.dubExpressive = dubExpressive
         result.pinnedOverlayTemplate = pinnedOverlayTemplate
         result.overlayStyle = overlayStyle
         result.overlayAnimation = overlayAnimation
@@ -485,6 +494,9 @@ nonisolated extension WizardOptions {
         result.dubLanguagesFrom = step2.dubLanguagesFrom
         result.lipSync = step2.lipSync
         result.lipSyncOff = step2.lipSyncOff
+        result.dubRoomSound = step2.dubRoomSound
+        result.dubContext = step2.dubContext
+        result.dubExpressive = step2.dubExpressive
         result.pinnedOverlayTemplate = step2.pinnedOverlayTemplate
         result.overlayStyle = step2.overlayStyle
         result.overlayAnimation = step2.overlayAnimation

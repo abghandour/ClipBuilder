@@ -15,16 +15,21 @@ extension AppStore {
 
     typealias PrepareDub = @Sendable (TimelineDocument, DubSettings, @escaping @Sendable (String) -> Void) async throws -> DubPreparation.Prepared
 
+    var elevenLabsModel: String { settings.ai.elevenLabs?.model ?? ElevenLabsSettings().model }
+    /// The voices chosen now can be told how to say a line.
+    var dubTakesDelivery: Bool { DubDelivery.isAvailable(engine: dubEngine, model: elevenLabsModel) }
+
     @discardableResult
     func dubTimeline(language: String, originalLevel: Double = 0.15, replaceOriginal: Bool = true,
-                     prepare: PrepareDub? = nil) -> UUID? {
+                     roomSound: Bool? = nil, context: Bool? = nil, expressive: Bool? = nil, prepare: PrepareDub? = nil) -> UUID? {
         guard database != nil || prepare != nil, !builder.document.videoTrack.isEmpty else { return nil }
         let document = builder.document
         let target = DubReview.Target.builder(timelineID: openTimelineID, revision: builder.revision)
         let generation = profileGeneration
         let settings = DubSettings(language: language, voices: editingDefaults.dubVoices ?? [:],
                                    originalLevel: originalLevel, replaceOriginal: replaceOriginal,
-                                   engine: dubEngine == .mac ? nil : dubEngine)
+                                   engine: dubEngine == .mac ? nil : dubEngine, roomSound: roomSound,
+                                   context: context, expressive: expressive)
         let database = database, ai = ai, words = activeProfile.dubWords ?? []
         let scenes = builder.scenes
         return jobs.start(.dub, title: "Dub timeline", project: activeProject, profileGeneration: generation,
@@ -67,11 +72,17 @@ extension AppStore {
                          speech: DubPreparation.Speech? = nil) -> UUID? {
         guard review.profileGeneration == profileGeneration else { return nil }
         let jobs = jobs
-        let database = database
+        let database = database, ai = ai
         let speech = speech ?? .forEngine(settings.engine)
         return jobs.start(.dub, title: "Update dub lines", project: activeProject, profileGeneration: profileGeneration,
                    subjectID: jobID.uuidString) { log in
             var updated = review
+            // Other words are said another way, and are the lines around the next ones.
+            let names = review.prepared.speakerNames
+            let lines = try await DubPreparation.directed(lines, settings: settings, expressions: { lines in
+                guard let database else { return [:] }
+                return try await DubDelivery.ensure(lines, names: names, ai: ai, file: DubDelivery.file(database: database.path), log: log)
+            }, log: log)
             let installed = try await DubPreparation.includingReusableVoices(await speech.voices(settings.language),
                 lines: lines, settings: settings, genders: review.prepared.speakerGenders, database: database)
             let settings = try DubPreparation.assigningVoices(lines: lines, settings: settings,

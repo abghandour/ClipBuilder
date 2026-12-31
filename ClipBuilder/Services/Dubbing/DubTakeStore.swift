@@ -64,7 +64,8 @@ actor DubTakeStore {
         async throws -> (line: DubLine, url: URL)? {
         guard ElevenLabsVoices.isElevenLabs(line.voice), let source = Self.requestSource(line),
               let voiceID = ElevenLabsVoices.voiceID(line.voice) else { return nil }
-        let settings = settings()
+        let settings = settings().saying(line)
+        let tagged = settings.delivery == nil ? nil : line.delivery?.tagged(source.text)
         let hash = try await database.dubVideoHash(source.videoID)
         let id = DubTake.key(videoHash: hash, source: source, voice: line.voice, settings: settings)
         let folder = await database.dubTakesDirectory
@@ -171,10 +172,11 @@ actor DubTakeStore {
         } else {
             guard !reuseOnly else { return nil }
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let client = try client()
-            ElevenLabsDubUsage.current?.request(characters: source.text.count)
-            let response = try await client.speakWithTimestamps(text: source.text, voiceID: voiceID,
-                                                               model: settings.model, settings: settings)
+            let client = try client(), hearsContext = settings.delivery != nil && line.delivery?.context == true
+            ElevenLabsDubUsage.current?.request(characters: (tagged ?? source.text).count)
+            let response = try await client.speakWithTimestamps(text: tagged ?? source.text, voiceID: voiceID, model: settings.model,
+                                                               before: hearsContext ? line.delivery?.before : nil,
+                                                               after: hearsContext ? line.delivery?.after : nil, settings: settings)
             guard let audio = response.audio, !audio.isEmpty else {
                 throw ScriptError.invalid("ElevenLabs returned no take audio.")
             }
@@ -185,7 +187,7 @@ actor DubTakeStore {
             guard Self.hasAudio(temporary) else { throw ScriptError.invalid("ElevenLabs returned an empty take.") }
             // Keep the original alignment when it describes the submitted text.
             // Normalized alignment can change words (e.g. numbers); unsafe cuts fall back.
-            var alignment = [response.alignment, response.normalized_alignment].compactMap { $0 }.first {
+            var alignment = [response.alignment, response.normalized_alignment].compactMap { $0 }.map { tagged == nil ? $0 : DubDelivery.untagged($0) }.first {
                 $0.isValid && DubTakeCutter.normalized($0.characters.joined()) == source.text
             }
             if again {
@@ -268,11 +270,22 @@ actor DubTakeStore {
     nonisolated static func readings(of line: DubLine, versions: [DubTake], folder: URL,
                                      settings: ElevenLabsSettings) async -> [DubTake] {
         guard ElevenLabsVoices.isElevenLabs(line.voice), let source = requestSource(line) else { return [] }
+        let settings = settings.saying(line)
         var known: Set<String?> = []
         return versions.filter {
             matches($0, source: source, voice: line.voice, settings: settings) && hasAudio(folder.appendingPathComponent($0.audioFile))
                 && known.insert($0.alignment?.reading).inserted
         }.reversed()
+    }
+
+    /// The line's voice is there but could not be cut to its part of the
+    /// words, so that part is said on its own, plainly.
+    func isUncut(_ line: DubLine, database: Database) async throws -> Bool {
+        guard let source = Self.requestSource(line), !Self.fullSpan(line, source: source) else { return false }
+        let settings = settings().saying(line), folder = await database.dubTakesDirectory
+        return try await (database.fetchDubTakes(videoID: source.videoID) + database.fetchDubTakeVersions(videoID: source.videoID)).contains {
+            Self.matches($0, source: source, voice: line.voice, settings: settings) && Self.hasAudio(folder.appendingPathComponent($0.audioFile))
+        }
     }
 
     /// Puts one of a line's own voices back in its place. Free.

@@ -41,6 +41,12 @@ struct DubInspector: View {
                     set: { mute in update { $0.replaceOriginal = mute } }))
                     .lineLimit(1)
                     .help("Silence the speech and background under the dub instead of ducking them to the original level")
+                Toggle("Keep room sound", isOn: Binding(
+                    get: { dub.keepsRoom },
+                    set: { keep in update { $0.roomSound = keep ? true : nil } }))
+                    .lineLimit(1)
+                    .disabled(!dub.replaceOriginal)
+                    .help("Take the voices out of the recording and play the rest under the dub. Heard in the exported video, not in this preview. Free, on this Mac.")
                 linesStatus
             }
         }
@@ -115,6 +121,7 @@ struct DubInspector: View {
 
     private func prepare() {
         guard let dub else { return }
-        store.dubTimeline(language: dub.language, originalLevel: dub.originalLevel, replaceOriginal: dub.replaceOriginal)
+        store.dubTimeline(language: dub.language, originalLevel: dub.originalLevel, replaceOriginal: dub.replaceOriginal,
+                          roomSound: dub.roomSound, context: dub.context, expressive: dub.expressive)
     }
 }

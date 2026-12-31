@@ -66,6 +66,23 @@ struct NanoMadeReelsTests {
         #expect(try NanoMadeReels.fingerprint(.dub("en-US"), source(), stored([row, corrected])) != made)
     }
 
+    /// Room sound makes another dub, never another original; off is as before it was there.
+    @Test func roomSoundIsAnotherDubOnly() throws {
+        #expect(try key(.dub("en-US")) { $0.options.dubRoomSound = true } != key(.dub("en-US")))
+        #expect(try key(.dub("en-US")) { $0.options.dubRoomSound = false } == key(.dub("en-US")))
+        #expect(try key(.native) { $0.options.dubRoomSound = true } == key(.native))
+    }
+
+    /// How a dub is said makes another one, only where the voice takes it.
+    @Test func deliveryIsAnotherDubOnlyWithElevenV4() throws {
+        func said(_ target: LanguageTarget, model: String, on: Bool) throws -> String {
+            try key(target) { $0.engine = .elevenLabs; $0.elevenLabs.model = model; $0.options.dubExpressive = on; $0.options.dubContext = on }
+        }
+        #expect(try said(.dub("en-US"), model: "eleven_v4", on: true) != said(.dub("en-US"), model: "eleven_v4", on: false))
+        #expect(try said(.dub("en-US"), model: "eleven_multilingual_v2", on: true) == said(.dub("en-US"), model: "eleven_multilingual_v2", on: false))
+        #expect(try said(.native, model: "eleven_v4", on: true) == said(.native, model: "eleven_v4", on: false))
+    }
+
     /// Switched off for this dub or off in the recipe: the same reel.
     @Test func lipSyncSwitchedOffIsAnotherReel() throws {
         let off = try key(.dub("en-US")) { $0.options.lipSyncOff = ["en"] }

@@ -36,7 +36,7 @@ nonisolated struct DubTake: Sendable, Equatable {
     }
 
     static func settingsHash(_ settings: ElevenLabsSettings) -> String {
-        digest([String(settings.stability), String(settings.similarity)])
+        digest([String(settings.stability), String(settings.similarity)] + [settings.delivery].compactMap(\.self))
     }
 
     static func cacheVoice(_ voice: String, settings: ElevenLabsSettings) -> String {

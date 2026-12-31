@@ -148,6 +148,11 @@ private struct NanoVoiceLine: View {
                         Text("Not translated yet. Make Voices does that first.").font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    if !line.tags.isEmpty {
+                        Label(line.tags.formatted(.list(type: .and)), systemImage: "theatermasks").font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.tail)
+                            .help("How the voice is told to say it. Never shown in captions.")
+                    }
                     if let problem = line.problem {
                         Text(NanoVoices.message(problem, speaker: line.speaker)).font(.caption).foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
@@ -265,7 +270,7 @@ struct NanoDubBar: View {
         let url = store.nanoRoughCutURL
         let shown = nano.roughCutShown && url != nil
         // The player may still hold another dub, or this one's earlier voices.
-        let isLoaded = url.map { playback.source == .init(url: $0, dub: listing?.heard ?? []) } ?? false
+        let isLoaded = url.map { playback.source == .init(url: $0, dub: listing?.heard ?? [], keepsRoom: hasVoices && store.nanoKeepsRoom(video)) } ?? false
         VStack(spacing: Theme.spaceXS) {
             HStack(spacing: Theme.spaceS) {
                 if making {

@@ -44,6 +44,12 @@ extension AppStore {
             let options = nanoOptions(nano.settings, video: video)
             look.set("lipSync", .bool(nanoSelectedLanguages(options, video: video).contains { options.lipSyncs($0.dubLanguage) }))
         }
+        if nano.roomSoundChoices[video.id] != nil { look.set("dubRoomSound", .bool(nanoKeepsRoom(video))) }
+        if nano.deliveryChoices[video.id] != nil {
+            let said = nanoDelivery(video)
+            look.set("dubContext", .bool(said.context))
+            look.set("dubExpressive", .bool(said.expressive))
+        }
         pendingNanoOpen = NanoOpenIn.Request(target: target, profileName: activeProfile.profileName, projectID: projectID,
             videoID: video.id, videoPath: video.path ?? "", videoName: video.filename,
             recipeID: nano.settings.recipeID, settings: look, passages: NanoOpenIn.passages(clips),

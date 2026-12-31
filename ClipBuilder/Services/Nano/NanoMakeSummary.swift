@@ -75,7 +75,7 @@ nonisolated enum NanoMakeSummary {
     /// The recipe in two lines: what it sets, and what it leaves off.
     static func style(_ rows: [NanoRecipeSummary.Row]) -> (on: String, off: String?) {
         // Each version says these itself; the reel is as long as its passages.
-        let rows = rows.filter { !["Title", "Languages", "Lip sync", "Length"].contains($0.label) }
+        let rows = rows.filter { !["Title", "Languages", "Lip sync", "Room sound", "Delivery", "Length"].contains($0.label) }
         let on = rows.filter { $0.value != "None" }.map { $0.label == "Layout" ? $0.value : "\($0.label): \($0.value)" }
         let off = rows.filter { $0.value == "None" }.map { $0.label.lowercased() }
         return (on.joined(separator: " · "), off.isEmpty ? nil : "Off: " + off.joined(separator: ", "))

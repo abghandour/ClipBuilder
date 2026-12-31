@@ -34,7 +34,8 @@ nonisolated enum RecipeFields {
             ("useMusic", "Music"), ("musicTrack", "Music track"), ("muteSource", "Mute source audio"),
             ("dub", "Dub"), ("dubLanguage", "Dub language"), ("miniDubLanguage", "Dub language"),
             ("dubLanguages", "Dub languages"), ("dubLanguagesFrom", "Dub languages from"),
-            ("lipSync", "Lip sync"), ("voiceOverBedLevel", "Voice-over bed level"),
+            ("lipSync", "Lip sync"), ("dubRoomSound", "Keep room sound"),
+            ("dubContext", "Match the conversation"), ("dubExpressive", "Expressive voices"), ("voiceOverBedLevel", "Voice-over bed level"),
             ("voiceOverLevel", "Video sound under voice"), ("voiceOverInclude", "Voice over in the reel"),
             ("overlayTextLanguage", "Overlay text in dubs"),
         ])

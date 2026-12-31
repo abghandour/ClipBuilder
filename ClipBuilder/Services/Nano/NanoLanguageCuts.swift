@@ -38,7 +38,12 @@ nonisolated struct NanoReelLanguages: Codable, Equatable, Sendable {
     /// Lip sync switched on or off for this reel, by `NanoLanguagePick` key;
     /// a dub that is missing follows the recipe.
     var lipSync: [String: Bool]?
-    var isEmpty: Bool { added.isEmpty && edits.allSatisfy { $0.value.isEmpty } && (lipSync ?? [:]).isEmpty }
+    /// Room sound kept or not under this reel's dubs; nil follows the recipe.
+    var roomSound: Bool?
+    /// How this reel's dubs are said; nil follows the recipe.
+    var delivery: DubDeliveryChoice?
+    var isEmpty: Bool { added.isEmpty && edits.allSatisfy { $0.value.isEmpty } && (lipSync ?? [:]).isEmpty && roomSound == nil
+        && delivery?.isEmpty != false }
 }
 
 typealias NanoLanguageEdits = [String: [UUID: NanoPassageEdit]]

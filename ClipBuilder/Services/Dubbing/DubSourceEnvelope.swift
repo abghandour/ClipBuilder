@@ -8,7 +8,8 @@ nonisolated enum DubSourceEnvelope {
     /// clip would otherwise carry that clip's original into it (review16 #6).
     static func replacesFootageBeforeAssembly(_ document: TimelineDocument) -> Bool {
         let ownSpeech = Set(document.dub?.ownSpeechClips ?? [])
-        return document.dub?.enabled == true && document.dub?.replaceOriginal == true
+        // Its room is taken from the assembled sound: muted footage has none.
+        return document.dub?.enabled == true && document.dub?.replaceOriginal == true && document.dub?.keepsRoom != true
             && document.dubLines?.isEmpty == false
             && document.videoTrack.contains { $0.bumper || keepsOwnSpeech($0, ownSpeech) }
     }
@@ -83,10 +84,18 @@ nonisolated enum DubSourceEnvelope {
     /// in the dub language (`DubSettings.ownSpeechClips`).
     static func bumpers(in document: TimelineDocument, clock: RenderClock = .identity) -> [Range<Double>] {
         let ownSpeech = Set(document.dub?.ownSpeechClips ?? [])
-        return DubFreezes.merged(document.videoTrack.filter { $0.bumper || keepsOwnSpeech($0, ownSpeech) }.compactMap {
-            let start = clock.map($0.startTime), end = clock.map($0.startTime + $0.duration, end: true)
-            return end > start ? start..<end : nil
-        })
+        func spans(_ clips: [TimelineClip]) -> [Range<Double>] {
+            DubFreezes.merged(clips.compactMap {
+                let start = clock.map($0.startTime), end = clock.map($0.startTime + $0.duration, end: true)
+                return end > start ? start..<end : nil
+            })
+        }
+        let kept = spans(document.videoTrack.filter { $0.bumper || keepsOwnSpeech($0, ownSpeech) })
+        guard document.dub?.keepsRoom == true, !kept.isEmpty else { return kept }
+        // The footage was not muted for its room: where a crossfade mixes it
+        // in, the room is heard and never its speech.
+        let dubbed = spans(document.videoTrack.filter { !$0.isCutaway && !$0.bumper && !keepsOwnSpeech($0, ownSpeech) })
+        return kept.flatMap { TimelineDocument.subtracting(dubbed, from: $0) }
     }
 
     /// Exact piecewise-linear maximum, including intersections of voices'
