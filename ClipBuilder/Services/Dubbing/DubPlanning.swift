@@ -24,7 +24,7 @@ nonisolated enum DubPlanning {
         for clip in document.videoTrack {
             guard let range = spokenRange(clip, in: document) else { continue }
             let speed = clip.speed ?? 1, sourceStart = range.lowerBound, sourceEnd = range.upperBound
-            for row in rows[clip.uid] ?? [] where row.isTranslation && row.language == settings.language {
+            for row in (rows[clip.uid] ?? []).translations(into: settings.language) {
                 let start = max(sourceStart, row.startTime), end = min(sourceEnd, row.endTime)
                 let span = row.endTime - row.startTime
                 let phrase = phrases[clip.uid]?[row.id]

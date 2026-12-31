@@ -228,6 +228,7 @@ nonisolated struct MiniWizardFlow: Sendable {
         if settings.dub, settings.dubRoomSound { audio.append("Room sound") }
         if settings.dub, settings.dubContext { audio.append("Matched to the conversation") }
         if settings.dub, settings.dubExpressive { audio.append("Expressive voices") }
+        if let speed = settings.reelSpeed { audio.append("\(ReelSpeed.label(speed)) speed") }
         var overlays: [String] = []
         if showsStrikeActions, settings.actionOverlays == true { overlays.append("Action overlays") }
         if showsStrikeActions, settings.slowIntoContact == true { overlays.append("Slow motion into contact (\(settings.resolvedSlowIntoContactStrength))") }

@@ -204,14 +204,30 @@ extension Database {
             """, [.integer(videoID)]).first?["language"]?.stringValue
     }
 
+    /// `language` in any region: bind `LanguageFamily.base`.
+    static let sameLanguagePredicate = """
+        lower(substr(language, 1, instr(replace(language, '_', '-') || '-', '-') - 1)) = ?
+        """
+
+    /// The code a set's translation into `language` is stored under: the one
+    /// it already has, so a language never gets a second version.
+    func translationCode(videoID: Int64, transcriptionKey: String, language: String) throws -> String {
+        let stored = try connection.query("""
+            SELECT DISTINCT language FROM transcripts
+            WHERE video_id = ? AND transcription_key IS ? AND is_translation = 1 AND \(Self.sameLanguagePredicate)
+            """, [.integer(videoID), .text(transcriptionKey), .text(LanguageFamily.base(language))])
+            .compactMap { $0["language"]?.stringValue }
+        return stored.isEmpty ? language : LanguageFamily.preferred(stored)
+    }
+
     /// Test translation availability without the caption query's original-language fallback.
     /// An optional interval also detects a missing section of a partial translation.
     func hasTranscriptTranslation(videoID: Int64, language: String,
                                   start: Double? = nil, end: Double? = nil) throws -> Bool {
         // A "translation" into the spoken language is not one (SameLanguageTranslations).
         if SameLanguageTranslations.isSame(language, spoken: try originalTranscriptLanguage(videoID: videoID)) { return false }
-        var sql = "SELECT 1 FROM transcripts WHERE video_id = ? AND is_translation = 1 AND language = ? AND \(Self.activeTranscriptPredicate)"
-        var values: [SQLValue] = [.integer(videoID), .text(language)]
+        var sql = "SELECT 1 FROM transcripts WHERE video_id = ? AND is_translation = 1 AND \(Self.sameLanguagePredicate) AND \(Self.activeTranscriptPredicate)"
+        var values: [SQLValue] = [.integer(videoID), .text(LanguageFamily.base(language))]
         if let start, let end {
             sql += " AND end_time > ? AND start_time < ?"
             values += [.real(start), .real(end)]
@@ -232,6 +248,11 @@ extension Database {
         if isTranslation, SameLanguageTranslations.isSame(language, spoken: try spokenLanguage(videoID: videoID, transcriptionKey: transcriptionKey)) {
             return transcriptionKey
         }
+        let language = isTranslation
+            ? try translationCode(videoID: videoID, transcriptionKey: transcriptionKey, language: language) : language
+        // A translation replaces the language in every region it was saved under.
+        let match = isTranslation ? Self.sameLanguagePredicate : "language = ?"
+        let matched = SQLValue.text(isTranslation ? LanguageFamily.base(language) : language)
         try connection.transaction {
             let key = transcriptionKey
             // A brand-new set becomes the active one on an unpinned video.
@@ -263,15 +284,15 @@ extension Database {
             // A translation line corrected by hand (it carries the machine's
             // text as its original) is kept; the new pass fills in the rest.
             let kept = isTranslation ? Set(try connection.query("""
-                SELECT start_time, end_time FROM transcripts WHERE video_id = ? AND language = ? AND is_translation = 1
+                SELECT start_time, end_time FROM transcripts WHERE video_id = ? AND \(match) AND is_translation = 1
                     AND transcription_key IS ? AND original_text IS NOT NULL
-                """, [.integer(videoID), .text(language), .text(key)]).map {
+                """, [.integer(videoID), matched, .text(key)]).map {
                     "\($0["start_time"]?.doubleValue ?? 0)|\($0["end_time"]?.doubleValue ?? 0)"
                 }) : []
             try connection.execute("""
-                DELETE FROM transcripts WHERE video_id = ? AND language = ? AND is_translation = ? AND transcription_key IS ?
+                DELETE FROM transcripts WHERE video_id = ? AND \(match) AND is_translation = ? AND transcription_key IS ?
                     AND (is_translation = 0 OR original_text IS NULL)
-                """, [.integer(videoID), .text(language), .integer(isTranslation ? 1 : 0), .text(key)])
+                """, [.integer(videoID), matched, .integer(isTranslation ? 1 : 0), .text(key)])
             let encoder = JSONEncoder()
             for segment in segments where !kept.contains("\(segment.start)|\(segment.end)") {
                 let wordsJSON = segment.words.flatMap { try? encoder.encode($0) }.flatMap { String(data: $0, encoding: .utf8) }
@@ -293,7 +314,8 @@ extension Database {
         let key = try transcriptionKey ?? activeTranscription(videoID: videoID).key
         // Translations into the set's own spoken language (left by older
         // runs) are not shown, counted or read anywhere (SameLanguageTranslations).
-        return SameLanguageTranslations.filtered(try connection.query("SELECT * FROM transcripts WHERE video_id = ? AND transcription_key IS ? ORDER BY is_translation, start_time, id",
+        // One version per language, whatever regions were saved (LanguageFamily).
+        return LanguageFamily.merged(SameLanguageTranslations.filtered(try connection.query("SELECT * FROM transcripts WHERE video_id = ? AND transcription_key IS ? ORDER BY is_translation, start_time, id",
                              [.integer(videoID), key.map(SQLValue.text) ?? .null]).map {
             TranscriptRow(id: $0["id"]?.intValue ?? 0,
                           videoID: $0["video_id"]?.intValue ?? 0,
@@ -311,7 +333,7 @@ extension Database {
                           speakerKey: $0["speaker_key"]?.stringValue,
                           transcriptionKey: $0["transcription_key"]?.stringValue,
                           transcriptionCreatedAt: $0["transcription_created_at"]?.stringValue)
-        })
+        }))
     }
 
     /// The language a set is spoken in: its first original row's.
@@ -453,14 +475,16 @@ extension Database {
             // Never a dub "translation" into the set's own spoken language.
             guard try !SameLanguageTranslations.isSame(target, spoken: spokenLanguage(videoID: videoID, transcriptionKey: transcriptionKey))
             else { return }
+            let target = try translationCode(videoID: videoID, transcriptionKey: transcriptionKey, language: target)
             for row in originals {
                 guard let text = answered[row.id] else { continue }
                 let values: [SQLValue] = [.integer(videoID), .text(transcriptionKey), .text(target),
                                          .real(row.startTime), .real(row.endTime)]
                 let existing = try connection.query("""
                     SELECT id, original_text FROM transcripts WHERE video_id = ? AND transcription_key = ?
-                        AND language = ? AND is_translation = 1 AND start_time = ? AND end_time = ?
-                    """, values)
+                        AND \(Self.sameLanguagePredicate) AND is_translation = 1 AND start_time = ? AND end_time = ?
+                    ORDER BY language = ? DESC, id
+                    """, [values[0], values[1], .text(LanguageFamily.base(target)), values[3], values[4], .text(target)])
                 // Corrected by hand in the transcript editor: never overwritten.
                 if existing.contains(where: { $0["original_text"]?.stringValue != nil }) { continue }
                 if let id = existing.first?["id"]?.intValue {
@@ -506,15 +530,12 @@ extension Database {
         let rows: [SQLRow]
         if let language, !language.isEmpty,
            try !SameLanguageTranslations.isSame(language, spoken: originalTranscriptLanguage(videoID: videoID)) {
-            rows = try connection.query("""
-                SELECT start_time, end_time, text, NULL AS words FROM transcripts
-                WHERE video_id = ? AND is_translation = 1 AND language = ? AND \(Self.activeTranscriptPredicate)
-                    AND end_time > ? AND start_time < ?
-                ORDER BY start_time
-                """, [.integer(videoID), .text(language), .real(start), .real(end)])
-            if rows.isEmpty {
+            let translated = try fetchTranscripts(videoID: videoID).translations(into: language)
+                .filter { $0.endTime > start && $0.startTime < end }
+            if translated.isEmpty {
                 return try transcriptSegments(videoID: videoID, start: start, end: end, language: nil)
             }
+            return translated.map { TranscriptSegment(start: $0.startTime, end: $0.endTime, text: $0.text, words: nil) }
         } else {
             rows = try connection.query("""
                 SELECT start_time, end_time, text, words FROM transcripts

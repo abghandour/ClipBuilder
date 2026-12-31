@@ -35,7 +35,7 @@ nonisolated enum RecipeFields {
             ("dub", "Dub"), ("dubLanguage", "Dub language"), ("miniDubLanguage", "Dub language"),
             ("dubLanguages", "Dub languages"), ("dubLanguagesFrom", "Dub languages from"),
             ("lipSync", "Lip sync"), ("dubRoomSound", "Keep room sound"),
-            ("dubContext", "Match the conversation"), ("dubExpressive", "Expressive voices"), ("voiceOverBedLevel", "Voice-over bed level"),
+            ("dubContext", "Match the conversation"), ("dubExpressive", "Expressive voices"), ("reelSpeed", "Speed"), ("voiceOverBedLevel", "Voice-over bed level"),
             ("voiceOverLevel", "Video sound under voice"), ("voiceOverInclude", "Voice over in the reel"),
             ("overlayTextLanguage", "Overlay text in dubs"),
         ])
@@ -251,9 +251,11 @@ nonisolated enum RecipeFields {
             if key == "fixedOverlayDuration" || key == "headlineDuration" { return "Whole video" }
             if key == "headlineOverlayTemplate" { return "Built-in" }
             if key == "targetDurationSeconds" { return "Automatic" }
+            if key == "reelSpeed" { return ReelSpeed.label(nil) }
             return key == "addCaptions" || key == "enableTextOverlays" ? "Automatic" : "Default"
         case .bool(let flag): return flag ? "On" : "Off"
         case .number(let number):
+            if key == "reelSpeed" { return ReelSpeed.label(number) }
             if key == "targetDurationSeconds" { return number <= 0 ? "Automatic" : "\(Int(number)) s" }
             if key == "fixedOverlayDuration" || key == "headlineDuration", number <= 0 { return "Whole video" }
             if key == "strikeImpactFreeze" || key.hasSuffix("Seconds") || key.hasSuffix("Duration") || key.hasSuffix("Start") {

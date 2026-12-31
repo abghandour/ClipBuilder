@@ -14,6 +14,8 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
     case generateImage, trackImage, report, builderAssistant
     case hookVariants
     case fightStory
+    /// A finished reel once more, a little faster.
+    case changeSpeed
     case openInEditor
     case roughCut
     case voiceClone, learnVoice
@@ -82,6 +84,7 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
         case .builderAssistant: "Builder Wizard"
         case .hookVariants: "Hook Variants"
         case .fightStory: "Fight Story"
+        case .changeSpeed: "Change Speed"
         case .techniqueAnalysis: "Technique Analysis"
         case .fightMoments: "Fight Moments"
         case .openInEditor: "Open in Editor"
@@ -102,7 +105,7 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
         case .aiFavorites: "curate"
         case .gapReport, .generateRequest: "wizard"
         case .instagramPublish, .report: "instagram"
-        case .socialExport, .dub, .generateImage, .trackImage, .builderAssistant, .hookVariants, .fightStory: "builder"
+        case .socialExport, .dub, .generateImage, .trackImage, .builderAssistant, .hookVariants, .fightStory, .changeSpeed: "builder"
         case .profileStarter, .overlayTemplate, .imageSearch, .resourceExport, .resourceImport,
              .evaluateReelModel, .publishLessons, .teamSync, .wordTimingModel: "app"
         case .criticBrief, .evaluateCritic, .postText, .openInEditor, .roughCut, .voiceOver, .talkingHead: "wizard"

@@ -277,6 +277,10 @@ struct NanoPassageCheckTests {
         #expect(NanoPassageCheck.parse(reply, items: [item], sameLanguage: false)?["k"]
             == .init(spoken: "I woke up", meaning: "Eu acordava", makesSense: false, problem: "It stops before saying when."))
         #expect(NanoPassageCheck.parse(reply, items: [item], sameLanguage: true)?["k"]?.meaning == nil)
+        let other = #"{"passages": [{"sense": true, "problem": "", "faithful": false, "differs": "He won."}]}"#
+        #expect(NanoPassageCheck.parse(other, items: [item], sameLanguage: true)?["k"]?.differs == "He won.")
+        #expect(NanoPassageCheck.prompt([item], language: "en", original: "pt", meaning: "en").contains("faithful"))
+        #expect(!NanoPassageCheck.prompt([item], language: nil, original: "pt", meaning: "en").contains("faithful"))
         #expect(NanoPassageCheck.parse(reply, items: [item, item], sameLanguage: false) == nil)
         #expect(NanoPassageCheck.parse(#"{"passages": [{"meaning": "x"}]}"#, items: [item], sameLanguage: false) == nil)
     }
@@ -301,6 +305,13 @@ struct NanoPassageCheckTests {
         bad.problem = "Why."
         #expect(NanoLanguageReading.warning(entry(), note: nil, isDub: true) == nil)
         #expect(NanoLanguageReading.warning(entry(), note: bad, isDub: true) == "Why.")
+        var other = good
+        other.differs = "He won."
+        #expect(NanoLanguageReading.warning(entry(), note: other, isDub: true)?.contains("He won.") == true)
+        #expect(good.remark == nil && bad.remark == "Why." && other.remark?.contains("He won.") == true)
+        var typed = entry()
+        typed.edited = true
+        #expect(NanoLanguageReading.warning(typed, note: other, isDub: true) == nil)
         // The original is told of a cut sentence whatever the AI thinks.
         #expect(NanoLanguageReading.warning(entry(cutsEnd: true), note: good, isDub: false) != nil)
         #expect(NanoLanguageReading.warning(entry(cutsEnd: true), note: good, isDub: true) == nil)

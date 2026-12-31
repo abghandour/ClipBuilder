@@ -54,19 +54,19 @@ extension AppStore {
     // MARK: Translate Again
 
     /// Translates the open dub's passages again, asking first when some of
-    /// their words were already paid for.
-    func nanoAskTranslateAgain() {
+    /// their words were already paid for. `passage`: only that one.
+    func nanoAskTranslateAgain(passage: UUID? = nil) {
         guard let video = nano.video, let language = nano.language, let database, nanoSaveWords(), !nanoIsChecking(language) else { return }
-        let clips = nano.reading(language).clips, edits = nano.lineEdits, generation = profileGeneration
+        let clips = nano.reading(language).clips.filter { passage == nil || $0.id == passage }, edits = nano.lineEdits, generation = profileGeneration
         let settings = settings.ai.elevenLabs ?? ElevenLabsSettings(), engine = dubEngine
         Task {
             let read = try? await NanoPassageCheck.passages(clips, video: video, language: language, edits: edits, database: database)
             guard generation == profileGeneration, nano.videoID == video.id, nano.language == language else { return }
             let lines = (read ?? []).flatMap(\.lines).filter { DubPassages.wants($0, again: true) }
             let paid = lines.filter(\.paid)
-            guard !paid.isEmpty else { nanoCheckPassages(translateAgain: true); return }
+            guard !paid.isEmpty else { nanoCheckPassages(translateAgain: true, passage: passage); return }
             let characters = paid.reduce(0) { $0 + $1.now.count }
-            nano.translateAgain = NanoTranslateAgain(language: language, lines: lines.count, paid: paid.count,
+            nano.translateAgain = NanoTranslateAgain(language: language, passage: passage, lines: lines.count, paid: paid.count,
                 credits: engine == .elevenLabs ? Int((Double(characters) * ElevenLabsDubUsage.creditsPerCharacter(settings.model)).rounded(.up)) : nil)
         }
     }
@@ -75,6 +75,8 @@ extension AppStore {
 /// What Translate Again would cost, before it runs.
 nonisolated struct NanoTranslateAgain: Equatable, Sendable {
     var language: String
+    /// The only passage asked about; nil for all of them.
+    var passage: UUID?
     var lines: Int
     var paid: Int
     /// For new voices, as long as today's; nil when the voices are free.

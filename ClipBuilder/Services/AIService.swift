@@ -374,14 +374,17 @@ actor AIService {
               timeoutForFrameCount: (@Sendable (Int) -> TimeInterval)? = nil,
               webAccess: Bool = false,
               maximumAttempts: Int? = nil,
+              thinkingBudget: Int? = nil,
               log: (@Sendable (String) -> Void)? = nil,
               waiting: (@Sendable (_ provider: String, _ timeout: TimeInterval) -> Void)? = nil) async throws -> AIResponse {
         try await call(prompt: prompt, taskKey: task.rawValue, frames: frames, video: video,
                        fallbackFrames: fallbackFrames, model: model, provider: providerOverride,
                        timeout: timeout, timeoutForFrameCount: timeoutForFrameCount, webAccess: webAccess,
-                       maximumAttempts: maximumAttempts, log: log, waiting: waiting)
+                       maximumAttempts: maximumAttempts, thinkingBudget: thinkingBudget, log: log, waiting: waiting)
     }
 
+    /// `thinkingBudget` caps Claude's thinking for this call (0: none); nil
+    /// takes the task's (`AITask.claudeThinkingBudget`).
     func call(prompt: String,
               taskKey task: String,
               frames: [AIFrame]? = nil,
@@ -393,6 +396,7 @@ actor AIService {
               timeoutForFrameCount: (@Sendable (Int) -> TimeInterval)? = nil,
               webAccess: Bool = false,
               maximumAttempts: Int? = nil,
+              thinkingBudget: Int? = nil,
               log: (@Sendable (String) -> Void)? = nil,
               waiting: (@Sendable (_ provider: String, _ timeout: TimeInterval) -> Void)? = nil) async throws -> AIResponse {
         let emit = log ?? { _ in }
@@ -451,7 +455,7 @@ actor AIService {
                                                   prompt: prompt, frames: candidateFrames, video: candidateVideo,
                                                   timeout: candidateTimeout,
                                                   webAccess: webAccess,
-                                                  thinkingBudget: AITask(rawValue: task)?.claudeThinkingBudget,
+                                                  thinkingBudget: thinkingBudget ?? AITask(rawValue: task)?.claudeThinkingBudget,
                                                   maximumRetries: maximumAttempts.map { max(0, $0 - 1) } ?? 2, emit: emit)
                 // The candidate that answered is the provenance — a
                 // prediction made before the call would misattribute

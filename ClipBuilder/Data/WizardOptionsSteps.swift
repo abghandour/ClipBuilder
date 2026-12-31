@@ -72,6 +72,7 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
     var lipSync: Bool?
     var lipSyncOff: [String]?
     var dubRoomSound: Bool?
+    var reelSpeed: Double?
     var dubContext: Bool?
     var dubExpressive: Bool?
     var pinnedOverlayTemplate: String?
@@ -159,7 +160,7 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
         case dubLanguage
         case dubLanguages
         case dubLanguagesFrom
-        case lipSync, lipSyncOff, dubRoomSound, dubContext, dubExpressive
+        case lipSync, lipSyncOff, dubRoomSound, dubContext, dubExpressive, reelSpeed
         case pinnedOverlayTemplate
         case overlayStyle
         case overlayAnimation
@@ -245,6 +246,7 @@ nonisolated struct WizardStep2Options: Codable, Sendable {
         try c.encodeIfPresent(lipSync, forKey: .lipSync)
         try c.encodeIfPresent(lipSyncOff, forKey: .lipSyncOff)
         try c.encodeIfPresent(dubRoomSound, forKey: .dubRoomSound)
+        try c.encodeIfPresent(reelSpeed, forKey: .reelSpeed)
         try c.encodeIfPresent(dubContext, forKey: .dubContext)
         try c.encodeIfPresent(dubExpressive, forKey: .dubExpressive)
         try c.encodeIfPresent(pinnedOverlayTemplate, forKey: .pinnedOverlayTemplate)
@@ -369,6 +371,7 @@ nonisolated extension WizardOptions {
         result.lipSync = lipSync
         result.lipSyncOff = lipSyncOff
         result.dubRoomSound = dubRoomSound
+        result.reelSpeed = reelSpeed
         result.dubContext = dubContext
         result.dubExpressive = dubExpressive
         result.pinnedOverlayTemplate = pinnedOverlayTemplate
@@ -495,6 +498,7 @@ nonisolated extension WizardOptions {
         result.lipSync = step2.lipSync
         result.lipSyncOff = step2.lipSyncOff
         result.dubRoomSound = step2.dubRoomSound
+        result.reelSpeed = step2.reelSpeed
         result.dubContext = step2.dubContext
         result.dubExpressive = step2.dubExpressive
         result.pinnedOverlayTemplate = step2.pinnedOverlayTemplate

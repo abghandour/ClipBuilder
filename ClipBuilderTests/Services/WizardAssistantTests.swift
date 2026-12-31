@@ -67,7 +67,7 @@ struct WizardAssistantTests {
         #expect(captionStyle?.normalize("Bold") == style.id.uuidString)
         #expect(captionStyle?.normalize("profile default") == WizardAssistant.defaultChoice)
         #expect(settings.first { $0.key == "canvas" }?.normalize("9:16 · 1080p") == "portrait1080")
-        #expect(settings.first { $0.key == "dubLanguage" }?.normalize("Portuguese (Brazil)") == "pt-BR")
+        #expect(settings.first { $0.key == "dubLanguage" }?.normalize("Portuguese") == "pt-BR")
         #expect(settings.first { $0.key == "watermarkOpacity" }?.normalize(150) == nil)
         #expect(settings.first { $0.key == "dubLanguage" }?.normalize("default") == WizardAssistant.defaultChoice)
         #expect(settings.first { $0.key == "nameTagPosition" } == nil, "tag placement is per person, not a run setting")

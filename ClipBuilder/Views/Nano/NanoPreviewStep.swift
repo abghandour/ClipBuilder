@@ -129,7 +129,8 @@ private struct NanoPreviewStill: View {
         GeometryReader { geometry in
             VStack(spacing: Theme.spaceS) {
                 let name = store.nanoLanguageName(nano.language, video: video)
-                Text("\(Text(name).fontWeight(.semibold).foregroundStyle(.primary)) · \(nano.language == nil ? "original" : "dub"), \(NanoPassagePick.clock(nano.reading(nano.language).seconds))")
+                let pieces = store.nanoSpeedPieces(nano.language, video: video)
+                Text("\(Text(name).fontWeight(.semibold).foregroundStyle(.primary)) · \(nano.language == nil ? "original" : "dub"), \(NanoPassagePick.clock(pieces.isEmpty ? nano.reading(nano.language).seconds : ReelSpeed.seconds(pieces)))")
                     .foregroundStyle(.secondary).lineLimit(1)
                 if !scope.ready {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -151,7 +152,7 @@ private struct NanoPreviewStill: View {
                     } else {
                         // Room for the chevrons, the strip with its names and the buttons.
                         picture(reel, height: max(120, min(geometry.size.height - 240, (geometry.size.width - 60) / max(aspect, 0.1))), dub: [])
-                        NanoRoughCutBar(playback: roughCut)
+                        NanoRoughCutBar(video: video, playback: roughCut)
                             // Leaving step 4 lets the player and its observers go.
                             .onDisappear { roughCut.tearDown() }
                         Text(note).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -190,7 +191,8 @@ private struct NanoPreviewStill: View {
     private func picture(_ reel: RecipeStepReel, height: Double, dub: [DubLine]) -> some View {
         let aspect = reel.options.renderSettings.aspectRatio
         if store.nano.roughCutShown, let url = store.nanoRoughCutURL {
-            NanoRoughCutPicture(source: .init(url: url, dub: dub, keepsRoom: !dub.isEmpty && store.nanoKeepsRoom(video)), playback: roughCut)
+            NanoRoughCutPicture(source: .init(url: url, dub: dub, keepsRoom: !dub.isEmpty && store.nanoKeepsRoom(video),
+                                              pieces: store.nanoSpeedPieces(store.nano.language, video: video)), playback: roughCut)
                 .frame(width: height * aspect, height: height)
                 .frame(width: max(240, height * aspect + 60))
         } else {
@@ -726,6 +728,8 @@ final class NanoRoughCutPlayback {
         var dub: [DubLine] = []
         /// The rough cut's room under the voices.
         var keepsRoom = false
+        /// Played as fast as the reel will be; empty at normal speed.
+        var pieces: [ReelSpeed.Piece] = []
     }
 
     /// Being put together; a later load or teardown makes it nobody's.
@@ -753,25 +757,25 @@ final class NanoRoughCutPlayback {
         let item: AVPlayerItem
         var tracks: NanoDubSound.Tracks?
         do {
-            if source.dub.isEmpty {
+            if source.dub.isEmpty, source.pieces.isEmpty {
                 item = AVPlayerItem(url: source.url)
                 item.audioTimePitchAlgorithm = .timeDomain
             } else {
-                let made = try await NanoDubSound.item(picture: source.url, lines: source.dub, keepsRoom: source.keepsRoom)
+                let made = try await NanoDubSound.item(picture: source.url, lines: source.dub, keepsRoom: source.keepsRoom, pieces: source.pieces)
                 item = made.item
-                tracks = made.tracks
+                tracks = source.dub.isEmpty ? nil : made.tracks
             }
         } catch {
             guard !Task.isCancelled, mine == loadID else { return }
             // Never the earlier voices under these lines.
             tearDown()
-            problem = "The dub could not be played: \(error.localizedDescription)"
+            problem = "\(source.dub.isEmpty ? "The rough cut" : "The dub") could not be played: \(error.localizedDescription)"
             return
         }
         guard !Task.isCancelled, mine == loadID else { return }
         // Play pressed while it was being made survives the old player going,
         // and so does the playhead when only a voice changed.
-        let wanted = playWhenLoaded, at = source.url == url ? time : 0
+        let wanted = playWhenLoaded, at = source.url == url ? ReelSpeed.map(ReelSpeed.unmap(time, self.source?.pieces ?? []), source.pieces) : 0
         tearDown()
         playWhenLoaded = wanted
         self.source = source
@@ -807,9 +811,10 @@ final class NanoRoughCutPlayback {
         problem = nil
         if overPicture, player != nil, tracks != nil {
             hearsDub = true
-            seek(to: line.start)
+            let pieces = source?.pieces ?? []
+            seek(to: ReelSpeed.map(line.start, pieces))
             play()
-            stopAt = line.start + line.duration
+            stopAt = ReelSpeed.map(line.start + line.duration, pieces)
             playingLineID = id
             return
         }
@@ -909,6 +914,7 @@ private struct NanoRoughCutPicture: View {
 /// plays it in the still's place), the playhead, the speed, and back to the still.
 private struct NanoRoughCutBar: View {
     @Environment(AppStore.self) private var store
+    let video: VideoRecord
     let playback: NanoRoughCutPlayback
     @AppStorage(PlaybackSpeed.key) private var speed = 1.0
 
@@ -918,6 +924,8 @@ private struct NanoRoughCutBar: View {
         let making = job?.status == .running
         let url = store.nanoRoughCutURL
         let shown = nano.roughCutShown && url != nil
+        // The player may still hold it at another speed.
+        let isLoaded = url.map { playback.source == .init(url: $0, pieces: store.nanoSpeedPieces(nil, video: video)) } ?? false
         HStack(spacing: Theme.spaceS) {
             if making {
                 ProgressView().controlSize(.small)
@@ -931,12 +939,16 @@ private struct NanoRoughCutBar: View {
             } else {
                 Button(playback.isPlaying && shown ? "Pause" : shown ? "Play" : "Play Rough Cut",
                        systemImage: playback.isPlaying && shown ? "pause.fill" : "play.fill") {
-                    if shown, playback.player != nil {
-                        playback.isPlaying ? playback.pause() : playback.play()
-                    } else if let url, playback.url == url {
+                    if shown, playback.isPlaying {
+                        playback.pause()
+                        playback.playWhenLoaded = false
+                    } else if isLoaded {
                         // Made already and loaded: back in the still's place, playing.
                         store.nano.roughCutShown = true
                         playback.play()
+                    } else if shown, !playback.isLoading {
+                        // It could not be put together: tried once more.
+                        playback.retry()
                     } else {
                         playback.playWhenLoaded = store.nanoPlayRoughCut()
                     }
@@ -956,6 +968,9 @@ private struct NanoRoughCutBar: View {
                 } else if case .failed(let message)? = job?.status {
                     Text("Could not make the rough cut: \(message)")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                }
+                if shown, let problem = playback.problem {
+                    Text(problem).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).help(problem)
                 }
             }
             if shown {

@@ -63,6 +63,10 @@ nonisolated enum AITask: String, CaseIterable, Sendable, Codable {
     /// Translates transcript or caption text. Prompts: `TranslationBatch`,
     /// `TranscriptTranslator`.
     case translate
+    /// Translates what a dub says, a passage at a time, and checks it.
+    /// Prompts: `DubPassages.prompt`, `DubClipPhrases.prompt`,
+    /// `NanoPassageCheck.prompt`, `NanoDubWords.shortenPrompt` and `lengthenPrompt`.
+    case dubTranslation = "dub_translation"
 
     // MARK: Podcast
 
@@ -169,10 +173,10 @@ nonisolated enum AITask: String, CaseIterable, Sendable, Codable {
     static let configurable: [AITask] = [
         .analysis, .people, .exchanges, .highlights, .proofread, .framing, .broll, .wizard, .critique, .research, .fightResearch, .personResearch,
         .parse, .captions, .hooks, .tagText, .overlayText, .overlayFill, .storyCard, .distill, .fightLessons, .technique, .fightMoments, .overlay, .naming, .curate, .search, .soundbites, .moodPassages, .cover, .dedupe, .trim,
-        .gap, .report, .assist, .onboard, .route,
+        .gap, .report, .assist, .onboard, .translate, .dubTranslation, .route,
     ]
     // `.imageGeneration` is not routable: it only runs through the Gemini CLI's
-    // Nano Banana extension (`AIService.generateImage`), like `.translate`.
+    // Nano Banana extension (`AIService.generateImage`).
 
     /// Human label from the catalog, falling back to the key.
     var label: String { AICatalog.taskLabels[rawValue] ?? rawValue }

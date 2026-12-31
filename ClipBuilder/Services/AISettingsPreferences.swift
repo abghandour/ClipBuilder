@@ -24,6 +24,7 @@ import Foundation
         "dubLanguagesFrom": "wizard.dubLanguagesFrom",
         "lipSync": "wizard.lipSync", "dubRoomSound": "wizard.dubRoomSound",
         "dubContext": "wizard.dubContext", "dubExpressive": "wizard.dubExpressive",
+        "reelSpeed": "wizard.reelSpeed",
         "drawnPauses": "wizard.drawnPauses",
         "removeFillerWords": "wizard.removeFillerWords",
         "strikeHighlightStyle": "wizard.strikeHighlightStyle",
@@ -108,6 +109,7 @@ import Foundation
         for key in ["fixedOverlayDuration", "targetDurationSeconds"] {
             if let length = held[key]?.number, length <= 0 { held[key] = .null }
         }
+        if let speed = held["reelSpeed"]?.number { held["reelSpeed"] = ReelSpeed.valid(speed).map(JSONSetting.number) ?? .null }
         // Read the keychain only when a recipe asks for lip sync.
         if held["lipSync"] == .bool(true), lipSyncKey() == false { held["lipSync"] = .bool(false) }
         if !pasted, let watermark = held["includeWatermark"]?.bool {
@@ -153,6 +155,9 @@ import Foundation
         for (field, key) in wizardKeys {
             if let value = defaults.object(forKey: key) { result[field] = setting(value) }
         }
+        // Normal speed is stored as no value: a pasted run's speed must not
+        // come back, and a recipe saved at Normal says so.
+        if defaults.object(forKey: "wizard.reelSpeed") == nil { result["reelSpeed"] = .null }
         // Unset is an answer for these: a snapshot or recipe that carries
         // the null clears what another profile or recipe left behind.
         for field in placementFields where result[field] == nil { result[field] = .null }
@@ -315,8 +320,8 @@ import Foundation
             }
         }
         // Paid: a preset that does not ask for lip sync turns it off, never leaves it as it was.
-        // Nor how its dubs sound, which another profile or preset may have set.
-        for field in ["lipSync", "dubRoomSound", "dubContext", "dubExpressive"]
+        // Nor how its dubs sound or how fast it plays, which another profile or preset may have set.
+        for field in ["lipSync", "dubRoomSound", "dubContext", "dubExpressive", "reelSpeed"]
         where kind == .wizard && allowed.contains(field) && result[field] == nil {
             defaults.removeObject(forKey: "wizard." + field)
         }

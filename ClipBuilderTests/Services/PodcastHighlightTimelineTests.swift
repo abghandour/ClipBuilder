@@ -15,6 +15,19 @@ struct PodcastHighlightTimelineTests {
         #expect(document.videoTrack.first?.captions == "none")
         #expect(document.soundTrack.isEmpty && document.textOverlays.isEmpty && document.imageOverlays.isEmpty && document.overlayBlocks.isEmpty)
         #expect(document.renderSettings.preset == .portrait1080)
+        #expect(document.reelSpeed == nil)
+    }
+
+    @Test func aHighlightPlaysAtTheChosenSpeed() {
+        let candidate = HighlightCandidate(sourceStart: 2, sourceEnd: 7, title: "Test", reason: "Test", score: 8, kind: .subcut, speakerKeys: [])
+        for broll in [true, false] {
+            var options = WizardOptions()
+            options.reelSpeed = 1.2
+            options.useBRoll = broll
+            let document = PodcastHighlightTimeline.build(candidate: candidate, video: Fixtures.video(), scenes: [Fixtures.scene()],
+                turns: [], roster: [], segments: [], layouts: [], settings: RenderSettings(), options: options, tagText: [:], log: { _ in })
+            #expect(document.reelSpeed == ReelSpeed(speed: 1.2))
+        }
     }
 
     @Test func recipesKeepOnlyFirstTrackAudibleAndCutawaysMuted() throws {

@@ -840,7 +840,7 @@ struct TranscriptSheet: View {
         let all = languages
         let shown = all.filter { !hiddenLanguages.contains($0) }
         guard all.count > 1 else { return "Languages" }
-        return "Languages: " + shown.map { TranscriptTranslationRows.shortLabel($0, among: all) }.joined(separator: " + ")
+        return "Languages: " + shown.map { TranscriptTranslationRows.shortLabel($0) }.joined(separator: " + ")
     }
 
     @ViewBuilder
@@ -860,7 +860,7 @@ struct TranscriptSheet: View {
                                 Image(systemName: "checkmark").font(.caption2.weight(.bold))
                                     .foregroundStyle(Color.accentColor).opacity(shown ? 1 : 0)
                                     .accessibilityHidden(true)
-                                Text(TranscriptTranslationRows.shortLabel(language, among: all))
+                                Text(TranscriptTranslationRows.shortLabel(language))
                                     .foregroundStyle(shown ? .primary : .secondary)
                                 if !language.isTranslation { Text("spoken").foregroundStyle(.secondary) }
                                 reviewBadge(language)
@@ -1328,7 +1328,7 @@ struct TranscriptSheet: View {
         var parts = [filtered ? "\(shown) of \(lines) lines" : "\(lines) lines"]
         if showsLines, let speakerFilter { parts.append("\(speakerFilter) only") }
         let all = languages
-        parts.append(all.map { TranscriptTranslationRows.shortLabel($0, among: all) + ($0.isTranslation ? "" : " spoken") }
+        parts.append(all.map { TranscriptTranslationRows.shortLabel($0) + ($0.isTranslation ? "" : " spoken") }
             .joined(separator: " · "))
         if editedCount > 0 { parts.append("\(editedCount) edited") }
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")

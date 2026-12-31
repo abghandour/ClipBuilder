@@ -86,11 +86,14 @@ nonisolated enum TranscriptReview {
     /// The stored review of `language`. The spoken language is keyed by
     /// `isTranslation == false` alone (an "en-US" original and an "en"
     /// translation never collide); the newest wins if several were stored.
-    static func stamp(for language: Language, in stamps: [Stamp]) -> Stamp? {
-        stamps.filter { language.isTranslation
-            ? $0.language.isTranslation && $0.language.code == language.code
+    /// A translation's may be under another region ("en" for "en-US"); one
+    /// that matches the text (`hash`) wins over a newer one that does not.
+    static func stamp(for language: Language, in stamps: [Stamp], hash: String? = nil) -> Stamp? {
+        let own = stamps.filter { language.isTranslation
+            ? $0.language.isTranslation && LanguageFamily.same($0.language.code, language.code)
             : !$0.language.isTranslation }
-            .max { $0.reviewedAt < $1.reviewedAt }
+        let current = own.filter { $0.contentHash == hash }
+        return (language.isTranslation && !current.isEmpty ? current : own).max { $0.reviewedAt < $1.reviewedAt }
     }
 
     static func state(hash: String?, stamp: Stamp?) -> State {
@@ -120,7 +123,7 @@ nonisolated enum TranscriptReview {
         let current = hashes(rows)
         var result: [Language: State] = [:]
         for (language, hash) in current {
-            result[language] = state(hash: hash, stamp: stamp(for: language, in: stamps))
+            result[language] = state(hash: hash, stamp: stamp(for: language, in: stamps, hash: hash))
         }
         for code in requested where !code.isEmpty {
             if resolve(code, among: Array(current.keys)) == nil {
@@ -152,7 +155,7 @@ nonisolated enum TranscriptReview {
     /// "EN reviewed · ES not reviewed", for a narrow sub-line.
     static func summary(_ states: [Language: State]) -> String {
         let all = ordered(states.keys)
-        return all.map { TranscriptTranslationRows.shortLabel($0, among: all) + " " + phrase(states[$0] ?? .notReviewed) }
+        return all.map { TranscriptTranslationRows.shortLabel($0) + " " + phrase(states[$0] ?? .notReviewed) }
             .joined(separator: " · ")
     }
 

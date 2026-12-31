@@ -89,6 +89,8 @@ extension WizardView {
                 FormCaption(DubLanguageChoices.fillerCutsOffNote + ".").formDependent()
             }
         }
+        WizardControlRow("Speed") { ReelSpeedPicker(speed: $reelSpeed) }
+        FormCaption(ReelSpeedPicker.caption)
         if lookCapabilities.audioMusic {
             FormGroupHeader("Sound & music")
             WizardControlRow("Audio") {
@@ -423,6 +425,7 @@ extension WizardView {
         if !dubs.isEmpty, dubRoomSound { audio.append("Room sound") }
         if !dubs.isEmpty, dubContext { audio.append("Matched to the conversation") }
         if !dubs.isEmpty, dubExpressive { audio.append("Expressive voices") }
+        if let speed = ReelSpeed.valid(reelSpeed) { audio.append("\(ReelSpeed.label(speed)) speed") }
         if lookCapabilities.audioMusic {
             audio.append(audioMode.title)
             if audioMode.useMusic {

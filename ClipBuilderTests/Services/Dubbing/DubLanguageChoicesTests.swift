@@ -19,7 +19,8 @@ struct DubLanguageChoicesTests {
         #expect(ElevenLabsVoices.supportedLanguages == expected)
         let choices = DubLanguageChoices.languages(voices: [], selected: "fr-CA", engine: .elevenLabs)
         #expect(choices.prefix(2) == ["pt-BR", "en-US"])
-        #expect(Set(choices) == Set(expected + ["pt-BR", "en-US", "fr-CA"]))
+        // One per language, in the spelling selected now.
+        #expect(Set(choices) == Set(expected + ["pt-BR", "en-US", "fr-CA"]).subtracting(["pt", "en", "fr"]))
         #expect(choices.count == Set(choices).count)
     }
 

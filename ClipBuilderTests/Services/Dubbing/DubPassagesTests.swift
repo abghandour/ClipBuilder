@@ -35,8 +35,38 @@ struct DubPassagesTests {
         #expect(text.contains("already translated] UFC => The white band arrives"))
         #expect(text.contains("- faixa branca => white belt") && text.contains("exactly 1 entries"))
         #expect(text.contains("Said before it (context only): antes") && text.contains("Said after it (context only): depois"))
+        #expect(!text.contains("An editor was told"))
+        let told = DubPassages.prompt([(passage, ["a"])], language: "en-US", spoken: "pt", names: [:], words: [], remark: "It is a belt.")
+        #expect(told.contains("Today the dub says: The white band arrives") && told.contains("It is a belt."))
         let goal = DubPassages.wordGoal(line("a", seconds: 4))
         #expect(goal.about >= 4 && goal.about <= goal.most)
+    }
+
+    @Test func plainFaultsAreFoundWithoutAsking() {
+        let words = [DubWord(term: "faixa branca", spokenIn: "pt", says: ["en": "white belt"])]
+        func flaws(_ text: String, _ original: String) -> Int {
+            DubPassages.flaws(text, of: line("a", original: original), language: "en-US", words: words).count
+        }
+        #expect(flaws("The white belt arrives.", "a faixa branca chega") == 0)
+        #expect(flaws("The white band arrives.", "a faixa branca chega") == 1)
+        #expect(flaws("Eu ganhei a luta", "eu ganhei a luta") == 1 && flaws("UFC Rio", "UFC Rio") == 0)
+        #expect(flaws("And then I...", "e aí eu") == 1 && flaws("And then I—", "e aí eu") == 1)
+        #expect(flaws("I lost twenty kilos.", "perdi 20 quilos") == 0 && flaws("I lost 20 kilos.", "perdi 20 quilos") == 0)
+        #expect(flaws("I lost weight.", "perdi 20 quilos") == 1)
+    }
+
+    @Test func aFaultyLineIsAskedOnceMoreAndOnlyKeptWhenBetter() async throws {
+        let passage = DubPassages.Passage(lines: [line("a", original: "perdi 20 quilos"), line("b", original: "e ganhei")])
+        for (second, kept) in [("I lost twenty kilos.", "I lost twenty kilos."), ("I lost a lot.", "I lost weight.")] {
+            let stub = CaptionTranslationStub()
+            let ai = stub.service { call, _ in
+                call == 0 ? #"{"texts": ["I lost weight.", "And I won."]}"# : #"{"texts": ["\#(second)"]}"#
+            }
+            let edits = try await DubPassages.translate([passage], language: "en", spoken: "pt", words: [], again: false, ai: ai, log: { _ in })
+            #expect(edits["a"]?.text == kept && edits["b"]?.text == "And I won.")
+            let calls = stub.calls().map { $0.texts.joined(separator: "\n") }
+            #expect(calls.count == 2 && calls[1].contains("does not say the number 20") && calls[1].contains("=> And I won."))
+        }
     }
 
     @Test func passagesStayWholeUpToOneCall() {

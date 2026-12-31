@@ -375,8 +375,8 @@ nonisolated enum AICatalog {
         "report": "AI Report",
         "assist": "Page Assistant",
         "onboard": "Profile starter",
-        // Not in Settings → AI's routing list; the Mini wizard's gear sets it.
-        "translate": "Caption translation",
+        "translate": "Translation",
+        "dub_translation": "Dub translation",
     ]
 
     static let taskDefaults: [String: String] = [
@@ -418,6 +418,8 @@ nonisolated enum AICatalog {
         "report": "claude",
         "assist": "claude",
         "onboard": "claude",
+        "translate": "claude",
+        "dub_translation": "claude",
     ]
 
     /// The smart dispatcher's preferred chains: best first, each a
@@ -652,12 +654,23 @@ nonisolated enum AICatalog {
                     ("antigravity", "gemini-3.1-pro-high"),
                     ("codex", "gpt-6-astra"),
                     ("gemini", "gemini-3.1-pro-preview")],
+        // Captions and transcripts: many short texts, so a small model.
+        "translate": [("claude", "claude-haiku-4-5-20251001"),
+                      ("antigravity", "gemini-3.8-flash-low"),
+                      ("codex", "gpt-5.6-luna"),
+                      ("gemini", "gemini-3.8-flash")],
+        // What people hear. On 26 real passages Sonnet made a third of
+        // Haiku's mistakes, in 5 s (docs/Fast-Translation-Plan.md).
+        "dub_translation": [("claude", "claude-sonnet-5-5"),
+                            ("antigravity", "gemini-3.8-flash-medium"),
+                            ("codex", "gpt-5.6-sol"),
+                            ("gemini", "gemini-3.8-flash")],
     ]
 
     /// Tasks that take the catalog's model for their provider when the user
     /// (or the team) has chosen none, instead of the provider's own default:
     /// a small default model fails at these outright. A chosen model still wins.
-    static let recommendedWhenUnset: Set<String> = ["route", "technique", "fight_moments", "mood_passages"]
+    static let recommendedWhenUnset: Set<String> = ["route", "technique", "fight_moments", "mood_passages", "dub_translation"]
 
     /// The model a task runs on with `provider` when none is chosen for the
     /// task; nil means the provider's own model applies.

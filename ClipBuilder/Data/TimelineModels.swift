@@ -64,6 +64,9 @@ nonisolated struct TimelineDocument: Codable, Sendable, Equatable {
     /// "wizard": music mixed like the Wizard (fixed gain, 2 s fade, no
     /// ducking, no bumper cut); nil uses the Builder's music track.
     var musicMix: String?
+    /// The finished reel plays faster; nil is normal speed. Every time in
+    /// this document stays at normal speed (`ReelSpeed`).
+    var reelSpeed: ReelSpeed?
 
     /// The Wizard's music mix value for `musicMix`.
     static let wizardMusicMix = "wizard"
@@ -129,6 +132,7 @@ nonisolated struct TimelineDocument: Codable, Sendable, Equatable {
         case brandLayerStage = "brand_layer_stage"
         case framingCamera = "framing_camera"
         case musicMix = "music_mix"
+        case reelSpeed = "reel_speed"
     }
 
     init() {}
@@ -174,6 +178,7 @@ nonisolated struct TimelineDocument: Codable, Sendable, Equatable {
         brandLayerStage = try container.decodeIfPresent(String.self, forKey: .brandLayerStage)
         framingCamera = try container.decodeIfPresent(String.self, forKey: .framingCamera)
         musicMix = try container.decodeIfPresent(String.self, forKey: .musicMix)
+        reelSpeed = try container.decodeIfPresent(ReelSpeed.self, forKey: .reelSpeed)
         slowMotion?.lanes?.restoreIDs()
         slowMotion?.appliedLanes?.restoreIDs()
         if let lanes = slowMotion?.appliedLanes { lanes.restoreIDs(in: &self) }

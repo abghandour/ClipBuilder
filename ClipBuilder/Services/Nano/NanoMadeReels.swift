@@ -249,8 +249,8 @@ nonisolated enum NanoMadeReels {
     /// The dub would say the same line today, in the voice its speaker has now.
     static func isCurrent(_ line: DubLine, _ speech: Speech) -> Bool {
         guard let source = line.takeSource else { return false }
-        return speech.rows.contains {
-            $0.isTranslation && $0.language == source.language && ($0.transcriptionKey ?? "") == source.transcriptionKey
+        return speech.rows.translations(into: source.language).contains {
+            ($0.transcriptionKey ?? "") == source.transcriptionKey
                 && abs($0.startTime - source.rowStart) < 0.02 && abs($0.endTime - source.rowEnd) < 0.02
                 && isCurrent(line, source: source, row: $0, speech)
         }
@@ -307,7 +307,9 @@ nonisolated enum NanoMadeReels {
     }
 
     static func speechIsCurrent(_ document: TimelineDocument, _ speech: Speech) -> Bool {
-        guard let dub = document.dub, dub.enabled, LanguageTarget.sameCode(dub.language, speech.language),
+        // The exact code: voices are made, and paid for, per region.
+        func code(_ language: String) -> String { language.replacingOccurrences(of: "_", with: "-").lowercased() }
+        guard let dub = document.dub, dub.enabled, code(dub.language) == code(speech.language),
               let lines = document.dubLines, !lines.isEmpty else { return false }
         return lines.allSatisfy { isCurrent($0, speech) }
     }

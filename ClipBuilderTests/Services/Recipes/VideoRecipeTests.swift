@@ -107,6 +107,21 @@ struct VideoRecipeTests {
         #expect(reverted["targetDurationSeconds"] == .number(45))
     }
 
+    @Test("A recipe saved at Normal speed puts a faster one back, and shows it as a change")
+    func normalSpeedIsAnAnswer() {
+        let saved = VideoRecipes.recipeFields(["reelSpeed": .null, "useMusic": .bool(true)])
+        #expect(saved["reelSpeed"] == .null)
+        let recipe = Self.recipe(settings: saved)
+        let current: [String: JSONSetting] = ["reelSpeed": .number(1.2), "useMusic": .bool(true)]
+        let rows = RecipeDiff.rows(recipe: recipe, current: current)
+        #expect(rows.map(\.key) == ["reelSpeed"])
+        #expect(RecipeFields.display(rows.first?.recipe, key: "reelSpeed") == "Normal")
+        #expect(RecipeFields.display(rows.first?.current, key: "reelSpeed") == "1.2×")
+        #expect(VideoRecipes.applied(recipe, over: current)["reelSpeed"] == .null)
+        // Older recipes do not name a speed: at Normal nothing has changed.
+        #expect(RecipeDiff.rows(recipe: recipe, current: ["useMusic": .bool(true)]).isEmpty)
+    }
+
     @Test("Loading a recipe flags only the replaced settings that were set by hand")
     func loadingByHand() {
         let incoming = Self.recipe(settings: [

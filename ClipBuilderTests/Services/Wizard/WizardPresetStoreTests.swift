@@ -78,7 +78,9 @@ struct WizardPresetStoreTests {
             defaults.set("previous", forKey: key)
         }
         WizardMemory.apply(["formatPreset": .string("custom")], profileName: "Test", defaults: defaults)
-        for field in cleared.keys {
+        // Except the speed: a preset that does not name one plays at normal speed.
+        #expect(cleared["reelSpeed"] == .null && defaults.object(forKey: "wizard.reelSpeed") == nil)
+        for field in cleared.keys where field != "reelSpeed" {
             let key = try #require(AISettingsPreferences.wizardKeys[field])
             #expect(defaults.string(forKey: key) == "previous", "absent \(field) leaves the choice alone")
         }

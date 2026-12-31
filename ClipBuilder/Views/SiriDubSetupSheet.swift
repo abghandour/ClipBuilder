@@ -81,7 +81,7 @@ struct SiriDubSetupSheet: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
             HStack {
-                Text("System voice ⓘ → \(DubLanguageChoices.name(language)) → Voice → search “Siri” → download.")
+                Text("System voice ⓘ → \(DubLanguageChoices.regionName(language)) → Voice → search “Siri” → download.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Open Spoken Content") { NSWorkspace.shared.open(SiriDubVoices.spokenContentSettingsURL) }

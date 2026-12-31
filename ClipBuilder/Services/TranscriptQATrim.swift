@@ -170,17 +170,16 @@ nonisolated enum TranscriptQATrim {
     }
 
     static func translationLanguage(available: [String], selected: String?, preferred: String?) -> String? {
-        if let selected, available.contains(selected) { return selected }
-        if let preferred, available.contains(preferred) { return preferred }
+        if let selected, let match = available.first(where: { LanguageFamily.same($0, selected) }) { return match }
+        if let preferred, let match = available.first(where: { LanguageFamily.same($0, preferred) }) { return match }
         return available.first
     }
 
     /// Each translation belongs to just one original line. Exact ranges win,
     /// then greatest positive overlap; ties keep the first line in transcript order.
     static func translations(for lines: [Line], rows: [TranscriptRow], language: String) -> [Int: String] {
-        let rows = rows.filter {
-            $0.isTranslation && $0.language == language
-                && $0.startTime.isFinite && $0.endTime.isFinite && $0.endTime > $0.startTime
+        let rows = rows.translations(into: language).filter {
+            $0.startTime.isFinite && $0.endTime.isFinite && $0.endTime > $0.startTime
         }.sorted {
             if $0.startTime != $1.startTime { return $0.startTime < $1.startTime }
             if $0.endTime != $1.endTime { return $0.endTime < $1.endTime }

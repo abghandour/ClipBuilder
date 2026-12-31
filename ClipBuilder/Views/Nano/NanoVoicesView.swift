@@ -76,7 +76,7 @@ struct NanoVoicesList: View {
                 Button("Stop") { store.jobs.cancel(job.id) }.controlSize(.small).fixedSize()
             } else if store.nanoIsChecking(language) {
                 ProgressView().controlSize(.small)
-                Text("Translating…").font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                Text("Preparing the words…").font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
             } else if let listing, listing.missing > 0 {
                 let some = listing.missing < listing.lines.count
                 let title = some ? "Make \(listing.missing) Voice\(listing.missing == 1 ? "" : "s")" : "Make Voices"
@@ -166,7 +166,7 @@ private struct NanoVoiceLine: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: Theme.spaceXS) {
-                Text(NanoPassagePick.clock(line.start)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                Text(NanoPassagePick.clock(ReelSpeed.map(line.start, store.nanoSpeedPieces(language, video: video)))).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 Group {
                     if busy {
                         ProgressView().controlSize(.mini).accessibilityLabel("Saying it again")
@@ -270,7 +270,10 @@ struct NanoDubBar: View {
         let url = store.nanoRoughCutURL
         let shown = nano.roughCutShown && url != nil
         // The player may still hold another dub, or this one's earlier voices.
-        let isLoaded = url.map { playback.source == .init(url: $0, dub: listing?.heard ?? [], keepsRoom: hasVoices && store.nanoKeepsRoom(video)) } ?? false
+        let isLoaded = url.map {
+            playback.source == .init(url: $0, dub: listing?.heard ?? [], keepsRoom: hasVoices && store.nanoKeepsRoom(video),
+                                     pieces: store.nanoSpeedPieces(language, video: video))
+        } ?? false
         VStack(spacing: Theme.spaceXS) {
             HStack(spacing: Theme.spaceS) {
                 if making {

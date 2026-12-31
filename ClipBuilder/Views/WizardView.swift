@@ -79,6 +79,7 @@ struct WizardView: View {
     @AppStorage("wizard.dubRoomSound") var dubRoomSound = false
     @AppStorage("wizard.dubContext") var dubContext = false
     @AppStorage("wizard.dubExpressive") var dubExpressive = false
+    @AppStorage("wizard.reelSpeed") var reelSpeed: Double?
     @AppStorage(WizardDefaults.workflowKey) var reviewWorkflowRaw = WizardWorkflow.automatic.rawValue
     @AppStorage("wizard.musicTrack") var musicTrackRaw = ""
     @AppStorage("wizard.overlayStyle") var overlayStyleRaw = ""
@@ -1954,6 +1955,7 @@ struct WizardView: View {
         options.dubRoomSound = !dubs.isEmpty && dubRoomSound ? true : nil
         options.dubContext = !dubs.isEmpty && dubContext ? true : nil
         options.dubExpressive = !dubs.isEmpty && dubExpressive ? true : nil
+        options.reelSpeed = ReelSpeed.valid(reelSpeed)
         options.workflow = reviewWorkflow
         options.projectID = store.activeProjectID
         options.musicTrack = musicTrackRaw.isEmpty ? nil : musicTrackRaw

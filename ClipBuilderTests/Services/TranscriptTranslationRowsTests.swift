@@ -72,12 +72,11 @@ struct TranscriptTranslationRowsTests {
         #expect(rows[0].text == "hello" && rows[0].originalText == nil)
     }
 
-    @Test func shortLabelsAddTheRegionOnlyWhenTwoLanguagesShareACode() {
+    @Test func shortLabelsNeverShowARegion() {
         let spoken = TranscriptTranslationRows.Language(code: "pt", isTranslation: false)
         let english = TranscriptTranslationRows.Language(code: "en-US", isTranslation: true)
         let brazil = TranscriptTranslationRows.Language(code: "pt-BR", isTranslation: true)
         let all = [spoken, english, brazil]
-        #expect(all.map { TranscriptTranslationRows.shortLabel($0, among: all) } == ["PT", "EN", "PT-BR"])
-        #expect(TranscriptTranslationRows.shortLabel(brazil, among: [brazil, english]) == "PT")
+        #expect(all.map(TranscriptTranslationRows.shortLabel) == ["PT", "EN", "PT"])
     }
 }

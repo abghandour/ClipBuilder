@@ -265,7 +265,8 @@ struct NanoCheckRow: View {
         HStack(spacing: Theme.spaceS) {
             if store.nanoIsChecking(language) {
                 ProgressView().controlSize(.mini)
-                Text(language == nil ? "Checking what each passage says…" : "Translating and checking each passage…").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                Text(nano.translatingPassages[NanoModel.languageKey(language)]?.isEmpty == false
+                     ? "Translating each passage…" : "Checking that each passage makes sense…").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
             } else {
                 Group {
@@ -353,7 +354,10 @@ struct NanoDubPassages: View {
         let selected = nano.selectedClipID == entry.id
         let lines = lines(passage)
         let draft = nano.wordsDraft.flatMap { $0.passage == entry.id && $0.language == language ? $0 : nil }
-        let checking = store.nanoIsChecking(language) && nano.checkingPassages[NanoModel.languageKey(language)]?.contains(entry.id) == true
+        let code = NanoModel.languageKey(language), running = store.nanoIsChecking(language)
+        // Its words are on their way; the check itself leaves them readable.
+        let checking = running && nano.translatingPassages[code]?.contains(entry.id) == true
+        let judging = running && !checking && nano.checkingPassages[code]?.contains(entry.id) == true
         let shortening = store.nanoIsShortening(entry.id, language: language)
         VStack(alignment: .leading, spacing: Theme.spaceXS) {
             HStack(spacing: Theme.spaceS) {
@@ -364,7 +368,9 @@ struct NanoDubPassages: View {
                 Text(length(passage)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 Spacer(minLength: 0)
                 if passage.state != .leftOut {
-                    if warning != nil {
+                    if judging {
+                        ProgressView().controlSize(.mini).help("Checking that it makes sense by itself").accessibilityLabel("Checking")
+                    } else if warning != nil {
                         Label("Look at this", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                             .font(.caption).lineLimit(1).fixedSize()
                     } else if note != nil {
@@ -400,7 +406,18 @@ struct NanoDubPassages: View {
                     }
                 }
                 if let warning {
-                    Text(warning).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: Theme.spaceS) {
+                        Text(warning).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        // New words help when the words are what is wrong, and not when the user wrote them.
+                        if note?.remark != nil, !passage.originalChanged, draft == nil, lines.contains(where: { $0.edit?.isTyped != true }) {
+                            Spacer(minLength: 0)
+                            Button { store.nanoAskTranslateAgain(passage: entry.id) } label: {
+                                Label("Translate Again", systemImage: "sparkles").lineLimit(1).fixedSize()
+                            }
+                            .controlSize(.small).disabled(running || shortening)
+                            .help("Let the AI translate only this passage again, told what is wrong with it. Words you typed stay. It asks first when a line was already paid for.")
+                        }
+                    }
                 }
                 if draft == nil, !lines.isEmpty {
                     let used = store.dubWordsUsed(lines, language: language, video: video)
@@ -579,6 +596,7 @@ struct NanoDubFooter: View {
     let video: VideoRecord
     let language: String
     @State private var editingWords = false
+    @State private var choosingModel = false
 
     var body: some View {
         let name = DubLanguageChoices.languageName(language), original = store.nanoLanguageName(nil, video: video)
@@ -590,17 +608,25 @@ struct NanoDubFooter: View {
             Button("Dub Words…") { if store.nanoSaveWords() { editingWords = true } }
                 .lineLimit(1).fixedSize()
                 .help("How your sport's terms and names are said in \(name)")
-            Button { store.nanoAskTranslateAgain() } label: {
-                Label("Translate Again", systemImage: "sparkles").lineLimit(1).fixedSize()
+            Menu {
+                Button("AI Model…", systemImage: "gearshape") { choosingModel = true }
+            } label: {
+                Label("Translate Again", systemImage: "sparkles").lineLimit(1)
+            } primaryAction: {
+                store.nanoAskTranslateAgain()
             }
+            .menuStyle(.button).fixedSize()
             .disabled(store.nanoIsChecking(language))
+            .background {
+                Color.clear.popover(isPresented: $choosingModel, arrowEdge: .bottom) { MiniModelPanel(tasks: [AITask.dubTranslation.rawValue]) }
+            }
             .help("Let the AI translate these passages again, with your Dub Words. Words you typed stay. It asks first when a line was already paid for.")
         }
         .controlSize(.small)
         .sheet(isPresented: $editingWords) { DubWordsSheet(video: video) }
         .alert("Translate Again?", isPresented: Binding(get: { store.nano.translateAgain?.language == language },
-                                                        set: { if !$0 { store.nano.translateAgain = nil } }), presenting: store.nano.translateAgain) { _ in
-            Button("Translate Again") { store.nanoCheckPassages(translateAgain: true) }
+                                                        set: { if !$0 { store.nano.translateAgain = nil } }), presenting: store.nano.translateAgain) { asked in
+            Button("Translate Again") { store.nanoCheckPassages(translateAgain: true, passage: asked.passage) }
             Button("Cancel", role: .cancel) {}
         } message: { Text($0.message) }
     }

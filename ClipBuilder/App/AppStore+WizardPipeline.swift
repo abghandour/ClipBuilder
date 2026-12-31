@@ -536,6 +536,7 @@ extension AppStore {
         step2.dubRoomSound = step2.dubLanguage != nil && defaults.bool(forKey: "wizard.dubRoomSound") ? true : nil
         step2.dubContext = step2.dubLanguage != nil && defaults.bool(forKey: "wizard.dubContext") ? true : nil
         step2.dubExpressive = step2.dubLanguage != nil && defaults.bool(forKey: "wizard.dubExpressive") ? true : nil
+        step2.reelSpeed = ReelSpeed.valid(defaults.object(forKey: "wizard.reelSpeed") as? Double)
         step2.useBRoll = defaults.object(forKey: "wizard.useBRoll") == nil || defaults.bool(forKey: "wizard.useBRoll")
         step2.brollInstructions = defaults.string(forKey: "wizard.brollInstructions") ?? ""
         var options = WizardOptions.merge(step1: step1, step2: step2, base: base)

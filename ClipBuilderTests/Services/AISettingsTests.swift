@@ -494,6 +494,17 @@ extension AISettingsTests {
         for key in sound { defaults.set(true, forKey: key) }
         AISettingsPreferences.write(["dubLanguage": .string("pt-BR"), "dubContext": .bool(true)], kind: .wizard, scopes: [.options], defaults: defaults)
         #expect(sound.map { defaults.bool(forKey: $0) } == [false, true, false])
+        // Or how fast it plays.
+        AISettingsPreferences.write(["reelSpeed": .number(1.15)], kind: .wizard, scopes: [.options], defaults: defaults)
+        #expect(defaults.object(forKey: "wizard.reelSpeed") as? Double == 1.15)
+        AISettingsPreferences.write(["dubLanguage": .string("pt-BR")], kind: .wizard, scopes: [.options], defaults: defaults)
+        #expect(defaults.object(forKey: "wizard.reelSpeed") == nil)
+        // Set back to Normal after a paste: the pasted speed does not return.
+        AISettingsPreferences.write(["reelSpeed": .number(1.15)], kind: .wizard, scopes: [.options], defaults: defaults, recordSnapshot: true)
+        let brand = BrandProfile(name: "Speed")
+        #expect(AISettingsPreferences.wizard(defaults: defaults, profile: brand)["reelSpeed"] == .number(1.15))
+        defaults.removeObject(forKey: "wizard.reelSpeed")
+        #expect(AISettingsPreferences.wizard(defaults: defaults, profile: brand)["reelSpeed"] == .null)
         // Asked for with no key saved: stored off, so a key added later does not start it.
         AISettingsPreferences.write(["lipSync": .bool(true)], kind: .wizard, scopes: [.options], defaults: defaults,
                                     lipSyncKey: { false })

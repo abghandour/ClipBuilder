@@ -28,6 +28,7 @@ enum PodcastHighlightTimeline {
             hasBRoll: !cuts.isEmpty && options.requestsBRollBreaks,
             brollCuts: cuts, scenes: scenes, people: people, tagText: tagText,
             captionStyle: profile.renderCaptionStyle(id: options.captionStyleID), profile: profile, imageAspects: imageAspects)
+        builder.document.reelSpeed = ReelSpeed.valid(options.reelSpeed).map { ReelSpeed(speed: $0) }
         if builder.document.videoTrack.contains(where: { $0.framingPlan?.isComposed == true }) { return builder.document }
         guard options.useBRoll else { log("B-roll off"); return builder.document }
         guard !keepsVIP else { log("B-roll: VIP focus keeps the VIP on screen."); return builder.document }

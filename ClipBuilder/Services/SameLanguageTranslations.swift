@@ -11,8 +11,7 @@ nonisolated enum SameLanguageTranslations {
     /// ("pt-BR" for "pt", "en_US" for "en-GB"), case-insensitively. An
     /// empty code on either side is unknown, never the same.
     static func isSame(_ translation: String, spoken: String?) -> Bool {
-        let a = base(translation), b = base(spoken ?? "")
-        return !a.isEmpty && a == b
+        LanguageFamily.same(translation, spoken ?? "")
     }
 
     /// Rows of transcript sets without the translations into each set's
@@ -32,11 +31,5 @@ nonisolated enum SameLanguageTranslations {
     /// `translations` without the spoken language's own variants, in order.
     static func translationLanguages(_ translations: [String], spoken: String?) -> [String] {
         translations.filter { !isSame($0, spoken: spoken) }
-    }
-
-    private static func base(_ code: String) -> String {
-        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "_", with: "-")
-        guard !trimmed.isEmpty else { return "" }
-        return ProjectLanguageResolver.languageCode(trimmed).lowercased()
     }
 }

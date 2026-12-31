@@ -43,16 +43,13 @@ nonisolated enum VideoLanguage {
     static let common = ["en-US", "pt-BR", "es-ES", "es-MX", "fr-FR", "de-DE", "it-IT", "ja-JP", "ko-KR",
                          "zh-CN", "ar-SA", "ru-RU", "hi-IN", "nl-NL", "tr-TR", "pl-PL"]
 
-    /// English and Brazilian Portuguese first, then the rest by name. The
+    /// One per language, English and Portuguese first, then the rest by name. The
     /// project's spoken languages and the current value are always offered.
     static func choices(including current: String? = nil, project: [String] = []) -> [String] {
-        let first = ["en-US", "pt-BR"]
-        var seen = Set(first.map { $0.lowercased() })
-        let rest = (common + project + [current ?? ""])
-            .map { $0.replacingOccurrences(of: "_", with: "-") }
-            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+        let codes = LanguageFamily.onePerLanguage(common + project + [current ?? ""], keeping: [current ?? ""] + project)
+        // `common` starts with English and Portuguese.
+        return Array(codes.prefix(2)) + codes.dropFirst(2)
             .sorted { name($0).localizedStandardCompare(name($1)) == .orderedAscending }
-        return first + rest
     }
 
     /// "EN" for en-US, "PT" for pt-BR; nil when no language is known.
@@ -62,7 +59,8 @@ nonisolated enum VideoLanguage {
         return code.uppercased()
     }
 
+    /// "Portuguese", never "Portuguese (Brazil)": one version per language.
     static func name(_ locale: String) -> String {
-        Locale.current.localizedString(forIdentifier: locale) ?? locale
+        DubLanguageChoices.languageName(locale)
     }
 }

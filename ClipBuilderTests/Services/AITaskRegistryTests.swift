@@ -22,6 +22,12 @@ struct AITaskRegistryTests {
         for key in AICatalog.recommendedChains.keys { #expect(known.contains(key), Comment(rawValue: key)) }
     }
 
+    @Test func dubsAreTranslatedByTheirOwnModel() {
+        #expect(AITask.configurable.contains(.translate) && AITask.configurable.contains(.dubTranslation))
+        #expect(AICatalog.unsetModel(task: "dub_translation", provider: "claude") == AICatalog.topRecommended(task: "dub_translation").model)
+        #expect(AICatalog.unsetModel(task: "translate", provider: "claude") == nil)
+    }
+
     @Test func cameraFocusHasItsOwnRouteWithTheHighlightsChain() {
         #expect(AITask.framing.rawValue == "framing")
         #expect(AITask.framing.label == "Camera focus choice")

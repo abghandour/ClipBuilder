@@ -699,8 +699,8 @@ private struct GeneralSettingsTab: View {
                     .foregroundStyle(.secondary)
                 Picker("Translate captions automatically", selection: store.editingBinding(\.podcast.autoTranslateLanguage)) {
                     Text("Off").tag("")
-                    Text("Português (Brasil)").tag("pt-BR")
-                    Text("English (United States)").tag("en-US")
+                    Text("Português").tag("pt-BR")
+                    Text("English").tag("en-US")
                 }
                 .help("Translate each new transcript to this language on the Mac in the background, so the SRT and translated captions are ready without adding it by hand in the transcript editor")
                 Toggle("Warn before Generate uses unreviewed transcripts",

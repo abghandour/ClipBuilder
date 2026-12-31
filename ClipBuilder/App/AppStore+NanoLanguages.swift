@@ -86,6 +86,30 @@ extension AppStore {
         nanoSaveDraft()
     }
 
+    /// How fast this reel plays, the recipe's where it has no own; nil is normal.
+    func nanoSpeed(_ video: VideoRecord) -> Double? {
+        ReelSpeed.valid(nano.speedChoices[video.id] ?? nano.settings.fields["reelSpeed"]?.number)
+    }
+
+    /// Step 4's Speed menu: for every version of this reel; the recipe stays as it is.
+    func nanoSetSpeed(_ speed: Double?, video: VideoRecord) {
+        guard nano.draftKey?.videoID == video.id else { return }
+        let recipe = ReelSpeed.valid(nano.settings.fields["reelSpeed"]?.number)
+        nano.speedChoices[video.id] = speed == recipe ? nil : speed ?? 1
+        nanoSaveDraft()
+    }
+
+    /// How fast each part of a version plays, as its voices are known now;
+    /// empty at normal speed.
+    func nanoSpeedPieces(_ language: String?, video: VideoRecord) -> [ReelSpeed.Piece] {
+        guard let speed = nanoSpeed(video) else { return [] }
+        let clips = nano.reading(language).clips
+        var cuts: [Double] = [], length = 0.0
+        for clip in clips { length += clip.duration; cuts.append(length) }
+        return ReelSpeed.pieces(duration: length, speed: speed,
+                                lines: language.flatMap { nanoShownVoices($0, video: video) }?.heard ?? [], cuts: cuts)
+    }
+
     /// A version's tick in step 4. One already made is ticked to make it once more.
     func nanoTick(_ target: LanguageTarget, video: VideoRecord, made: Bool) {
         guard made else { nanoToggleLanguage(target, video: video); return }
@@ -248,15 +272,19 @@ extension AppStore {
     /// Asks the AI about the open language's unchecked passages, as one
     /// background job; the answers are remembered, so the same passages are
     /// never asked about twice. `again` asks about all of them. A dub's lines
-    /// are translated first (`DubPassages`); `translateAgain` also those that have words.
-    func nanoCheckPassages(again: Bool = false, translateAgain: Bool = false) {
+    /// are translated first (`DubPassages`); `translateAgain` also those that
+    /// have words. `passage`: only that one.
+    func nanoCheckPassages(again: Bool = false, translateAgain: Bool = false, passage: UUID? = nil) {
         guard let video = nano.video, nano.contentVideoID == video.id, let database, let key = nano.draftKey, nanoSaveWords() else { return }
         let language = nano.language, code = NanoModel.languageKey(language)
-        let entries = again || translateAgain ? nano.reading(language).entries.filter { $0.passage.state != .leftOut && !$0.words.isEmpty } : nanoUnchecked(language)
+        let entries = (again || translateAgain ? nano.reading(language).entries.filter { $0.passage.state != .leftOut && !$0.words.isEmpty }
+                       : nanoUnchecked(language)).filter { passage == nil || $0.id == passage }
         guard !entries.isEmpty, !nanoIsChecking(language) else { return }
         nano.checkProblems[code] = nil
         nano.translateProblems[code] = nil
         nano.checkingPassages[code] = Set(entries.map(\.id))
+        nano.translatingPassages[code] = language == nil ? [] : Set(entries.map(\.id))
+        let remark = passage == nil ? nil : entries.first.flatMap { nano.passageNotes[$0.key]?.remark }
         let name = nanoLanguageName(language, video: video)
         let original = runSpokenLanguages(videos: [video]).first
         let meaning = NanoPassageCheck.meaningLanguage
@@ -272,7 +300,8 @@ extension AppStore {
                 var edits = before
                 if let language {
                     let said = try await NanoPassageCheck.spoken(clips, video: video, language: language, edits: before, words: dubWords,
-                                                                 translateAgain: translateAgain, ai: ai, database: database, log: log)
+                                                                 translateAgain: translateAgain, remark: remark, ai: ai,
+                                                                 database: database, log: log)
                     spoken = said.texts
                     edits = said.edits
                     if let self, generation == self.profileGeneration {
@@ -282,11 +311,12 @@ extension AppStore {
                     }
                     // Lines translated just now are part of what was checked.
                     rows = try await database.fetchTranscripts(videoID: video.id)
+                    if let self, generation == self.profileGeneration { self.nano.translatingPassages[code] = [] }
                     // They go under the transcript's lines and into the keys,
                     // whatever the AI answers below. Compared by their words: a
                     // stand-in line is replaced by its translation in place.
                     func words(_ rows: [TranscriptRow]) -> [String] {
-                        rows.filter { $0.isTranslation && $0.language == language }.map { "\($0.startTime) \($0.text)" }
+                        rows.translations(into: language).map { "\($0.startTime) \($0.text)" }
                     }
                     if let self, generation == self.profileGeneration, self.nano.draftKey == key,
                        words(rows) != words(self.nano.content.rows) { self.nano.contentRevision += 1 }
@@ -300,7 +330,7 @@ extension AppStore {
                 }.filter { !$0.spoken.isEmpty }
                 guard !items.isEmpty else { throw AIError.unusableResponse("there is no \(name) speech in these passages") }
                 let reply = try await ai.call(prompt: NanoPassageCheck.prompt(items, language: language, original: original, meaning: meaning),
-                                              task: .translate, timeout: 120, maximumAttempts: 2, log: log)
+                                              task: language == nil ? .translate : .dubTranslation, timeout: 120, maximumAttempts: 2, thinkingBudget: 0, log: log)
                 let same = (language ?? original).map { SameLanguageTranslations.isSame(meaning, spoken: $0) } ?? false
                 guard let notes = NanoPassageCheck.parse(reply.text, items: items, sameLanguage: same) else {
                     throw AIError.unusableResponse("the reply did not cover every passage")

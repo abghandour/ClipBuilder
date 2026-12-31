@@ -14,6 +14,8 @@ nonisolated enum NanoPassageCheck {
         var makesSense: Bool
         /// What is missing, when it does not.
         var problem: String?
+        /// What the original says instead, when a dub tells something else.
+        var differs: String?
     }
 
     /// One passage to check.
@@ -44,7 +46,7 @@ nonisolated enum NanoPassageCheck {
     static func key(_ range: ClosedRange<Double>, language: String?, meaning: String, original: String,
                     rows: [TranscriptRow], edits: DubLineEdits.Stored = [:]) -> String {
         let translated = language.map { language in
-            rows.filter { $0.isTranslation && $0.language == language && $0.startTime < range.upperBound && $0.endTime > range.lowerBound }
+            rows.translations(into: language).filter { $0.startTime < range.upperBound && $0.endTime > range.lowerBound }
                 .map(\.text)
         } ?? []
         // "passage": dubs checked before passages were translated whole are
@@ -60,7 +62,7 @@ nonisolated enum NanoPassageCheck {
     /// the ones its voices are given.
     @concurrent
     static func spoken(_ clips: [NanoClip], video: VideoRecord, language: String, edits: DubLineEdits.Stored, words: [DubWord] = [],
-                       translateAgain: Bool = false, ai: AIService, database: Database,
+                       translateAgain: Bool = false, remark: String? = nil, ai: AIService, database: Database,
                        onDevice: TranscriptTranslator.InstalledTranslation = TranscriptTranslator.translateInstalled,
                        log: @escaping @Sendable (String) -> Void) async throws -> Spoken {
         let translated = try await DubTranslationGate.ensure(videoID: video.id, file: video.filename,
@@ -78,7 +80,7 @@ nonisolated enum NanoPassageCheck {
             edits = try await DubPassages.ensure(document: document, rows: rows, originals: rows.mapValues { _ in originals },
                 turns: rows.mapValues { _ in turns }, language: language,
                 names: Dictionary(uniqueKeysWithValues: people.map { ($0.key, $0.displayName) }), words: words,
-                again: translateAgain, ai: ai, database: database, log: log)
+                again: translateAgain, remark: remark, ai: ai, database: database, log: log)
         } catch {
             if error is CancellationError { throw error }
             try Task.checkCancellation()
@@ -112,7 +114,7 @@ nonisolated enum NanoPassageCheck {
     static func passages(_ clips: [NanoClip], video: VideoRecord, language: String, edits: DubLineEdits.Stored,
                          database: Database) async throws -> [DubPassages.Passage] {
         let all = try await database.fetchTranscripts(videoID: video.id)
-        let rows = Dictionary(uniqueKeysWithValues: clips.map { ($0.id, all.filter { $0.isTranslation && $0.language == language }) })
+        let rows = Dictionary(uniqueKeysWithValues: clips.map { ($0.id, all.translations(into: language)) })
         return try await DubPassages.read(document: NanoDubWords.document(clips, path: video.path), rows: rows,
                                           originals: rows.mapValues { _ in all.filter { !$0.isTranslation } }, language: language,
                                           edits: edits, database: database)
@@ -140,8 +142,14 @@ nonisolated enum NanoPassageCheck {
         - "sense": true or false.
         - "meaning": a plain translation of its words into \(name(meaning)).
         - "problem": when sense is false, one short sentence in \(name(meaning)) saying what is missing; otherwise "".
+        \(language == nil ? "" : """
+        - "faithful": false only when a viewer would be told something else than the original words say: another person does it, \
+        a negation, name or number is lost or changed, or a key word means something else. Shorter, freer or more natural \
+        wording is faithful, and so are left-out fillers and repeats.
+        - "differs": when faithful is false, one short sentence in \(name(meaning)) naming what the original says instead; otherwise "".
 
-        Reply with JSON only: {"passages": [{"sense": true, "meaning": "…", "problem": ""}]} with exactly \
+        """)
+        Reply with JSON only: {"passages": [{"sense": true, "meaning": "…", "problem": ""\(language == nil ? "" : #", "faithful": true, "differs": """#)}]} with exactly \
         \(items.count) entries, in the same order.
         """
     }
@@ -157,7 +165,8 @@ nonisolated enum NanoPassageCheck {
                 (entry[key] as? String).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
             }
             result[item.key] = Note(spoken: item.spoken, meaning: sameLanguage ? nil : text("meaning"),
-                                    makesSense: sense, problem: sense ? nil : text("problem"))
+                                    makesSense: sense, problem: sense ? nil : text("problem"),
+                                    differs: entry["faithful"] as? Bool == false ? text("differs") : nil)
         }
         return result
     }
@@ -187,6 +196,13 @@ nonisolated enum NanoPassageCheck {
     }
 }
 
+extension NanoPassageCheck.Note {
+    /// What new words could put right; nil when nothing is said against these.
+    nonisolated var remark: String? {
+        makesSense ? differs.map { "It does not say what the original does: \($0)" } : problem ?? "It does not make sense by itself."
+    }
+}
+
 /// One language's passages as step 3 and 4 show them.
 nonisolated struct NanoLanguageReading: Equatable, Sendable {
     struct Entry: Identifiable, Equatable, Sendable {
@@ -212,6 +228,8 @@ nonisolated struct NanoLanguageReading: Equatable, Sendable {
         guard entry.passage.state != .leftOut else { return nil }
         if entry.passage.originalChanged { return "The original changed after you set this passage." }
         if let note, !note.makesSense { return note.problem ?? "It may not make sense by itself." }
+        // Words the user wrote may say what they like.
+        if isDub, !entry.edited, let differs = note?.differs { return "It may not say what the original does: \(differs)" }
         if isDub, note != nil || entry.edited { return nil }
         switch (entry.cutsStart, entry.cutsEnd) {
         case (true, true): return "It starts and ends inside a sentence."

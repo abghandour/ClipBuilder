@@ -128,7 +128,7 @@ enum TranscriptTranslator {
         }
         try Task.checkCancellation()
         let stored = try await database.fetchTranscripts(videoID: videoID, transcriptionKey: transcriptionKey)
-            .filter { $0.isTranslation && $0.language == target }
+            .translations(into: target)
         // Dubbing must never speak the source text as if it were translated.
         // Fail before replacing any rows; ordinary captions keep their legacy
         // fallback policy unless this caller explicitly opts into strictness.
@@ -181,7 +181,7 @@ enum TranscriptTranslator {
 
     static func hasTranslation(videoID: Int64, language: String, transcriptionKey: String? = nil, database: Database) async -> Bool {
         ((try? await database.fetchTranscripts(videoID: videoID, transcriptionKey: transcriptionKey)) ?? [])
-            .contains { $0.isTranslation && $0.language == language }
+            .contains { $0.isTranslation && LanguageFamily.same($0.language, language) }
     }
 
     /// A session configuration for translating the video's transcript.
@@ -282,7 +282,7 @@ enum TranscriptTranslator {
         let answered = existing + segments
         let kept = try await database.fetchTranscripts(videoID: videoID, transcriptionKey: transcriptionKey)
             .filter { row in
-                row.isTranslation && row.language == target
+                row.isTranslation && LanguageFamily.same(row.language, target)
                     && !answered.contains { $0.start == row.startTime && $0.end == row.endTime }
             }
             .map { TranscriptSegment(start: $0.startTime, end: $0.endTime, text: $0.text, words: nil) }

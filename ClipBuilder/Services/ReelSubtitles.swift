@@ -28,6 +28,9 @@ nonisolated enum ReelSubtitles {
     @concurrent
     static func cues(document: TimelineDocument, scenes: [SceneRecord], duration: Double, transitions: TransitionSettings,
                      database: Database) async throws -> [Cue] {
+        // Read at normal speed, and moved to where the faster file says it.
+        let faster = document.reelSpeed?.pieces ?? []
+        let duration = faster.isEmpty || duration <= 0 ? duration : ReelSpeed.unmap(duration, faster)
         // A clip kept by file is matched to its video even when no scene names it.
         let videos = try await database.videoIDsByPath()
         let known = Set(scenes.map(\.id))
@@ -77,10 +80,15 @@ nonisolated enum ReelSubtitles {
             }
         }
         return grouped(words).compactMap { cue in
-            guard duration > 0 else { return cue }
+            guard duration > 0 else {
+                var cue = cue
+                if !faster.isEmpty { (cue.start, cue.end) = (ReelSpeed.map(cue.start, faster), ReelSpeed.map(cue.end, faster)) }
+                return cue
+            }
             guard cue.start < duration - 0.05 else { return nil }
             var cue = cue
             cue.end = min(cue.end, duration)
+            if !faster.isEmpty { (cue.start, cue.end) = (ReelSpeed.map(cue.start, faster), ReelSpeed.map(cue.end, faster)) }
             return cue
         }
     }

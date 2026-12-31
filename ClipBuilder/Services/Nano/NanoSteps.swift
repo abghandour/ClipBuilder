@@ -304,6 +304,7 @@ nonisolated enum NanoRecipeSummary {
                             settings["dubExpressive"]?.bool == true ? "Expressive" : nil].compactMap(\.self)
             if !delivery.isEmpty { rows.append(Row(label: "Delivery", value: delivery.joined(separator: ", "))) }
         }
+        if let speed = ReelSpeed.valid(settings["reelSpeed"]?.number) { rows.append(Row(label: "Speed", value: ReelSpeed.label(speed))) }
         return rows
     }
 

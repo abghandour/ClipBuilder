@@ -41,6 +41,7 @@ nonisolated extension WizardOptions {
         lipSync = try values.decodeIfPresent(Bool.self, forKey: .lipSync)
         lipSyncOff = try values.decodeIfPresent([String].self, forKey: .lipSyncOff)
         dubRoomSound = try values.decodeIfPresent(Bool.self, forKey: .dubRoomSound)
+        reelSpeed = try values.decodeIfPresent(Double.self, forKey: .reelSpeed)
         dubContext = try values.decodeIfPresent(Bool.self, forKey: .dubContext)
         dubExpressive = try values.decodeIfPresent(Bool.self, forKey: .dubExpressive)
         workflow = try values.decodeIfPresent(WizardWorkflow.self, forKey: .workflow)

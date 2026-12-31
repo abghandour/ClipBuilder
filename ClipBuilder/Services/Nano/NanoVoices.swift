@@ -109,7 +109,7 @@ nonisolated enum NanoVoices {
                      takeStore: DubTakeStore = .shared, directory: URL = DubSynthesizer.cacheDirectory) async throws -> Listing {
         let language = source.language, path = source.video.path
         let originals = source.rows.filter { !$0.isTranslation }
-        let translated = source.rows.filter { $0.isTranslation && $0.language == language }
+        let translated = source.rows.translations(into: language)
         let document = NanoDubWords.document(source.clips, path: path)
         let rows = Dictionary(uniqueKeysWithValues: source.clips.map { ($0.id, translated) }), spoken = rows.mapValues { _ in originals }
         let roster = try await database.fetchVideoPeople(videoID: source.video.id), people = try await database.fetchPeople()

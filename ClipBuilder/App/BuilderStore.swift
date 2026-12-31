@@ -682,6 +682,15 @@ final class BuilderTimelineModel {
         }
     }
 
+    /// How fast the export plays; nil is normal. The timeline keeps its times.
+    func setReelSpeed(_ speed: Double?) {
+        let speed = ReelSpeed.valid(speed)
+        guard ReelSpeed.valid(document.reelSpeed?.speed) != speed else { return }
+        registerUndo("Change Speed", coalescing: "reel-speed")
+        document.reelSpeed = speed.map { ReelSpeed(speed: $0) }
+        documentDidChange()
+    }
+
     func setRenderSettings(_ settings: RenderSettings) {
         guard document.renderSettings != settings else { return }
         registerUndo("Change Output Format", coalescing: "output-format")

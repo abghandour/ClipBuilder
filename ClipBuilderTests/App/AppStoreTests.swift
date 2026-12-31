@@ -144,8 +144,8 @@ struct AppStoreTests {
                                                         taskModels: ["critique": "team-critic"])
         store.recommendAIRoutingToTeam()
         let routing = try #require(store.activeProfile.aiRouting)
-        #expect(Set(routing.tasks.keys) == Set(AICatalog.tasks + ["translate"]))
-        #expect(Set(routing.taskModels.keys) == Set(AICatalog.tasks + ["translate"]))
+        #expect(Set(routing.tasks.keys) == Set(AICatalog.tasks))
+        #expect(Set(routing.taskModels.keys) == Set(AICatalog.tasks))
         #expect(routing.tasks["wizard"] == "codex")
         #expect(routing.taskModels["wizard"] == "chosen-planner")
         #expect(routing.taskModels["translate"] == "chosen-translator")
@@ -184,7 +184,7 @@ struct AppStoreTests {
         store.resetDispatcher()
 
         let ai = AIService(config: store.effectiveAIConfig)
-        for task in AICatalog.tasks + ["translate"] {
+        for task in AICatalog.tasks {
             let top = AICatalog.topRecommended(task: task)
             let resolved = await ai.resolveProviderModel(task: task)
             #expect(resolved.provider == top.provider)

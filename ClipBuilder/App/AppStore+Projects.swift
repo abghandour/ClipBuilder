@@ -705,7 +705,7 @@ extension AppStore {
     func recommendAIRoutingToTeam() {
         let config = effectiveAIConfig
         var routing = activeProfile.aiRouting ?? ProfileAIRouting()
-        for task in AICatalog.tasks + ["translate"] {
+        for task in AICatalog.tasks {
             let provider = config.tasks[task] ?? AICatalog.taskDefaults[task] ?? "claude"
             // Match AIService's routing-task fallback before provider defaults.
             let routeModel = AICatalog.unsetModel(task: task, provider: provider)
@@ -729,7 +729,7 @@ extension AppStore {
         settings.ai.tasks = [:]
         settings.ai.taskModels = [:]
         settings.ai.mutedDispatchPlans = []
-        for task in AICatalog.tasks + ["translate"] {
+        for task in AICatalog.tasks {
             if AIRoutingResolver.flag(task: task, local: settings.ai, team: activeProfile.aiRouting) != .recommended {
                 let top = AICatalog.topRecommended(task: task)
                 settings.ai.tasks[task] = top.provider

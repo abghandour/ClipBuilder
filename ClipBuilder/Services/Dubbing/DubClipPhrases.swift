@@ -77,7 +77,7 @@ nonisolated enum DubClipPhrases {
         }
         var found: Found = [:]
         for (clip, range) in clips {
-            for row in rows[clip.uid] ?? [] where row.isTranslation && row.language == language {
+            for row in (rows[clip.uid] ?? []).translations(into: language) {
                 let start = max(range.lowerBound, row.startTime), end = min(range.upperBound, row.endTime)
                 guard end > start, start > row.startTime || end < row.endTime else { continue }
                 // A pause or a camera cut splits one kept clip into pieces
@@ -247,7 +247,7 @@ nonisolated enum DubClipPhrases {
                 let batch = Array(slots[offset..<min(offset + 20, slots.count)])
                 do {
                     let reply = try await ai.call(prompt: prompt(batch.compactMap { open[$0] }, language: language),
-                                                  task: .translate, timeout: 120, maximumAttempts: 2, log: log)
+                                                  task: .dubTranslation, timeout: 120, maximumAttempts: 2, thinkingBudget: 0, log: log)
                     if let texts = DubOverlayTranslation.parse(reply.text, count: batch.count) {
                         for (slot, text) in zip(batch, texts) { answers[slot] = text }
                     }

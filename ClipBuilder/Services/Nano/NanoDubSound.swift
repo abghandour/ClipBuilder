@@ -23,9 +23,10 @@ nonisolated enum NanoDubSound {
         }
     }
 
-    /// `picture` nil plays the voices alone.
+    /// `picture` nil plays the voices alone. `pieces`: how fast each part of
+    /// it all plays, in the seconds of the picture and the lines.
     @concurrent
-    static func item(picture: URL?, lines: [DubLine], keepsRoom: Bool = false,
+    static func item(picture: URL?, lines: [DubLine], keepsRoom: Bool = false, pieces: [ReelSpeed.Piece] = [],
                      directory: URL = DubSynthesizer.cacheDirectory) async throws -> sending (item: AVPlayerItem, tracks: Tracks) {
         let composition = AVMutableComposition()
         var tracks = Tracks()
@@ -84,8 +85,17 @@ nonisolated enum NanoDubSound {
             }
         }
         try Task.checkCancellation()
+        // Last first: what comes before keeps its times.
+        let whole = CMTimeRange(start: .zero, duration: composition.duration)
+        for piece in pieces.reversed() where piece.speed > 1.001 {
+            let range = CMTimeRange(start: CMTime(seconds: piece.start, preferredTimescale: 48000),
+                                    end: CMTime(seconds: piece.end, preferredTimescale: 48000)).intersection(whole)
+            guard range.duration > .zero else { continue }
+            composition.scaleTimeRange(range, toDuration: CMTime(seconds: range.duration.seconds / piece.speed, preferredTimescale: 48000))
+        }
         let item = AVPlayerItem(asset: composition)
-        item.audioTimePitchAlgorithm = .timeDomain
+        // Over a long scaled stretch the time domain one wanders 0.3 s from the picture.
+        item.audioTimePitchAlgorithm = pieces.isEmpty ? .timeDomain : .spectral
         return (item, tracks)
     }
 

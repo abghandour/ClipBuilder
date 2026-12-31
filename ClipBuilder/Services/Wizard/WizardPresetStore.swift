@@ -67,7 +67,7 @@ nonisolated enum WizardPresetStore {
         "fixedOverlayTemplate", "fixedOverlayDuration", "fixedOverlayTextsJoined", "fixedOverlayPosition", "fixedOverlayEdits",
         "headlinePosition", "watermarkPosition", "nameTagPlacement",
         "headlineOverlayTemplate", "headlineStart", "headlineDuration",
-        "fixedOverlayAvoidOverlap", "avoidCaptions", "avoidNameTags", "avoidOverlays", "avoidTitle", "avoidStats", "avoidToleranceSeconds", "trimEdges", "overlayTextLanguage", "dubLanguages", "dubLanguagesFrom",
+        "fixedOverlayAvoidOverlap", "avoidCaptions", "avoidNameTags", "avoidOverlays", "avoidTitle", "avoidStats", "avoidToleranceSeconds", "trimEdges", "overlayTextLanguage", "dubLanguages", "dubLanguagesFrom", "reelSpeed",
     ]
 
     /// The preset shape of a settings dictionary: run and source fields and

@@ -24,6 +24,7 @@ extension AppStore {
         var lipSyncChoices: [String: Bool]
         var roomSound: Bool
         var delivery: DubDelivery.Asked
+        var speed: Double?
         var reels: [Int64]
         var revision: Int
     }
@@ -36,7 +37,7 @@ extension AppStore {
                     templates: AssetCatalogChanges.shared.revision, elevenLabs: settings.ai.elevenLabs ?? ElevenLabsSettings(),
                     lipSync: LipSync.model(settings.ai.lipSync?.model),
                     lipSyncChoices: nano.lipSyncChoices[video.id] ?? [:], roomSound: nanoKeepsRoom(video),
-                    delivery: nanoAskedDelivery(video), reels: generatedVideos.map(\.id), revision: nano.madeRevision)
+                    delivery: nanoAskedDelivery(video), speed: nanoSpeed(video), reels: generatedVideos.map(\.id), revision: nano.madeRevision)
     }
 
     private func nanoClips(for targets: [LanguageTarget]) -> [LanguageTarget: [NanoClip]] {

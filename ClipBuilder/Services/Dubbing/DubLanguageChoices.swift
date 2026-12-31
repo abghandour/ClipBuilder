@@ -10,7 +10,9 @@ nonisolated enum DubLanguageChoices {
             || (engine == nil && voices.contains { ElevenLabsVoices.isElevenLabs($0.identifier) })
         var codes = Set(elevenLabs ? ElevenLabsVoices.supportedLanguages : voices.map(\.language))
         if let selected, !selected.isEmpty { codes.insert(selected) }
-        return first + codes.subtracting(first).sorted { name($0).localizedStandardCompare(name($1)) == .orderedAscending }
+        let all = LanguageFamily.onePerLanguage(first + codes.subtracting(first).sorted(), keeping: [selected ?? ""] + first)
+        // Portuguese and English stay at the top.
+        return Array(all.prefix(2)) + all.dropFirst(2).sorted { name($0).localizedStandardCompare(name($1)) == .orderedAscending }
     }
 
     static func matches(_ code: String, requested: String) -> Bool {
@@ -18,7 +20,11 @@ nonisolated enum DubLanguageChoices {
         return code.lowercased() == requested || (!requested.contains("-") && code.lowercased().hasPrefix(requested + "-"))
     }
 
-    static func name(_ code: String) -> String {
+    /// "Portuguese": one version per language, so no region is shown.
+    static func name(_ code: String) -> String { languageName(code) }
+
+    /// "Portuguese (Brazil)", for steps in macOS's own settings, which list regions.
+    static func regionName(_ code: String) -> String {
         Locale.current.localizedString(forIdentifier: code) ?? code
     }
 

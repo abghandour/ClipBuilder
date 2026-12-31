@@ -173,6 +173,8 @@ final class NanoModel {
     var roomSoundChoices: [Int64: Bool] = [:]
     /// How one reel's dubs are said, by video (NanoReelLanguages.delivery).
     var deliveryChoices: [Int64: DubDeliveryChoice] = [:]
+    /// One reel's own speed, 1 for normal, by video (NanoReelLanguages.speed).
+    var speedChoices: [Int64: Double] = [:]
     /// Versions already made that the user ticked to make once more.
     var makeAgain: Set<LanguageTarget> = []
     /// The language open in steps 3 and 4: a dub's code, or nil for the original.
@@ -187,6 +189,8 @@ final class NanoModel {
     var translateAgain: NanoTranslateAgain?
     /// The passages being checked now, by `languageKey`.
     var checkingPassages: [String: Set<UUID>] = [:]
+    /// Those of them whose words are still being translated.
+    var translatingPassages: [String: Set<UUID>] = [:]
     /// Dub words the user changed, as `DubLineEdits` keeps them.
     var lineEdits: DubLineEdits.Stored = [:]
     /// Each dub's lines and voices as step 4 shows them, by its code.
@@ -350,6 +354,7 @@ final class NanoModel {
         lipSyncChoices = [:]
         roomSoundChoices = [:]
         deliveryChoices = [:]
+        speedChoices = [:]
         makeAgain = []
         language = nil
         passageNotes = [:]
@@ -357,6 +362,7 @@ final class NanoModel {
         translateProblems = [:]
         translateAgain = nil
         checkingPassages = [:]
+        translatingPassages = [:]
         lineEdits = [:]
         voices = [:]
         voicesTokens = [:]

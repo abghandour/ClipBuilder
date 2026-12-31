@@ -73,8 +73,7 @@ nonisolated enum DubLineEdits {
         var result = found
         for clip in document.videoTrack {
             guard let range = DubPlanning.spokenRange(clip, in: document) else { continue }
-            for row in rows[clip.uid] ?? [] where row.isTranslation && row.language == language
-                && row.startTime < range.upperBound && row.endTime > range.lowerBound {
+            for row in (rows[clip.uid] ?? []).translations(into: language) where row.startTime < range.upperBound && row.endTime > range.lowerBound {
                 let phrase = found[clip.uid]?[row.id]
                 let start = max(range.lowerBound, row.startTime), end = min(range.upperBound, row.endTime)
                 guard let edit = current(key(row, phrase: phrase, start: start, end: end), translation: row.text, in: edits) else { continue }
@@ -98,7 +97,7 @@ nonisolated enum DubLineEdits {
         guard !edits.isEmpty else { return [] }
         // Asked of the dub's own rules, so both always name the same lines.
         let near = rows.filter { $0.startTime < range.upperBound && $0.endTime > range.lowerBound }
-        let translated = near.filter { $0.isTranslation && $0.language == language }.sorted { ($0.startTime, $0.id) < ($1.startTime, $1.id) }
+        let translated = near.translations(into: language).sorted { ($0.startTime, $0.id) < ($1.startTime, $1.id) }
         let clip = NanoClip(start: range.lowerBound, end: range.upperBound)
         let document = NanoDubWords.document([clip], path: nil), byClip = [clip.id: translated]
         let found = applied(to: DubClipPhrases.find(document: document, rows: byClip, originals: [clip.id: near.filter { !$0.isTranslation }],

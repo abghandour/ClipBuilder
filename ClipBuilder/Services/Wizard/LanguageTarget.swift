@@ -23,7 +23,7 @@ nonisolated enum LanguageTarget: Hashable, Codable, Sendable {
         }
     }
 
-    /// Trimmed, `_` → `-`, no blanks, no repeats (case-insensitive), in order.
+    /// Trimmed, `_` → `-`, no blanks, one per language, in order.
     static func cleaned(_ languages: [String]) -> [String] {
         ProjectLanguageResolver.unique(languages)
     }
@@ -53,7 +53,7 @@ nonisolated enum LanguageTarget: Hashable, Codable, Sendable {
             switch target {
             case .native: native = true
             case .dub(let code):
-                guard let clean = cleaned([code]).first, seen.insert(clean.lowercased()).inserted else { continue }
+                guard let clean = cleaned([code]).first, seen.insert(LanguageFamily.base(clean)).inserted else { continue }
                 dubs.append(.dub(clean))
             }
         }
@@ -200,11 +200,10 @@ nonisolated enum LanguageTarget: Hashable, Codable, Sendable {
         dubOn && followsProject(from) && runDubLanguages(from: from, fixed: [], project: project, spoken: spoken).isEmpty
     }
 
-    /// The same language however it is written ("pt_br" and "pt-BR"), as
+    /// The same language however it is written ("pt" and "pt-BR"), as
     /// `cleaned` compares codes.
     static func sameCode(_ a: String, _ b: String) -> Bool {
-        guard let x = cleaned([a]).first, let y = cleaned([b]).first else { return false }
-        return x.caseInsensitiveCompare(y) == .orderedSame
+        LanguageFamily.same(a, b)
     }
 
     /// The dub language menu: the project's languages first, then those

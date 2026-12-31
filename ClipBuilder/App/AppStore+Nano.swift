@@ -45,6 +45,7 @@ extension AppStore {
                 nano.lipSyncChoices = [:]
                 nano.roomSoundChoices = [:]
                 nano.deliveryChoices = [:]
+                nano.speedChoices = [:]
                 let key = NanoSettings.videoKey(profileName: activeProfile.profileName, projectID: projectID)
                 let path = UserDefaults.standard.string(forKey: key)
                 // Another project: whatever was open belongs to the one left,
@@ -174,6 +175,7 @@ extension AppStore {
                 nano.lipSyncChoices[video.id] = languages.lipSync
                 nano.roomSoundChoices[video.id] = languages.roomSound
                 nano.deliveryChoices[video.id] = languages.delivery
+                nano.speedChoices[video.id] = languages.speed
                 // A check that finished while the file was read knows more.
                 nano.passageNotes.merge(notes) { current, _ in current }
                 nano.draft = NanoDraft(clips: clips ?? [], edits: languages.edits)
@@ -274,7 +276,7 @@ extension AppStore {
         let clips = nanoClipsToSave, previous = nano.saveTask
         let languages = NanoReelLanguages(added: nano.addedLanguages[key.videoID] ?? [], edits: nano.draft.edits,
                                           lipSync: nano.lipSyncChoices[key.videoID], roomSound: nano.roomSoundChoices[key.videoID],
-                                          delivery: nano.deliveryChoices[key.videoID])
+                                          delivery: nano.deliveryChoices[key.videoID], speed: nano.speedChoices[key.videoID])
         nano.saveTask = Task {
             await previous?.value
             do { try await database.saveNanoReel(projectID: key.projectID, videoID: key.videoID, clips: clips, languages: languages) }
@@ -907,10 +909,10 @@ extension AppStore {
     /// dubs into them.
     /// `added` and `lipSync`: the dub languages added and the lip sync
     /// switches set for the reel; nil reads the open one's. `roomSound`: its
-    /// room sound switch, `.some(nil)` for the recipe's; `delivery` the same.
+    /// room sound switch, `.some(nil)` for the recipe's; `delivery` and `speed` the same.
     func nanoOptions(_ settings: NanoSettings, video: VideoRecord, languages: ProjectLanguages? = nil,
                      added: [String]? = nil, lipSync: [String: Bool]? = nil, roomSound: Bool?? = nil,
-                     delivery: DubDeliveryChoice?? = nil) -> WizardOptions {
+                     delivery: DubDeliveryChoice?? = nil, speed: Double?? = nil) -> WizardOptions {
         var options = Self.nanoReelOptions(settings, video: video, profile: activeProfile,
                                            conversational: nanoConversational(video), bumpers: bumpers,
                                            languages: languages ?? projectLanguages,
@@ -922,6 +924,8 @@ extension AppStore {
         let said = delivery ?? nano.deliveryChoices[video.id], dubs = !options.effectiveDubLanguages.isEmpty
         options.dubContext = dubs && said?.context ?? options.dubContext == true ? true : nil
         options.dubExpressive = dubs && said?.expressive ?? options.dubExpressive == true ? true : nil
+        if let choice = speed ?? nano.speedChoices[video.id] { options.reelSpeed = choice }
+        options.reelSpeed = ReelSpeed.valid(options.reelSpeed)
         options.accountBenchmarks = igBenchmarks
         options.localHashtags = OnDevicePolicy.isEnabled(item: "hashtags", config: self.settings.ai)
         return options
@@ -1060,7 +1064,7 @@ extension AppStore {
             title: NanoPlan.title(clips: nano.draft.clips, words: nano.words, headline: headline), headline: headline,
             targets: languages, projectLanguages: projectLanguages ?? self.projectLanguages,
             addedLanguages: added, lipSync: nano.lipSyncChoices[video.id] ?? [:], roomSound: nano.roomSoundChoices[video.id],
-            delivery: nano.deliveryChoices[video.id],
+            delivery: nano.deliveryChoices[video.id], speed: nano.speedChoices[video.id],
             // A rough cut is of the passages shown, whatever their language.
             passages: mode == .inlineRoughCut ? nil : passages)
         // Ticked once more for this one only.
@@ -1091,7 +1095,7 @@ extension AppStore {
         }
         var options = nanoOptions(request.settings, video: request.video, languages: request.projectLanguages,
                                   added: request.addedLanguages, lipSync: request.lipSync, roomSound: .some(request.roomSound),
-                                  delivery: .some(request.delivery))
+                                  delivery: .some(request.delivery), speed: .some(request.speed))
         options.projectID = request.projectID
         if mode == .openInEditor, let target = request.targets?.first { options = NanoLanguagePick.only(target, options) }
         if mode == .render { options.voiceOverBedLevel = nil }

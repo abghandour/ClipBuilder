@@ -56,6 +56,7 @@ struct TaskModelPickers: View {
         "highlights": "Finds the reel-worthy runs inside long exchanges and titles them. Same setting as Settings → AI.",
         "wizard": "Plans the reel from the scenes. Same setting as Settings → AI.",
         "critique": "Reviews each version when the critique loop is on. Same setting as Settings → AI.",
+        "dub_translation": "Translates what a dub says, checks it, and fits it to its time. Same setting as Settings → AI.",
         "captions": "Writes captions and the post text. Same setting as Settings → AI.",
     ]
 

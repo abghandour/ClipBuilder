@@ -233,6 +233,9 @@ struct NanoDubWordsTests {
         #expect(NanoDubWords.lengthened(#"{"texts": ["I want to be the best"]}"#, lines: [short]) == nil)
         let endless = Array(repeating: fuller, count: 4).joined(separator: " ")
         #expect(NanoDubWords.lengthened(#"{"texts": ["\#(endless)"]}"#, lines: [short]) == nil)
+        // Of several versions, the one that fits.
+        #expect(NanoDubWords.lengthened(#"{"texts": [["\#(endless)", "\#(fuller)", "I want to be the best"]]}"#, lines: [short]) == ["a": fuller])
+        #expect(NanoDubWords.lengths(short) == NanoDubWords.lengths(short).sorted())
         // One of two is better than none.
         var other = short
         other.id = "c"

@@ -49,7 +49,7 @@ nonisolated enum NanoDubWords {
     static func read(_ clips: [NanoClip], path: String?, language: String, rows: [TranscriptRow],
                      edits: DubLineEdits.Stored, database: Database) async throws -> [UUID: [Line]] {
         let originals = rows.filter { !$0.isTranslation }
-        let translated = rows.filter { $0.isTranslation && $0.language == language }
+        let translated = rows.translations(into: language)
         let document = document(clips, path: path)
         let byClip = Dictionary(uniqueKeysWithValues: clips.map { ($0.id, translated) })
         var phrases = DubClipPhrases.find(document: document, rows: byClip, originals: byClip.mapValues { _ in originals }, language: language)
@@ -161,6 +161,10 @@ nonisolated enum NanoDubWords {
 
     // MARK: Shorten to Fit
 
+    /// A little thinking: without any, the words come out the wrong length;
+    /// with the default it takes 10 to 40 s (docs/Fast-Translation-Plan.md).
+    static let fitThinking = 1024
+
     /// The speed-up a shortened line may still need: hardly heard.
     static let goal = 1.05
 
@@ -174,7 +178,7 @@ nonisolated enum NanoDubWords {
         return max(1, Int(Double(words) * line.seconds * goal / needed))
     }
 
-    static func shortenPrompt(_ lines: [Line], passage: String, language: String) -> String {
+    static func shortenPrompt(_ lines: [Line], passage: String, language: String, again: Bool = false) -> String {
         let name = Locale(identifier: "en").localizedString(forIdentifier: language) ?? language
         let items = lines.enumerated().map { index, line in
             """
@@ -194,8 +198,8 @@ nonisolated enum NanoDubWords {
         The whole passage, for context: \(passage)
 
         \(items)
-
-        Reply with JSON only: {"texts": ["…", …]} with exactly \(lines.count) entries, in the same order.
+        \(again ? "\nA first try was still too long. Keep to the number of words this time.\n" : "")
+        Reply with JSON only: {"texts": ["…", …]} with exactly \(lines.count) entries, all in \(name), in the same order.
         """
     }
 
@@ -225,18 +229,25 @@ nonisolated enum NanoDubWords {
         return max(words, min(wordLimit(line), Int((Double(words) * talking(line.text, spoken) / needed).rounded())))
     }
 
+    /// Three lengths up to the goal: the AI misses a number of words, so the
+    /// app takes the version that fits.
+    static func lengths(_ line: Line) -> [Int] {
+        let words = line.text.split(whereSeparator: \.isWhitespace).count, more = Double(max(3, wordGoal(line) - words))
+        return [0.35, 0.65, 1].map { words + max(1, Int((more * $0).rounded())) }
+    }
+
     static func lengthenPrompt(_ lines: [Line], passage: String, language: String) -> String {
         let name = Locale(identifier: "en").localizedString(forIdentifier: language) ?? language
         let items = lines.enumerated().map { index, line in
             """
             \(index + 1). Original: \(line.original)
                \(name) now: \(line.text)
-               About \(wordGoal(line)) words, at most \(max(wordGoal(line), wordLimit(line))).
+               Versions of about \(lengths(line).map(String.init).joined(separator: ", ")) words.
             """
         }.joined(separator: "\n")
         return """
         A video is dubbed into \(name) (\(language)). These lines are over before the speaker stops talking on screen. \
-        Say each one more fully, as natural sentences a person would say aloud, so it lasts about as long as the original. \
+        Say each one more fully, in three versions, each a little longer than the one before, as natural sentences a person would say aloud, so it lasts about as long as the original. \
         First put back what the original says and the \(name) line leaves out, then prefer the longer way to say the same. \
         Never add a fact, a name, a number or an opinion the original does not have; when there is nothing more to say, \
         come as close to the number of words as you honestly can. A line that trails off in the original may not go on past it. \
@@ -247,19 +258,22 @@ nonisolated enum NanoDubWords {
 
         \(items)
 
-        Reply with JSON only: {"texts": ["…", …]} with exactly \(lines.count) entries, in the same order.
+        Reply with JSON only: {"texts": [["…", "…", "…"], …]} with exactly \(lines.count) entries of three versions, all in \(name), in the same order.
         """
     }
 
     /// The fuller words, by line: those that are longer and still fit. Nil when there are none.
     static func lengthened(_ reply: String, lines: [Line]) -> [String: String]? {
-        guard let texts = DubOverlayTranslation.parse(reply, count: lines.count) else { return nil }
+        guard let entries = AIResponseParser.jsonObject(from: reply)?["texts"] as? [Any], entries.count == lines.count else { return nil }
         var result: [String: String] = [:]
-        for (line, text) in zip(lines, texts) {
-            let text = DubTakeCutter.normalized(text)
-            guard NanoPassageCheck.estimatedSeconds(text) > NanoPassageCheck.estimatedSeconds(line.text),
-                  NanoPassageCheck.fits(text, in: line.seconds) else { continue }
-            result[line.id] = text
+        for (line, entry) in zip(lines, entries) {
+            let versions = (entry as? [Any])?.compactMap { $0 as? String } ?? (entry as? String).map { [$0] } ?? []
+            func gap(_ text: String) -> Double {
+                abs((line.spoken.map { talking(text, $0) } ?? line.seconds) - NanoPassageCheck.estimatedSeconds(text))
+            }
+            result[line.id] = versions.map(DubTakeCutter.normalized)
+                .filter { NanoPassageCheck.estimatedSeconds($0) > NanoPassageCheck.estimatedSeconds(line.text) && NanoPassageCheck.fits($0, in: line.seconds) }
+                .min { gap($0) < gap($1) }
         }
         return result.isEmpty ? nil : result
     }

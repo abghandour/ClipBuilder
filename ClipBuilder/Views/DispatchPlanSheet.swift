@@ -755,8 +755,8 @@ struct DispatchPlanSheet: View {
             .help(store.editingDefaults.podcast.cleanupCutPolicy.help)
             Picker("Translate captions", selection: autoTranslateBinding) {
                 Text("Only when asked").tag("")
-                Text("Português (Brasil)").tag("pt-BR")
-                Text("English (United States)").tag("en-US")
+                Text("Português").tag("pt-BR")
+                Text("English").tag("en-US")
             }
             .help("Translate the transcript to this language on the Mac as soon as it lands")
         }

@@ -235,6 +235,8 @@ struct MiniSettingsCard: View {
                 DubDeliveryRows(context: $settings.dubContext, expressive: $settings.dubExpressive)
             }
         }
+        MiniRow("Speed") { ReelSpeedPicker(speed: $settings.reelSpeed) }
+        FormCaption(ReelSpeedPicker.caption)
     }
 
     /// Opens the reel's dub for review without rendering it.

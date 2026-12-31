@@ -820,7 +820,11 @@ extension AppStore {
         for videoID in spans.keys where !scenes.contains(where: { $0.videoID == videoID }) {
             scenes += (try? await database.fetchScenes(videoID: videoID)) ?? []
         }
-        return WizardPreviewClips.fillerMarkers(of: document, scenes: scenes, xfadeDuration: xfadeDuration)
+        var markers = WizardPreviewClips.fillerMarkers(of: document, scenes: scenes, xfadeDuration: xfadeDuration)
+        if let pieces = document.reelSpeed?.pieces {
+            for index in markers.indices { markers[index].time = ReelSpeed.map(markers[index].time, pieces) }
+        }
+        return markers
     }
 }
 

@@ -176,7 +176,7 @@ nonisolated enum DubPreparation {
     /// An empty ElevenLabs list means no key, a failed voice fetch, or no
     /// voice for the language. The Mac "install voices" advice fits none of them.
     static func elevenLabsSetupMessage(language: String) -> String {
-        let name = Locale.current.localizedString(forIdentifier: language) ?? language
+        let name = DubLanguageChoices.name(language)
         return "No ElevenLabs voices for \(name). Add your ElevenLabs key in Settings > AI, "
             + "or set Voices to Mac voices in the Audio settings."
     }
@@ -473,9 +473,8 @@ nonisolated enum DubPreparation {
             guard let clip = playbackClip(for: line, document: document),
                   let videoID = videos.first(where: { $0.path == clip.videoFile })?.id else { continue }
             if rows[videoID] == nil { rows[videoID] = try await database.fetchTranscripts(videoID: videoID) }
-            guard let row = rows[videoID]?.first(where: {
-                $0.isTranslation && $0.language == settings.language
-                    && $0.startTime <= line.sourceStart && $0.endTime >= line.sourceEnd
+            guard let row = rows[videoID]?.translations(into: settings.language).first(where: {
+                $0.startTime <= line.sourceStart && $0.endTime >= line.sourceEnd
             }) else { continue }
             result[index].takeSource = DubTakeSource(videoID: videoID, transcriptionKey: row.transcriptionKey ?? "",
                 rowStart: row.startTime, rowEnd: row.endTime, language: row.language, text: row.text, wordsJSON: row.wordsJSON)

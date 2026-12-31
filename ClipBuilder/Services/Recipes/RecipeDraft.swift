@@ -208,7 +208,7 @@ nonisolated enum RecipeEditorRows {
         add(.audio, [("Cut fillers", ["removeFillerWords"]), ("Mute source audio", ["muteSource"]), ("Music", ["useMusic"]),
                      ("Track", ["musicTrack"]), ("Dub", RecipeDiff.dubSourceKeys), ("Lip sync", ["lipSync"]),
                      ("Keep room sound", ["dubRoomSound"]), ("Match the conversation", ["dubContext"]),
-                     ("Expressive voices", ["dubExpressive"])])
+                     ("Expressive voices", ["dubExpressive"]), ("Speed", ["reelSpeed"])])
         add(.overlays, [("Headline", ["includeHeadline"]), ("Headline design", ["headlineOverlayTemplate"]),
                         ("Overlay", ["fixedOverlayEnabled"]), ("Overlay design", ["fixedOverlayTemplate"]),
                         ("Captions", ["addCaptions"]), ("Caption position", ["captionPosition"]),

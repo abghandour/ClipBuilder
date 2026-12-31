@@ -50,6 +50,7 @@ extension AppStore {
             look.set("dubContext", .bool(said.context))
             look.set("dubExpressive", .bool(said.expressive))
         }
+        if nano.speedChoices[video.id] != nil { look.set("reelSpeed", nanoSpeed(video).map(JSONSetting.number) ?? .null) }
         pendingNanoOpen = NanoOpenIn.Request(target: target, profileName: activeProfile.profileName, projectID: projectID,
             videoID: video.id, videoPath: video.path ?? "", videoName: video.filename,
             recipeID: nano.settings.recipeID, settings: look, passages: NanoOpenIn.passages(clips),

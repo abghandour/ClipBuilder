@@ -242,7 +242,8 @@ struct LanguageTargetTests {
     /// lists it once and its toggle works.
     @Test func dubMenuMatchesCodesHoweverTheyAreWritten() {
         #expect(LanguageTarget.sameCode("pt_br", "pt-BR"))
-        #expect(!LanguageTarget.sameCode("pt-BR", "pt-PT"))
+        #expect(LanguageTarget.sameCode("pt-BR", "pt"), "one version per language")
+        #expect(!LanguageTarget.sameCode("pt-BR", "es"))
         let choices = LanguageTarget.menuChoices(project: ["en_US", "fr"], offered: ["pt-BR", "en-US", "es"], selected: ["pt-br"])
         #expect(choices == ["fr", "pt-BR", "en-US", "es"])
         #expect(LanguageTarget.toggling("pt-BR", on: true, in: ["pt-br"]) == ["pt-br"])

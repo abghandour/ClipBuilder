@@ -1403,6 +1403,79 @@ actor MultitrackRenderer {
         } else {
             finishingWasCached = false
         }
+        // Previews stay at normal speed, where the Builder's playhead is.
+        let faster = preview ? nil : ReelSpeed.valid(document.reelSpeed?.speed)
+        /// `place`: a timeline second, and whether it ends something, on the assembled video.
+        func addMusic(_ videoDuration: Double, _ bumpers: [Range<Double>], place: (Double, Bool) -> Double) async throws {
+            // A Wizard document mixes its music like the Wizard: one track from
+            // the start under the whole reel, fixed gain, 2 s fade, no ducking.
+            if document.musicMix == TimelineDocument.wizardMusicMix,
+               let item = document.soundTrack.min(by: { $0.startTime < $1.startTime }) {
+                let musicLookup = Self.musicLibraryOverride ?? Dictionary(uniqueKeysWithValues:
+                    WizardEngine.availableMusic().map { ($0.name, $0.url) })
+                if let url = musicLookup[item.name] {
+                    emit("Adding music (\(item.name))...")
+                    let withMusic = scratch.appendingPathComponent("with_music.mp4")
+                    do {
+                        try await render.overlayMusic(video: assembled, music: url, output: withMusic, volume: item.volume)
+                        assembled = withMusic
+                    } catch {
+                        try Task.checkCancellation()
+                        complete = false
+                        emit("Music overlay failed, continuing without music (\(error))")
+                    }
+                } else {
+                    emit("Music '\(item.name)' is not in the music library; continuing without music")
+                }
+            } else if !document.soundTrack.isEmpty {
+                // Music track (blocks with silence-filled gaps + original-audio ducking).
+                let musicLookup = Self.musicLibraryOverride ?? Dictionary(uniqueKeysWithValues:
+                    WizardEngine.availableMusic().map { ($0.name, $0.url) })
+                var blocks: [(start: Double, duration: Double, music: URL?, volume: Int, offset: Double)] = []
+                for item in document.soundTrack.sorted(by: { $0.startTime < $1.startTime }) {
+                    guard let url = musicLookup[item.name], item.duration > 0 else { continue }
+                    let start = place(item.startTime, false)
+                    let end = place(item.startTime + item.duration, true)
+                    guard end > start else { continue }
+                    blocks.append((start, end - start, url, item.volume, item.sourceOffset))
+                }
+                // A bumper owns the sound as well as the picture: cut every
+                // music block around the measured bumper spans. Each remaining
+                // piece keeps its offset into the song so it continues, not restarts.
+                blocks = blocks.flatMap { block in
+                    TimelineDocument.subtracting(bumpers, from: block.start..<(block.start + block.duration))
+                        .map { (start: $0.lowerBound, duration: $0.upperBound - $0.lowerBound,
+                                music: block.music, volume: block.volume, offset: block.offset + ($0.lowerBound - block.start)) }
+                }
+                if !blocks.isEmpty {
+                    var filled: [(start: Double, duration: Double, music: URL?, volume: Int, offset: Double)] = []
+                    var soundCursor = 0.0
+                    for block in blocks {
+                        if block.start > soundCursor + 0.05 {
+                            filled.append((soundCursor, block.start - soundCursor, nil, 0, 0))
+                        }
+                        filled.append(block)
+                        soundCursor = block.start + block.duration
+                    }
+                    if soundCursor < videoDuration {
+                        filled.append((soundCursor, videoDuration - soundCursor, nil, 0, 0))
+                    }
+                    emit("Building music track (\(blocks.count) block(s))…")
+                    let musicTrack = scratch.appendingPathComponent("music_track.m4a")
+                    do {
+                        try await buildMusicTrack(segments: filled, totalDuration: videoDuration, output: musicTrack)
+                        let withMusic = scratch.appendingPathComponent("with_music.mp4")
+                        try await overlayMusicTrack(video: assembled, musicTrack: musicTrack,
+                                                    segments: filled, output: withMusic)
+                        assembled = withMusic
+                    } catch {
+                        try Task.checkCancellation()
+                        complete = false
+                        emit("Music overlay failed, continuing without music (\(error))")
+                    }
+                }
+            }
+        }
         if finishingWasCached {
             emit("Finishing cache hit; assembly and overlay encodes=0")
             PerfSignpost.event("FinishingCacheHit")
@@ -1470,73 +1543,9 @@ actor MultitrackRenderer {
                 assembled = withDub
             }
 
-            // A Wizard document mixes its music like the Wizard: one track from
-            // the start under the whole reel, fixed gain, 2 s fade, no ducking.
-            if document.musicMix == TimelineDocument.wizardMusicMix,
-               let item = document.soundTrack.min(by: { $0.startTime < $1.startTime }) {
-                let musicLookup = Self.musicLibraryOverride ?? Dictionary(uniqueKeysWithValues:
-                    WizardEngine.availableMusic().map { ($0.name, $0.url) })
-                if let url = musicLookup[item.name] {
-                    emit("Adding music (\(item.name))...")
-                    let withMusic = scratch.appendingPathComponent("with_music.mp4")
-                    do {
-                        try await render.overlayMusic(video: assembled, music: url, output: withMusic, volume: item.volume)
-                        assembled = withMusic
-                    } catch {
-                        try Task.checkCancellation()
-                        complete = false
-                        emit("Music overlay failed, continuing without music (\(error))")
-                    }
-                } else {
-                    emit("Music '\(item.name)' is not in the music library; continuing without music")
-                }
-            } else if !document.soundTrack.isEmpty {
-                // Music track (blocks with silence-filled gaps + original-audio ducking).
-                let musicLookup = Self.musicLibraryOverride ?? Dictionary(uniqueKeysWithValues:
-                    WizardEngine.availableMusic().map { ($0.name, $0.url) })
-                var blocks: [(start: Double, duration: Double, music: URL?, volume: Int, offset: Double)] = []
-                for item in document.soundTrack.sorted(by: { $0.startTime < $1.startTime }) {
-                    guard let url = musicLookup[item.name], item.duration > 0 else { continue }
-                    let start = clock.map(item.startTime)
-                    let end = clock.map(item.startTime + item.duration, end: true)
-                    guard end > start else { continue }
-                    blocks.append((start, end - start, url, item.volume, item.sourceOffset))
-                }
-                // A bumper owns the sound as well as the picture: cut every
-                // music block around the measured bumper spans. Each remaining
-                // piece keeps its offset into the song so it continues, not restarts.
-                blocks = blocks.flatMap { block in
-                    TimelineDocument.subtracting(bumperSpans, from: block.start..<(block.start + block.duration))
-                        .map { (start: $0.lowerBound, duration: $0.upperBound - $0.lowerBound,
-                                music: block.music, volume: block.volume, offset: block.offset + ($0.lowerBound - block.start)) }
-                }
-                if !blocks.isEmpty {
-                    var filled: [(start: Double, duration: Double, music: URL?, volume: Int, offset: Double)] = []
-                    var soundCursor = 0.0
-                    for block in blocks {
-                        if block.start > soundCursor + 0.05 {
-                            filled.append((soundCursor, block.start - soundCursor, nil, 0, 0))
-                        }
-                        filled.append(block)
-                        soundCursor = block.start + block.duration
-                    }
-                    if soundCursor < videoDuration {
-                        filled.append((soundCursor, videoDuration - soundCursor, nil, 0, 0))
-                    }
-                    emit("Building music track (\(blocks.count) block(s))…")
-                    let musicTrack = scratch.appendingPathComponent("music_track.m4a")
-                    do {
-                        try await buildMusicTrack(segments: filled, totalDuration: videoDuration, output: musicTrack)
-                        let withMusic = scratch.appendingPathComponent("with_music.mp4")
-                        try await overlayMusicTrack(video: assembled, musicTrack: musicTrack,
-                                                    segments: filled, output: withMusic)
-                        assembled = withMusic
-                    } catch {
-                        try Task.checkCancellation()
-                        complete = false
-                        emit("Music overlay failed, continuing without music (\(error))")
-                    }
-                }
+            // A faster reel gets its music last, once it is as long as it stays.
+            if faster == nil {
+                try await addMusic(videoDuration, bumperSpans) { clock.map($0, end: $1) }
             }
 
             let remainingOverlays = overlayPlan.remaining.compactMap { overlay -> TimedOverlayPNG? in
@@ -1580,6 +1589,22 @@ actor MultitrackRenderer {
             }
         }
 
+        // The cache keeps the reel at normal speed, so another speed reuses it.
+        let cached = assembled
+        var savedDocument = document
+        if let faster {
+            let length = await FFmpeg.duration(of: assembled)
+            let pieces = ReelSpeed.pieces(document: document, speed: faster, clock: clock, duration: length)
+            emit("Speeding the reel up to \(ReelSpeed.label(faster))…")
+            let spedUp = scratch.appendingPathComponent("faster.mp4")
+            try await ReelSpeed.render(assembled, pieces: pieces, output: spedUp)
+            assembled = spedUp
+            savedDocument.reelSpeed = ReelSpeed(speed: faster, pieces: pieces)
+            try await addMusic(await FFmpeg.duration(of: assembled), bumperSpans.map { ReelSpeed.map($0.lowerBound, pieces)..<ReelSpeed.map($0.upperBound, pieces) }) {
+                ReelSpeed.map(clock.map($0, end: $1), pieces)
+            }
+        }
+
         // Speech Polish runs on the final mix (after dub, music and overlays)
         // so the loudness target applies to what the viewer hears. `assembled`
         // stays unpolished: it is the finishing cache's entry, keyed without
@@ -1610,7 +1635,7 @@ actor MultitrackRenderer {
 
         try Task.checkCancellation()
         let finishingArtifact = finishingWasCached ? nil : finishingKey.map {
-            RenderSegmentCache.Entry(key: $0, source: assembled)
+            RenderSegmentCache.Entry(key: $0, source: cached)
         }
         let finishingArtifacts = framingArtifacts + assemblyArtifacts.withLock { $0 } + rangeArtifacts
             + [finishingArtifact].compactMap { $0 }
@@ -1625,7 +1650,7 @@ actor MultitrackRenderer {
         // Persist the COMPLETE editable document so "Open in Builder" (in
         // either app) restores every clip flag and layer setting.
         let encoder = JSONEncoder()
-        let timelineJSON = (try? encoder.encode(document))
+        let timelineJSON = (try? encoder.encode(savedDocument))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         let recordID = try await database.insertGeneratedVideo(path: outputURL.path,
                                                                duration: (finalDuration * 10).rounded() / 10,

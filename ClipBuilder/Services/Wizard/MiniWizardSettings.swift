@@ -115,6 +115,8 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
     /// With a dub by Eleven v4: `DubDelivery`.
     var dubContext = false
     var dubExpressive = false
+    /// The finished reel a little faster (`ReelSpeed`); nil is normal.
+    var reelSpeed: Double?
     /// "original" keeps the fixed overlay's words in every dub; nil
     /// translates them. Set by a recipe; Express has no control of its own.
     var overlayTextLanguage: String?
@@ -182,7 +184,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         case removeFillerWords, drawnPauses, strikeHighlightStyle
         case actionOverlays, pauseOnContact, pauseOnContactSeconds, slowIntoContact, slowIntoContactStrength, flashOnContact
         case overlay, overlayTemplate, overlayStart, overlayDuration, overlayTexts, overlayPosition, overlayEdits, overlayAvoidOverlap, textAvoidance, outputMode, transition, look
-        case muteSourceAudio, music, musicTrack, dub, dubLanguage, dubLanguages, dubLanguagesFrom, lipSync, dubRoomSound, dubContext, dubExpressive
+        case muteSourceAudio, music, musicTrack, dub, dubLanguage, dubLanguages, dubLanguagesFrom, lipSync, dubRoomSound, dubContext, dubExpressive, reelSpeed
         case overlayTextLanguage
     }
     /// Legacy controls remain readable; new snapshots carry only Framing.
@@ -248,6 +250,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         if dubRoomSound { try c.encode(dubRoomSound, forKey: .dubRoomSound) }
         if dubContext { try c.encode(dubContext, forKey: .dubContext) }
         if dubExpressive { try c.encode(dubExpressive, forKey: .dubExpressive) }
+        try c.encodeIfPresent(reelSpeed, forKey: .reelSpeed)
     }
 
 
@@ -320,6 +323,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         dubRoomSound = try c.decodeIfPresent(Bool.self, forKey: .dubRoomSound) ?? false
         dubContext = try c.decodeIfPresent(Bool.self, forKey: .dubContext) ?? false
         dubExpressive = try c.decodeIfPresent(Bool.self, forKey: .dubExpressive) ?? false
+        reelSpeed = ReelSpeed.valid(try c.decodeIfPresent(Double.self, forKey: .reelSpeed))
         framing = try c.decodeIfPresent(Framing.self, forKey: .framing) ?? Framing()
         let oldKeys: [WizardOptions.CodingKeys] = [.podcastFraming, .highlightFraming, .interviewZoom,
             .interviewZoomMoves, .interviewCuts, .interviewPunchIn, .framingCamera]
@@ -367,6 +371,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         result.dubRoomSound = dub && dubRoomSound ? true : nil
         result.dubContext = dub && dubContext ? true : nil
         result.dubExpressive = dub && dubExpressive ? true : nil
+        result.reelSpeed = ReelSpeed.valid(reelSpeed)
         result.overlayTextLanguage = overlayTextLanguage
         result.includeIntroBumper = introVideo
         result.includeOutroBumper = outroVideo
@@ -681,6 +686,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         result.dubLanguagesFrom = defaults.string(forKey: key(.dubLanguagesFrom))
         if defaults.object(forKey: key(.dub)) == nil { result.dub = result.dubLanguage != nil }
         result.overlayTextLanguage = defaults.string(forKey: key(.overlayTextLanguage))
+        result.reelSpeed = ReelSpeed.valid(defaults.object(forKey: key(.reelSpeed)) as? Double)
         for (field, path) in booleanFields {
             if defaults.object(forKey: key(field)) != nil { result[keyPath: path] = defaults.bool(forKey: key(field)) }
         }
@@ -758,6 +764,7 @@ nonisolated struct MiniWizardSettings: Equatable, Hashable, Sendable, Codable {
         set(dubLanguages.map { LanguageTarget.cleaned($0).joined(separator: ",") }, forKey: key(.dubLanguages))
         set(dubLanguagesFrom, forKey: key(.dubLanguagesFrom))
         set(overlayTextLanguage, forKey: key(.overlayTextLanguage))
+        set(reelSpeed, forKey: key(.reelSpeed))
         for (field, path) in Self.booleanFields where field != .interviewCuts && field != .interviewZoomMoves {
             set(self[keyPath: path], forKey: key(field))
         }

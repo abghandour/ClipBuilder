@@ -71,10 +71,11 @@ nonisolated enum ProjectLanguageResolver {
         return unique(languages.spoken)
     }
 
+    /// One code per language, the first given ("en" beside "en-US" goes).
     static func unique(_ values: [String]) -> [String] {
         var seen = Set<String>()
         return values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "_", with: "-") }
-            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+            .filter { !$0.isEmpty && seen.insert(LanguageFamily.base($0)).inserted }
     }
 
     static func languageCode(_ locale: String) -> String {

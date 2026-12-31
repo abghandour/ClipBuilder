@@ -520,6 +520,13 @@ struct LibraryView: View {
                     Button("Export Other Formats or Subtitles…", systemImage: "rectangle.stack") {
                         formatExportTarget = video
                     }
+                    Menu("Change Speed", systemImage: "gauge.with.dots.needle.67percent") {
+                        Section("Makes a faster copy, music included") {
+                            ForEach(ReelSpeed.choices, id: \.self) { speed in
+                                Button(ReelSpeed.label(speed)) { store.changeSpeed(of: video, to: speed) }
+                            }
+                        }
+                    }
                     if !video.caption.isEmpty {
                         Button("Copy Caption", systemImage: "doc.on.doc") {
                             NSPasteboard.general.clearContents()

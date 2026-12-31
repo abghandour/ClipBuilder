@@ -13,6 +13,7 @@ struct BuilderInspector: View {
             VStack(alignment: .leading, spacing: 0) {
                 DubInspector()
                 SpeechPolishInspector()
+                ReelSpeedInspector()
                 if !model.reviewFlags.isEmpty {
                     ReviewFlagsInspector()
                 }

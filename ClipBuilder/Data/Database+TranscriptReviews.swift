@@ -54,7 +54,9 @@ extension Database {
         let key = try reviewedSetKey(videoID: videoID, key: transcriptionKey)
         let rows = try fetchTranscripts(videoID: videoID, transcriptionKey: key)
         let groups = TranscriptReview.groups(rows)
-        let present = language.isTranslation ? language : groups.keys.first { !$0.isTranslation }
+        let present = groups.keys.first {
+                    language.isTranslation ? $0.isTranslation && LanguageFamily.same($0.code, language.code) : !$0.isTranslation
+                }
         guard let present, let languageRows = groups[present] else { return false }
         try connection.transaction {
             // The spoken language is keyed by is_translation = 0 alone: an
@@ -80,8 +82,8 @@ extension Database {
         let key = try reviewedSetKey(videoID: videoID, key: transcriptionKey)
         if language.isTranslation {
             try connection.execute("""
-                DELETE FROM transcript_reviews WHERE video_id = ? AND transcription_key = ? AND is_translation = 1 AND language = ?
-                """, [.integer(videoID), .text(key ?? ""), .text(language.code)])
+                DELETE FROM transcript_reviews WHERE video_id = ? AND transcription_key = ? AND is_translation = 1 AND \(Self.sameLanguagePredicate)
+                """, [.integer(videoID), .text(key ?? ""), .text(LanguageFamily.base(language.code))])
         } else {
             try connection.execute("DELETE FROM transcript_reviews WHERE video_id = ? AND transcription_key = ? AND is_translation = 0",
                                    [.integer(videoID), .text(key ?? "")])
@@ -103,15 +105,17 @@ extension Database {
         let groups = TranscriptReview.groups(try fetchTranscripts(videoID: videoID, transcriptionKey: key))
         try connection.transaction {
             for language in languages {
-                let present = language.isTranslation ? language : groups.keys.first { !$0.isTranslation }
+                let present = groups.keys.first {
+                    language.isTranslation ? $0.isTranslation && LanguageFamily.same($0.code, language.code) : !$0.isTranslation
+                }
                 guard let present, let rows = groups[present] else { continue }
-                let match = present.isTranslation ? "is_translation = 1 AND language = ?" : "is_translation = 0"
+                let match = present.isTranslation ? "is_translation = 1 AND \(Self.sameLanguagePredicate)" : "is_translation = 0"
                 try connection.execute("""
                     UPDATE transcript_reviews SET content_hash = ?, reviewed_at = ?, reviewed_by = COALESCE(?, reviewed_by)
                     WHERE video_id = ? AND transcription_key = ? AND \(match)
                     """, [.text(TranscriptReview.hash(rows: rows)), .real(Date().timeIntervalSince1970),
                           reviewedBy.map(SQLValue.text) ?? .null, .integer(videoID), .text(key ?? "")]
-                        + (present.isTranslation ? [.text(present.code)] : []))
+                        + (present.isTranslation ? [.text(LanguageFamily.base(present.code))] : []))
             }
         }
     }

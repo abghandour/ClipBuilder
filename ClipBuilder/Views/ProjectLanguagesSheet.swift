@@ -48,7 +48,7 @@ struct ProjectLanguagesSheet: View {
         .padding(Theme.spaceL)
         .frame(width: 540, height: 540)
         .task {
-            spokenChoices = await SpeechTranscriber.supportedLocales.map(\.identifier).sorted {
+            spokenChoices = LanguageFamily.onePerLanguage(await SpeechTranscriber.supportedLocales.map(\.identifier).sorted()).sorted {
                 DubLanguageChoices.name($0).localizedStandardCompare(DubLanguageChoices.name($1)) == .orderedAscending
             }
             let voices = await DubLanguageChoices.voices(engine: store.editingDefaults.footage.dubEngine.flatMap(DubVoiceEngine.init(rawValue:)))
@@ -69,7 +69,7 @@ struct ProjectLanguagesSheet: View {
             if values.wrappedValue.isEmpty { Text("Use profile defaults").foregroundStyle(.secondary) }
             Menu("Add Language…") {
                 ForEach(choices.filter { choice in
-                    !values.wrappedValue.contains { ProjectLanguageResolver.unique([$0]) == ProjectLanguageResolver.unique([choice]) }
+                    !values.wrappedValue.contains { LanguageFamily.same($0, choice) }
                 }, id: \.self) { language in
                     Button(DubLanguageChoices.name(language)) {
                         values.wrappedValue = ProjectLanguageResolver.unique(values.wrappedValue + [language])

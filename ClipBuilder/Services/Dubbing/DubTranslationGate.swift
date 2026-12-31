@@ -29,8 +29,8 @@ nonisolated enum DubTranslationGate {
             return []
         }
         func translations(_ rows: [TranscriptRow]) -> [TranscriptRow] {
-            rows.filter {
-                $0.isTranslation && $0.language == language && $0.provider != "original"
+            rows.translations(into: language).filter {
+                $0.provider != "original"
                     && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && inRange($0)
             }
         }

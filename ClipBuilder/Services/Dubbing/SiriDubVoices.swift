@@ -173,7 +173,7 @@ nonisolated enum SiriDubVoices {
         return [
             "In Shortcuts, create a new shortcut (File › New Shortcut).",
             "Add the action “Make Spoken Audio from Text”.",
-            "Open its options (the chevron) and set Language to \(DubLanguageChoices.name(voice.language)) and Voice to \(picker).",
+            "Open its options (the chevron) and set Language to \(DubLanguageChoices.regionName(voice.language)) and Voice to \(picker).",
             "Right-click the text field, choose Insert Variable › Shortcut Input.",
             "Name the shortcut exactly “\(shortcutName(for: voice.identifier))” and close it.",
             "The first dub line asks “Allow … to output 1 media item?”: choose Always Allow.",

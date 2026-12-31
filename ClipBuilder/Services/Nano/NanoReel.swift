@@ -150,6 +150,8 @@ nonisolated struct NanoReelRequest: Identifiable, Sendable {
     /// The reel's own room sound switch; nil follows the recipe.
     var roomSound: Bool? = nil
     var delivery: DubDeliveryChoice? = nil
+    /// The reel's own speed, 1 for normal; nil follows the recipe.
+    var speed: Double? = nil
     /// Each dub's own passages by `NanoLanguagePick` key, as they were
     /// checked: Try Again and a queued reel play the same ones. Nil lets the
     /// render move the ends to whole sentences itself (Talking Head).

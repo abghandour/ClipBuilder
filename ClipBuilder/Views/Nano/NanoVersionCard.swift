@@ -28,7 +28,8 @@ struct NanoVersionCard: View {
     var body: some View {
         let reading = store.nano.reading(target.dubLanguage)
         VStack(alignment: .leading, spacing: Theme.spaceS) {
-            header(seconds: reading.seconds)
+            let pieces = store.nanoSpeedPieces(target.dubLanguage, video: video)
+            header(seconds: pieces.isEmpty ? reading.seconds : ReelSpeed.seconds(pieces))
             if let made, isPicked {
                 HStack(spacing: Theme.spaceS) {
                     Label("Already made", systemImage: "checkmark").foregroundStyle(.green).lineLimit(1).truncationMode(.tail)
@@ -70,6 +71,7 @@ struct NanoVersionCard: View {
                     }
                     .help("Take the voices out of the recording and play the rest under every dub of this reel. The recipe stays as it is.")
                 }
+                speed(pieces, from: reading.seconds)
             }
         }
         .padding(Theme.spaceM)
@@ -152,6 +154,29 @@ struct NanoVersionCard: View {
                 }
             }
         }
+    }
+
+    /// One speed for the reel, and how long it leaves this version.
+    private func speed(_ pieces: [ReelSpeed.Piece], from seconds: Double) -> some View {
+        row("Speed") {
+            let chosen = store.nanoSpeed(video)
+            ReelSpeedPicker(speed: Binding(get: { chosen }, set: { store.nanoSetSpeed($0, video: video) }))
+                .controlSize(.small)
+            let slower = chosen.map { speed in
+                (target.dubLanguage.flatMap { store.nanoShownVoices($0, video: video) }?.heard ?? [])
+                    .count { ReelSpeed.allowed($0, speed: speed) < speed - 0.02 }
+            } ?? 0
+            Group {
+                if slower > 0 {
+                    Text("\(slower) line\(slower == 1 ? " is" : "s are") fast already")
+                        .help("Said fast to fit already, so \(slower == 1 ? "it is" : "they are") sped up less, or not at all.")
+                } else if !pieces.isEmpty {
+                    Text("Was \(NanoPassagePick.clock(seconds))")
+                }
+            }
+            .foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+        }
+        .help("Plays every version of this reel a little faster, at the same pitch. The recipe stays as it is.")
     }
 
     private func row(_ label: String, @ViewBuilder _ content: () -> some View) -> some View {

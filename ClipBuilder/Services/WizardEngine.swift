@@ -27,7 +27,7 @@ import Foundation
 
 nonisolated struct WizardOptions: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
-        case dubLanguage, dubLanguages, dubLanguagesFrom, manualBRoll, placedBRoll, lipSync, lipSyncOff, previewLanguage, dubRoomSound, dubContext, dubExpressive
+        case dubLanguage, dubLanguages, dubLanguagesFrom, manualBRoll, placedBRoll, lipSync, lipSyncOff, previewLanguage, dubRoomSound, dubContext, dubExpressive, reelSpeed
         case voiceOverBedLevel
         case removeFillerWords, drawnPauses, strikeHighlightStyle
         case strikeStats, strikeHighlights, strikeImpactFreeze, strikeSlowMotion, strikeFlash, strikeUnits, strikeSpeedCallouts, strikeGrapplingCard, strikeRoundCard
@@ -60,6 +60,7 @@ nonisolated struct WizardOptions: Codable, Sendable {
         try c.encodeIfPresent(lipSync, forKey: .lipSync)
         try c.encodeIfPresent(lipSyncOff, forKey: .lipSyncOff)
         try c.encodeIfPresent(dubRoomSound, forKey: .dubRoomSound)
+        try c.encodeIfPresent(reelSpeed, forKey: .reelSpeed)
         try c.encodeIfPresent(dubContext, forKey: .dubContext)
         try c.encodeIfPresent(dubExpressive, forKey: .dubExpressive)
         try c.encodeIfPresent(manualBRoll, forKey: .manualBRoll)
@@ -222,6 +223,8 @@ nonisolated struct WizardOptions: Codable, Sendable {
     var lipSyncOff: [String]?
     /// The recording's room is heard under the dubs (`DubRoomSound`, free); nil is off.
     var dubRoomSound: Bool?
+    /// The finished reel plays this much faster, dubs included (`ReelSpeed`); nil is normal speed.
+    var reelSpeed: Double?
     /// Eleven v4 hears the lines around each one, and is given acting tags
     /// (`DubDelivery`); nil is off.
     var dubContext: Bool?
@@ -3114,7 +3117,7 @@ actor WizardEngine {
                 rangesByVideo[scene.videoID, default: []].append((cut.start, cut.end))
             }
         }
-        let languageName = Locale(identifier: "en").localizedString(forIdentifier: target) ?? target
+        let languageName = Locale(identifier: "en").localizedString(forLanguageCode: LanguageFamily.base(target)) ?? target
         let ranges = rangesByVideo
         // Each source video is its own model request: a few side by side.
         _ = try await BoundedConcurrency.map(sources, limit: 3) { _, scene in
@@ -3132,7 +3135,7 @@ actor WizardEngine {
             let rows = try await database.fetchTranscripts(videoID: scene.videoID)
             let originals = WizardCaptionChoices.rowsNeedingTranslation(
                 originals: rows.filter { !$0.isTranslation && !SameLanguageTranslations.isSame(target, spoken: $0.language) },
-                translations: rows.filter { $0.isTranslation && $0.language == target },
+                translations: rows.translations(into: target),
                 ranges: ranges, padding: 1)
             guard !originals.isEmpty else { return }
             emit("Captions: translating \(originals.count) lines of \(scene.videoFilename) to \(languageName)…")
@@ -3169,7 +3172,7 @@ actor WizardEngine {
            try await !database.hasTranscriptTranslation(videoID: videoID, language: language, start: start, end: end) {
             let originals = try await database.transcriptSegments(videoID: videoID, start: start, end: end)
             if !originals.isEmpty, await fallbacks.shouldLog(videoID: videoID, language: language) {
-                let name = Locale(identifier: "en").localizedString(forIdentifier: language) ?? language
+                let name = Locale(identifier: "en").localizedString(forLanguageCode: LanguageFamily.base(language)) ?? language
                 emit("Captions: no \(name) translation for \(filename) in this cut — using the original language")
             }
             return FillerCutRules.captions(originals, removing: fillerSpans)
@@ -5486,6 +5489,7 @@ actor WizardEngine {
         // framing camera when that names one; clips that name one use it).
         document.framingCamera = "balanced"
         document.musicMix = document.soundTrack.isEmpty ? nil : TimelineDocument.wizardMusicMix
+        document.reelSpeed = ReelSpeed.valid(options.reelSpeed).map { ReelSpeed(speed: $0) }
     }
 
     private func jobsSourcePaths(_ plan: WizardPlan, sceneMap: [Int64: SceneRecord]) -> [String] {
@@ -5596,7 +5600,7 @@ actor WizardEngine {
                                        sceneMap: sceneMap, scratch: scratch, emit: emit)
         let plan = prepared.plan
         let profile = prepared.profile
-        let document = prepared.document
+        var document = prepared.document
         let cutDocuments = prepared.cutDocuments
         let podcastCuts = prepared.podcastCuts
         let jobs = prepared.jobs
@@ -5760,7 +5764,7 @@ actor WizardEngine {
                 let joinOverlaps = JoinOverlaps()
                 try await render.concatenate(clips: clipURLs, transitions: clipTransitions.map { Optional($0) },
                                              output: assembled, clipDurations: durations, overlaps: joinOverlaps)
-                if voice != nil {
+                if voice != nil || document.reelSpeed != nil {
                     let clockClips = Self.preparedDocument(from: document, clipURLs: clipURLs,
                         transitions: clipTransitions).videoTrack.filter { !$0.isCutaway }.sorted { $0.startTime < $1.startTime }
                     reelClock = RenderClock(segmentStarts: clockClips.map(\.startTime),
@@ -5780,6 +5784,21 @@ actor WizardEngine {
                 try FileManager.default.copyItemReplacing(at: voiced, to: assembled)
                 try? FileManager.default.removeItem(at: voiced)
             }
+        }
+
+        // A little faster, when asked: everything said and shown is in place,
+        // and the music comes after, at its own tempo.
+        if let speed = document.reelSpeed?.speed {
+            let pieces = ReelSpeed.pieces(document: document, speed: speed, clock: reelClock, duration: await FFmpeg.duration(of: assembled))
+            emit("Speeding the reel up to \(ReelSpeed.label(speed))...")
+            try await WizardTiming.measure("speed", emit: emit) {
+                let faster = scratch.appendingPathComponent("faster.mp4")
+                try await ReelSpeed.render(assembled, pieces: pieces, output: faster)
+                try FileManager.default.copyItemReplacing(at: faster, to: assembled)
+                try? FileManager.default.removeItem(at: faster)
+            }
+            document.reelSpeed?.pieces = pieces
+            emit(String(format: "Speed: %.1fs is now %.1fs", pieces.last?.end ?? 0, ReelSpeed.seconds(pieces)))
         }
 
         let outputURL = try outputFile(profile: profile, plan: plan, duration: await FFmpeg.duration(of: assembled),
@@ -5857,7 +5876,7 @@ actor WizardEngine {
                                                                    sourceVideoPaths: Array(Set(plan.clips.compactMap { sceneMap[$0.sceneID]?.videoPath })).sorted(),
                                                                    sourceSceneIDs: plan.clips.map(\.sceneID), modelPrompts: AIRunCapture.current?.prompts ?? [:]),
                                                                roles: (plan.provenance.map { [AIRole(role: "Plan", provenance: $0)] } ?? [])
-                                                                   + (AIRunCapture.current?.roles.filter { $0.provenance.task == "broll" || $0.provenance.task == "translate" } ?? []),
+                                                                   + (AIRunCapture.current?.roles.filter { $0.provenance.task == "broll" || $0.provenance.task == "translate" || $0.provenance.task == "dub_translation" } ?? []),
                                                                reviewFlagsJSON: ReviewFlagBuilder.encode(reviewFlags),
                                                                planJSON: prepared.recordedPlanJSON,
                                                                language: language.code, languageGroupID: language.groupID)

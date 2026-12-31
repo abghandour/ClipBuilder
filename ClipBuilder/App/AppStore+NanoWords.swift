@@ -76,11 +76,26 @@ extension AppStore {
                    profileGeneration: generation, subjectID: nanoShortenJobID(video.id, language, passage), reportsFailure: false) { [weak self] log in
             do {
                 let whole = lines.map(\.text).joined(separator: " ")
-                let reply = try await ai.call(prompt: longer ? NanoDubWords.lengthenPrompt(long, passage: whole, language: language)
-                                                  : NanoDubWords.shortenPrompt(long, passage: whole, language: language),
-                                              task: .translate, timeout: 120, maximumAttempts: 2, log: log)
-                guard let texts = longer ? NanoDubWords.lengthened(reply.text, lines: long)
-                    : NanoDubWords.shortened(reply.text, lines: long) else {
+                var texts: [String: String] = [:]
+                var open = long
+                // Once more for the lines that still do not fit.
+                for again in [false, true] where !open.isEmpty {
+                    do {
+                        let reply = try await ai.call(prompt: longer ? NanoDubWords.lengthenPrompt(open, passage: whole, language: language)
+                                                          : NanoDubWords.shortenPrompt(open, passage: whole, language: language, again: again),
+                                                      task: .dubTranslation, timeout: 120, maximumAttempts: 2,
+                                                      thinkingBudget: NanoDubWords.fitThinking, log: log)
+                        let found = longer ? NanoDubWords.lengthened(reply.text, lines: open) : NanoDubWords.shortened(reply.text, lines: open)
+                        texts.merge(found ?? [:]) { $1 }
+                    } catch {
+                        // What the first try found is still good.
+                        if error is CancellationError || texts.isEmpty { throw error }
+                        try Task.checkCancellation()
+                    }
+                    for index in open.indices { open[index].text = texts[open[index].id] ?? open[index].text }
+                    open = longer ? NanoDubWords.tooShort(open) : NanoDubWords.tooLong(open)
+                }
+                guard !texts.isEmpty else {
                     throw AIError.unusableResponse("the AI found no \(longer ? "fuller" : "shorter") way to say it")
                 }
                 guard let self, generation == self.profileGeneration else { return nil }
