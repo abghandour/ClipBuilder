@@ -57,6 +57,15 @@ nonisolated enum TranscriptTranslationRows {
         return hidden
     }
 
+    /// Whether each text carries its language's code. The spoken line and
+    /// one grey translation read without it; three texts, or one of several
+    /// languages on its own, do not.
+    static func showsCodes(all: [Language], hidden: Set<Language>) -> Bool {
+        let shown = all.filter { !hidden.contains($0) }
+        if shown.count == 2 { return shown.allSatisfy(\.isTranslation) }
+        return shown.count > 2 || (shown.count == 1 && all.count > 1)
+    }
+
     /// A language's short name for a crowded bar: "PT", "EN", never a
     /// region. A transcript has one version per language (LanguageFamily).
     static func shortLabel(_ language: Language) -> String { LanguageFamily.base(language.code).uppercased() }

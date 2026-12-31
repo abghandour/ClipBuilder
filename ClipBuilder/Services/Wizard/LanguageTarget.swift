@@ -259,7 +259,7 @@ nonisolated enum WizardDubLanguagesStorage {
         let single = single.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !single.isEmpty else { return [] }
         let list = decode(json) ?? []
-        return list.contains(where: { $0.caseInsensitiveCompare(single) == .orderedSame }) ? list : [single]
+        return list.contains(where: { LanguageTarget.sameCode($0, single) }) ? list : [single]
     }
 
     static func encode(_ languages: [String]) -> String {

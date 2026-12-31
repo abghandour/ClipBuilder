@@ -48,7 +48,7 @@ struct AnalysisBatchControl: View {
             }
         }
         .lineLimit(1).fixedSize()
-        .buttonStyle(.borderlessHover)
+        .modifier(BatchButtonStyle(compact: compact))
         .accessibilityLabel("Change analysis batch")
         .help("\(active.run?.sceneCount ?? 0) active scenes · \(runs.count) batches"
               + (active.missingPin ? " · pinned batch not on this Mac yet" : ""))
@@ -126,6 +126,14 @@ struct AnalysisBatchControl: View {
             .controlSize(.small).lineLimit(1).fixedSize()
             Divider()
         }
+    }
+}
+
+/// Plain in a table cell, a normal button in the inspector.
+private struct BatchButtonStyle: ViewModifier {
+    let compact: Bool
+    func body(content: Content) -> some View {
+        if compact { content.buttonStyle(.borderlessHover) } else { content.buttonStyle(.bordered).controlSize(.small) }
     }
 }
 

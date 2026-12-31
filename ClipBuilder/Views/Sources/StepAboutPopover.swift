@@ -48,3 +48,25 @@ struct StepAboutPopover: View {
         }
     }
 }
+
+/// A step's name with a quiet ⓘ: opens what the step does.
+struct StepNameButton: View {
+    let title: String
+    var dimmed = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Text(title).foregroundStyle(dimmed ? .secondary : .primary)
+                Image(systemName: "info.circle").font(.caption2).foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .font(.caption)
+            .lineLimit(1).fixedSize()
+        }
+        .buttonStyle(.borderlessHover)
+        .help("What \(title) does")
+        .accessibilityLabel("About \(title)")
+    }
+}

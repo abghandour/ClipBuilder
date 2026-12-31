@@ -298,7 +298,7 @@ extension SyncTable {
         case "dub_takes": "Dub takes"
         case "dub_speaker_overrides": "Dub speaker choices"
         case "transcript_reviews": "Transcript reviews"
-        case "gaze_spans": "Gaze analysis"
+        case "gaze_spans": "Eye contact"
         case "technique_analyses": "Technique analyses"
         case "fighter_bindings": "Fighter names"
         case "telestrations": "Drawings"

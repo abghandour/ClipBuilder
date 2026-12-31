@@ -243,6 +243,8 @@ final class NanoModel {
             ? draft.clips.map { NanoLanguagePassage(clip: $0, original: $0, state: .same) }
             : NanoLanguageCuts.passages(draft.clips, edits: key.edits, speech: speech)
         let meaning = NanoPassageCheck.meaningLanguage
+        // The AI's own words are kept as edits too: only the user's may differ from the original.
+        let typed = key.lineEdits.filter { $0.value.isTyped }
         let value = NanoLanguageReading(entries: passages.map { passage in
             let range = passage.clip.range
             let text = words.filter { TranscriptQATrim.contains($0, in: range) }.map(\.text).joined(separator: " ")
@@ -251,7 +253,7 @@ final class NanoModel {
                          key: NanoPassageCheck.key(range, language: language, meaning: meaning, original: text, rows: content.rows,
                                                    edits: key.lineEdits),
                          cutsStart: cut.start, cutsEnd: cut.end,
-                         edited: language.map { !DubLineEdits.words(in: range, language: $0, rows: content.rows, edits: key.lineEdits).isEmpty } ?? false)
+                         edited: language.map { !DubLineEdits.words(in: range, language: $0, rows: content.rows, edits: typed).isEmpty } ?? false)
         })
         readings[code] = (key, value)
         return value

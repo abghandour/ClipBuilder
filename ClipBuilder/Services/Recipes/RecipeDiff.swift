@@ -218,7 +218,7 @@ nonisolated enum RecipeDiff {
                 guard let codes = WizardPresetBridge.dubLanguages(overrides[list]) else { continue }
                 func listed(_ value: JSONSetting?) -> Bool {
                     guard let code = value?.string else { return false }
-                    return codes.contains { $0.caseInsensitiveCompare(code.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame }
+                    return codes.contains { LanguageTarget.sameCode($0, code) }
                 }
                 guard !listed(current[full]) else { continue }
                 let asked = recipe?.askedKeys ?? []

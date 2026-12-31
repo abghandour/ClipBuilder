@@ -1,7 +1,7 @@
 import Foundation
 
 /// On-device topic boundary detection using pauses, questions, speaker turns,
-/// and a maximum chapter span. Titles are derived from the transcript itself.
+/// and a maximum chapter span. Titles are stand-ins until TopicNaming names them.
 nonisolated enum TopicSegmenter {
     /// A speaker's uninterrupted run stays in one topic up to this long.
     static let speakerRunSpan = 75.0
@@ -30,23 +30,7 @@ nonisolated enum TopicSegmenter {
         for (index, group) in groups.enumerated() {
             guard let first = group.first, let last = group.last else { continue }
             let summary = group.map(\.text).joined(separator: " ")
-            let cleaned = summary.replacingOccurrences(
-                of: "[^[:alnum:]'’-]+",
-                with: " ",
-                options: .regularExpression
-            )
-            let titleWords =
-                cleaned
-                .split(separator: " ")
-                .filter { $0.count > 2 }
-                .prefix(7)
-                .map { String($0) }
-            let title: String
-            if titleWords.isEmpty {
-                title = "Topic \(index + 1)"
-            } else {
-                title = titleWords.joined(separator: " ").capitalized
-            }
+            let title = keywordTitle(String(summary.prefix(500))) ?? "Topic \(index + 1)"
             topics.append(
                 TopicRange(
                     id: 0, videoID: videoID, title: title,
@@ -55,6 +39,14 @@ nonisolated enum TopicSegmenter {
                     speakerKeys: Array(Set(group.compactMap(\.speakerKey))).sorted()))
         }
         return topics
+    }
+
+    /// A stand-in title from a topic's first longer words, until TopicNaming
+    /// has a real one; nil when there are none.
+    static func keywordTitle(_ summary: String) -> String? {
+        let cleaned = summary.replacingOccurrences(of: "[^[:alnum:]'’-]+", with: " ", options: .regularExpression)
+        let words: [String] = cleaned.split(separator: " ").filter { $0.count > 2 }.prefix(7).map { String($0) }
+        return words.isEmpty ? nil : words.joined(separator: " ").capitalized
     }
 
     /// Consecutive lines by one speaker, close together, joined into one

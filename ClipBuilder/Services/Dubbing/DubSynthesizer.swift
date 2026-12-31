@@ -46,17 +46,12 @@ actor DubSynthesizer {
     }
 
     nonisolated static func installedVoices(language: String? = nil) -> [Voice] {
-        let voices = AVSpeechSynthesisVoice.speechVoices().filter { voice in
-            guard let language else { return true }
-            let requested = language.replacingOccurrences(of: "_", with: "-").lowercased()
-            let available = voice.language.lowercased()
-            return available == requested || (!requested.contains("-") && available.hasPrefix(requested + "-"))
-        }.filter { !Voice.isNovelty($0.identifier) }.map {
+        let voices = AVSpeechSynthesisVoice.speechVoices().filter { !Voice.isNovelty($0.identifier) }.map {
             Voice(identifier: $0.identifier, language: $0.language, name: $0.name,
                   quality: Voice.rank(identifier: $0.identifier, quality: $0.quality),
                   gender: $0.gender == .male ? .male : $0.gender == .female ? .female : DubVoiceGender.inferred(voiceName: $0.name))
         }
-        return ranked(voices)
+        return ranked(language.map { DubLanguageChoices.speaking($0, in: voices) } ?? voices)
     }
 
     /// Best voices first within a language, so round-robin assignment hands

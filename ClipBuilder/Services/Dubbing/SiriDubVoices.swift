@@ -80,10 +80,8 @@ nonisolated enum SiriDubVoices {
                   let properties = root["MobileAssetProperties"] as? [String: Any] else { return nil }
             return properties["AssetSpecifier"] as? String
         }
-        return voices(fromSpecifiers: specifiers).filter { voice in
-            guard let language else { return true }
-            return DubLanguageChoices.matches(voice.language, requested: language)
-        }
+        let all = voices(fromSpecifiers: specifiers)
+        return language.map { DubLanguageChoices.speaking($0, in: all) } ?? all
     }
 
     /// Names of the shortcuts in the user's library.
@@ -100,7 +98,9 @@ nonisolated enum SiriDubVoices {
     }
 
     static func readyVoices(language: String? = nil) async -> [DubSynthesizer.Voice] {
-        readyVoices(downloaded: downloadedVoices(language: language), shortcuts: await installedShortcuts())
+        // Another region's voice that is set up beats this region's that is not.
+        let ready = readyVoices(downloaded: downloadedVoices(), shortcuts: await installedShortcuts())
+        return language.map { DubLanguageChoices.speaking($0, in: ready) } ?? ready
     }
 
     struct Status: Sendable, Equatable {
@@ -115,8 +115,11 @@ nonisolated enum SiriDubVoices {
     }
 
     static func status(language: String) async -> Status {
-        Status(language: language, ffmpegInstalled: ProcessRunner.locate("ffmpeg") != nil,
-               downloaded: downloadedVoices(language: language), shortcuts: await installedShortcuts())
+        let shortcuts = await installedShortcuts(), all = downloadedVoices()
+        let ready = DubLanguageChoices.speaking(language, in: readyVoices(downloaded: all, shortcuts: shortcuts))
+        let own = DubLanguageChoices.speaking(language, in: all)
+        return Status(language: language, ffmpegInstalled: ProcessRunner.locate("ffmpeg") != nil,
+                      downloaded: own + ready.filter { !own.contains($0) }, shortcuts: shortcuts)
     }
 
     static func setupMessage(language: String) -> String {

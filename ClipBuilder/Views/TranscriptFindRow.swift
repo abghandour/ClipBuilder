@@ -1,109 +1,35 @@
 import SwiftUI
 
-/// The Transcript editor's second row: find in the text, show one speaker's
-/// lines, and step through the doubtful words.
-struct TranscriptFindRow: View {
+/// Find in a transcript: the field, the matches and the way through them,
+/// and Replace where the text can be changed. The Transcript editor and
+/// the Express transcript both use it.
+struct TranscriptFindControls: View {
     @Binding var searchText: String
     var matchCount: Int
     var currentMatch: Int?
     var focused: FocusState<Bool>.Binding
-    @Binding var showsReplace: Bool
-    var canReplace: Bool
-    /// False where the text cannot be changed (the Express transcript): no Replace.
-    var allowsReplace = true
-    var speakers: [TranscriptLineFilter.Speaker]
-    @Binding var speakerFilter: String?
-    var doubtCount: Int
+    /// nil where the text cannot be changed (the Express transcript): no Replace.
+    var showsReplace: Binding<Bool>?
+    var canReplace = false
+    /// A shorter field, for a dense transcript.
+    var compact = false
     var onStep: (_ forward: Bool) -> Void
-    var onDoubtStep: (_ forward: Bool) -> Void
-    /// Where given, "Doubtful N" is a button that shows only lines with a
-    /// doubtful word (on) or every line again.
-    var doubtFilterOn = false
-    var onDoubtFilter: (() -> Void)?
-    /// Where given, a Clear Filters button shows (a filter is on).
-    var onClearFilters: (() -> Void)?
 
     private var hasQuery: Bool { !TranscriptSearchRules.query(searchText).isEmpty }
 
-    /// A narrow column (the Express transcript) puts the speakers on a
-    /// second row when one row does not hold everything.
-    var stacksWhenNarrow = false
-    /// A dense transcript: a shorter search field, first names, no
-    /// "Speaker" label, and the dots in the transcript's softer colours.
-    var compact = false
-
     var body: some View {
-        if stacksWhenNarrow {
-            ViewThatFits(in: .horizontal) {
-                row
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 10) { findControls }
-                    if speakers.count > 1 {
-                        ViewThatFits(in: .horizontal) {
-                            speakerPills
-                            speakerMenu
-                        }
-                    }
-                }
-                .lineLimit(1)
-            }
-        } else {
-            row
-        }
-    }
-
-    @ViewBuilder
-    private var findControls: some View {
         searchField
         if hasQuery {
-            stepper(disabled: matchCount == 0, previous: "Previous match (Shift-Command-G)", next: "Next match (Command-G)",
-                    action: onStep)
-            if allowsReplace {
-                Toggle("Replace…", isOn: $showsReplace)
+            TranscriptStepper(previous: "Previous match (Shift-Command-G)", next: "Next match (Command-G)", action: onStep)
+                .disabled(matchCount == 0)
+            if let showsReplace {
+                Toggle("Replace…", isOn: showsReplace)
                     .toggleStyle(.button).lineLimit(1).fixedSize()
                     .disabled(!canReplace)
                     .help(canReplace ? "Replace this word in the spoken text"
                           : "Apply or discard text typed in Edit Text first, or wait for the save to finish")
             }
         }
-    }
-
-    private var row: some View {
-        HStack(spacing: 10) {
-            findControls
-            Spacer(minLength: 8)
-            // Before the pills, which keep their place at the trailing edge
-            // when a filter leaves no doubtful word on show.
-            if let onClearFilters {
-                Button("Clear Filters", systemImage: "line.3.horizontal.decrease.circle") { onClearFilters() }
-                    .lineLimit(1).fixedSize()
-                    .help("Show every line of every speaker again")
-            }
-            if doubtCount > 0 {
-                if let onDoubtFilter {
-                    Toggle(isOn: Binding(get: { doubtFilterOn }, set: { _ in onDoubtFilter() })) {
-                        HStack(spacing: 4) {
-                            Text("Doubtful").foregroundStyle(doubtFilterOn ? .primary : .secondary)
-                            Text(doubtCount.formatted()).fontWeight(.semibold).monospacedDigit()
-                        }
-                    }
-                    .toggleStyle(.button).lineLimit(1).fixedSize()
-                    .help(doubtFilterOn ? "Showing only lines with a doubtful word. Click to show every line."
-                          : "Show only lines with a doubtful word")
-                } else {
-                    Text("Doubtful").foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                    Text(doubtCount.formatted()).fontWeight(.semibold).monospacedDigit().lineLimit(1).fixedSize()
-                }
-                stepper(disabled: false, previous: "Previous doubtful word", next: "Next doubtful word", action: onDoubtStep)
-            }
-            if speakers.count > 1 {
-                ViewThatFits(in: .horizontal) {
-                    speakerPills
-                    speakerMenu
-                }
-            }
-        }
-        .lineLimit(1)
     }
 
     private var searchField: some View {
@@ -125,17 +51,70 @@ struct TranscriptFindRow: View {
         .padding(.horizontal, 8).padding(.vertical, 5)
         .frame(minWidth: 130, idealWidth: compact ? 170 : 300, maxWidth: compact ? 200 : 320)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
-        .help(allowsReplace ? "Find text in the lines on show and their translations, ignoring case and accents (Command-F)"
+        .help(showsReplace != nil ? "Find text in the lines on show and their translations, ignoring case and accents (Command-F)"
               : "Find text in the lines on show, ignoring case and accents. Return goes to the next match.")
     }
+}
 
-    private func stepper(disabled: Bool, previous: String, next: String, action: @escaping (Bool) -> Void) -> some View {
+/// Back and forward through matches or doubtful words.
+struct TranscriptStepper: View {
+    var previous: String
+    var next: String
+    var action: (_ forward: Bool) -> Void
+
+    var body: some View {
         ControlGroup {
             Button(previous, systemImage: "chevron.left") { action(false) }.help(previous)
             Button(next, systemImage: "chevron.right") { action(true) }.help(next)
         }
         .labelStyle(.iconOnly).controlSize(.small).fixedSize()
-        .disabled(disabled)
+    }
+}
+
+/// The Express transcript's find row: find in the text, and show one
+/// speaker's lines.
+struct TranscriptFindRow: View {
+    @Binding var searchText: String
+    var matchCount: Int
+    var currentMatch: Int?
+    var focused: FocusState<Bool>.Binding
+    var speakers: [TranscriptLineFilter.Speaker]
+    @Binding var speakerFilter: String?
+    var onStep: (_ forward: Bool) -> Void
+    /// A dense transcript: a shorter search field, first names, no
+    /// "Speaker" label, and the dots in the transcript's softer colours.
+    var compact = false
+
+    var body: some View {
+        // A narrow column puts the speakers on a second row when one row
+        // does not hold everything.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                findControls
+                Spacer(minLength: 8)
+                speakerControls
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) { findControls }
+                speakerControls
+            }
+        }
+        .lineLimit(1)
+    }
+
+    private var findControls: some View {
+        TranscriptFindControls(searchText: $searchText, matchCount: matchCount, currentMatch: currentMatch,
+                               focused: focused, compact: compact, onStep: onStep)
+    }
+
+    @ViewBuilder
+    private var speakerControls: some View {
+        if speakers.count > 1 {
+            ViewThatFits(in: .horizontal) {
+                speakerPills
+                speakerMenu
+            }
+        }
     }
 
     private var speakerPills: some View {

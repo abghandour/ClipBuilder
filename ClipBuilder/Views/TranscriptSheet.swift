@@ -2,9 +2,9 @@
 // State and change tracking ........ top of TranscriptSheet
 // Find, speaker filter, doubtful words (state, rules glue, Replace, Fix) .. "MARK: - Find and fix"
 // Body, sheets and dialogs ......... `body`, `editableBody`
-// Title bar, toolbar, edit bar, notices, Show menu, Fix Speakers
+// Title bar (version, Tools), edit bar, notices, Filter and languages menus
 // One line (`segmentRow`), its texts and compare view
-// Video panel, tags, Topics view, re-cut by speaker, playback
+// Video panel, tags, Topics menu, re-cut by speaker, playback
 // Speaker menu, load, save, revert
 // Views in their own files: TranscriptFindRow.swift (find row, replace strip),
 // TranscriptWordFixStrip.swift (fix strip, corrections sheet)
@@ -29,11 +29,6 @@ struct TranscriptSheet: View {
 
     private var currentVideo: VideoRecord {
         store.videos.first { $0.id == video.id } ?? video
-    }
-
-    private var coverage: AnalysisCoverage.Report {
-        AnalysisCoverage.report(video: currentVideo, activeRun: store.activeLayer(videoID: video.id).run,
-                                scenes: currentVideoScenes, transcriptCount: rows.count, passes: store.analysisPasses)
     }
 
     @State private var rows: [TranscriptRow] = []
@@ -80,18 +75,18 @@ struct TranscriptSheet: View {
     @State private var confirmDeleteAllSets = false
     @State private var confirmUndoRecut = false
     @State private var undoRecutEditCount = 0
-    @State private var showsQA = false
-    /// The topics of the active transcript, as a third view beside Lines and Q&A.
-    @State private var showsTopics = false
+    /// The topics of the active transcript, for the Topics menu.
     @State private var topics: [TopicRange] = []
+    /// Topics the AI was asked to name since the window opened. Rows found
+    /// again can reuse an id, so the start is part of it.
+    @State private var askedTopics: Set<String> = []
     /// Cleanup cuts still waiting for a decision, shown on their button.
     @State private var pendingCuts = 0
     /// The line a picked topic starts at; the list scrolls to it.
     @State private var scrollTarget: Int64?
     private var analysisJob: AppJob? { store.jobs.latest(.transcriptAnalysis, subjectID: String(video.id)) }
-    /// Lines on show: the controls that act on lines hide in the other views.
-    private var showsLines: Bool { !showsQA && !(showsTopics && !topics.isEmpty) }
-    @State private var videoScenes: [SceneRecord] = []
+    /// The transcript itself is on show, not a spinner or an empty page.
+    private var showsTranscript: Bool { !rows.isEmpty && !isLoading }
     /// Who is talking: the podcast pass's speaker turns and this video's
     /// roster, for the speaker column and its menu.
     @State private var turns: [SpeakerTurn] = []
@@ -204,8 +199,6 @@ struct TranscriptSheet: View {
     @State private var fixingWord: TranscriptWordRules.WordID?
     @State private var showCorrections = false
     static let doubtfulFilter = "doubtful:words"
-    /// Consecutive lines by one speaker read as one block.
-    @AppStorage("transcript.groupBySpeaker") private var groupBySpeaker = false
 
     static let editedFilter = "edited:text"
     private var editedCount: Int { rows.count { !$0.isTranslation && $0.originalText != nil } }
@@ -472,7 +465,6 @@ struct TranscriptSheet: View {
     }
 
     private func stepMatch(forward: Bool) {
-        if !showsLines { viewChoice.wrappedValue = 0 }
         guard let next = TranscriptSearchRules.step(from: currentMatch, count: searchMatches.count, forward: forward) else { return }
         currentMatch = next
         scrollTarget = searchMatches[next].lineID
@@ -573,7 +565,6 @@ struct TranscriptSheet: View {
     /// Open the next (or previous) undecided doubtful word on show, after
     /// `id` in transcript order; wraps round.
     private func stepDoubt(from id: TranscriptWordRules.WordID?, forward: Bool) {
-        if !showsLines { viewChoice.wrappedValue = 0 }
         let open = openDoubts
         guard !open.isEmpty else { fixingWord = nil; return }
         let openIDs = Set(open.map(\.id))
@@ -652,14 +643,13 @@ struct TranscriptSheet: View {
             // Find's keys, wherever the focus is in the sheet.
             Group {
                 Button("Find in Transcript") {
-                    if !showsLines { viewChoice.wrappedValue = 0 }
                     searchFocused = true
                 }
                 .keyboardShortcut("f", modifiers: .command)
                 Button("Next Match") { stepMatch(forward: true) }.keyboardShortcut("g", modifiers: .command)
                 Button("Previous Match") { stepMatch(forward: false) }.keyboardShortcut("g", modifiers: [.command, .shift])
                 Button("Edit Text") {
-                    if showsLines, !editMode, !isSaving, !rows.isEmpty, !isMappingSpeakers { editMode = true }
+                    if !editMode, !isSaving, !rows.isEmpty, !isMappingSpeakers { editMode = true }
                 }
                 .keyboardShortcut("e", modifiers: .command)
             }
@@ -670,16 +660,18 @@ struct TranscriptSheet: View {
 
     @ViewBuilder
     private var findRow: some View {
-        TranscriptFindRow(searchText: $searchText, matchCount: searchMatches.count, currentMatch: currentMatch,
-                          focused: $searchFocused, showsReplace: $showsReplace, canReplace: !wordEditsBlocked && !editMode,
-                          speakers: speakerChoices, speakerFilter: $speakerFilter, doubtCount: openDoubts.count,
-                          onStep: stepMatch, onDoubtStep: { stepDoubt(from: fixingWord, forward: $0) },
-                          doubtFilterOn: tagFilter == Self.doubtfulFilter,
-                          onDoubtFilter: { tagFilter = tagFilter == Self.doubtfulFilter ? "" : Self.doubtfulFilter },
-                          onClearFilters: tagFilter.isEmpty && speakerFilter == nil ? nil : {
-                              tagFilter = ""
-                              speakerFilter = nil
-                          })
+        HStack(spacing: 8) {
+            TranscriptFindControls(searchText: $searchText, matchCount: searchMatches.count, currentMatch: currentMatch,
+                                   focused: $searchFocused, showsReplace: $showsReplace, canReplace: !wordEditsBlocked && !editMode,
+                                   onStep: stepMatch)
+            filterMenu
+            // A search takes its place: both do not fit a narrow window.
+            if searchText.isEmpty { topicsMenu }
+            doubtControls
+            Spacer(minLength: 8)
+            languagesMenu
+        }
+        .lineLimit(1)
         if showsReplace, !TranscriptSearchRules.query(searchText).isEmpty, !editMode, !wordEditsBlocked {
             TranscriptReplaceStrip(query: TranscriptSearchRules.query(searchText), replaceText: $replaceText,
                                    canReplaceCurrent: replaceTarget != nil,
@@ -702,7 +694,7 @@ struct TranscriptSheet: View {
                     .controlSize(.small).fixedSize().help("Stop proofreading. Words already underlined stay.")
             }
             .font(.caption).lineLimit(1)
-        } else if let job = proofreadJob, job.status == .done, showsLines {
+        } else if let job = proofreadJob, job.status == .done {
             let count = allOpenDoubts.count
             HStack(spacing: 8) {
                 Label(count == 0 ? "Proofread finished: nothing to check."
@@ -715,21 +707,6 @@ struct TranscriptSheet: View {
             }
             .font(.caption).lineLimit(1)
         }
-    }
-
-    /// Where each speaker block ends (the end time of its last visible
-    /// line), per visible row, for the grouped reading.
-    nonisolated static func blockEnds(_ rows: [TranscriptRow], sameSpeaker: (TranscriptRow, TranscriptRow) -> Bool) -> [Double] {
-        var ends = [Double](repeating: 0, count: rows.count)
-        var index = rows.count - 1
-        while index >= 0 {
-            let end = rows[index].endTime
-            var start = index
-            while start > 0, sameSpeaker(rows[start - 1], rows[start]) { start -= 1 }
-            for i in start...index { ends[i] = end }
-            index = start - 1
-        }
-        return ends
     }
 
     /// Bracket edges for consecutive visible lines in the same Q&A scene.
@@ -796,113 +773,75 @@ struct TranscriptSheet: View {
         return store.people.filter { !rosterKeys.contains($0.key) && !$0.hidden }
     }
 
-    /// One check-pill per language on show (the spoken one first); with
-    /// `allowAdd`, a dashed pill per project caption language still missing.
-    /// The pills when they fit the bar, else the same choices in a menu.
-    private func languageControls(allowAdd: Bool) -> some View {
-        ViewThatFits(in: .horizontal) {
-            languagePills(allowAdd: allowAdd)
-            languageMenu(allowAdd: allowAdd)
-        }
-    }
-
+    /// Every language of this transcript in one button: which are on show,
+    /// which are reviewed, and the project's languages still missing.
     @ViewBuilder
-    private func languageMenu(allowAdd: Bool) -> some View {
+    private var languagesMenu: some View {
         let all = languages
-        let missing = allowAdd && !rows.isEmpty && translationJob?.status != .running ? missingLanguages : []
-        if all.count > 1 || !missing.isEmpty {
-            Menu(languageMenuTitle) {
-                if all.count > 1 {
-                    ForEach(all, id: \.self) { language in
-                        Toggle(DubLanguageChoices.name(language.code) + (language.isTranslation ? "" : " (spoken)")
-                               + " — " + TranscriptReview.phrase(reviewStates[language] ?? .notReviewed), isOn: Binding(
-                            get: { !hiddenLanguages.contains(language) },
-                            set: { _ in hiddenLanguages = TranscriptTranslationRows.toggling(language, hidden: hiddenLanguages, all: all) }))
-                    }
-                }
-                if !missing.isEmpty {
-                    Divider()
-                    ForEach(missing, id: \.self) { language in
-                        Button("Add \(DubLanguageChoices.name(language)) Translation") {
-                            store.addTranscriptTranslations(videoID: video.id, transcriptionKey: selectedTranscriptionKey, languages: [language])
-                        }
-                        .disabled(selectedTranscriptionKey.isEmpty)
-                    }
-                }
+        if !all.isEmpty {
+            let states = all.reduce(into: [TranscriptTranslationRows.Language: TranscriptReview.State]()) {
+                $0[$1] = reviewStates[$1] ?? .notReviewed
             }
-            .lineLimit(1).fixedSize()
-            .help("Show or hide a language of this transcript")
-        }
-    }
-
-    /// The menu fallback still says which languages are on show.
-    private var languageMenuTitle: String {
-        let all = languages
-        let shown = all.filter { !hiddenLanguages.contains($0) }
-        guard all.count > 1 else { return "Languages" }
-        return "Languages: " + shown.map { TranscriptTranslationRows.shortLabel($0) }.joined(separator: " + ")
-    }
-
-    @ViewBuilder
-    private func languagePills(allowAdd: Bool) -> some View {
-        let all = languages
-        let missing = allowAdd && !rows.isEmpty ? missingLanguages : []
-        if all.count > 1 || !missing.isEmpty {
+            let translating = translationJob?.status == .running
+            let missing = translating || editMode || hasChanges ? [] : missingLanguages
             HStack(spacing: 6) {
-                if all.count > 1 {
-                    ForEach(all, id: \.self) { language in
-                        let shown = !hiddenLanguages.contains(language)
-                        let name = DubLanguageChoices.name(language.code)
-                        Button {
-                            hiddenLanguages = TranscriptTranslationRows.toggling(language, hidden: hiddenLanguages, all: all)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "checkmark").font(.caption2.weight(.bold))
-                                    .foregroundStyle(Color.accentColor).opacity(shown ? 1 : 0)
-                                    .accessibilityHidden(true)
-                                Text(TranscriptTranslationRows.shortLabel(language))
-                                    .foregroundStyle(shown ? .primary : .secondary)
-                                if !language.isTranslation { Text("spoken").foregroundStyle(.secondary) }
-                                reviewBadge(language)
-                            }
-                            .font(.callout).lineLimit(1).fixedSize()
-                            .padding(.horizontal, 10).padding(.vertical, 3)
-                            .background(.quaternary.opacity(shown ? 1 : 0.4), in: Capsule())
-                            .overlay(Capsule().strokeBorder(shown ? Color.accentColor.opacity(0.8) : Color.secondary.opacity(0.35)))
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .help(shown ? "Hide the \(name) \(language.isTranslation ? "translation" : "text")"
-                              : "Show the \(name) \(language.isTranslation ? "translation" : "text")")
-                        .accessibilityLabel(name + (language.isTranslation ? "" : ", spoken")
-                                            + ", " + TranscriptReview.phrase(reviewStates[language] ?? .notReviewed))
-                        .accessibilityAddTraits(shown ? .isSelected : [])
-                    }
-                }
-                if translationJob?.status == .running {
+                if translating {
                     ProgressView().controlSize(.small)
                         .help(translationJob?.statusLine ?? "Translating…")
-                } else {
-                    ForEach(missing, id: \.self) { language in
-                        let name = DubLanguageChoices.name(language)
-                        Button {
-                            store.addTranscriptTranslations(videoID: video.id, transcriptionKey: selectedTranscriptionKey, languages: [language])
-                        } label: {
-                            Label(name, systemImage: "plus")
-                                .font(.callout).lineLimit(1).fixedSize()
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 10).padding(.vertical, 3)
-                                .overlay(Capsule().strokeBorder(Color.secondary.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(selectedTranscriptionKey.isEmpty)
-                        .help("Translate this transcript into \(name), a caption language of the project. Runs in the background; correct the result with Edit Text.")
-                        .accessibilityLabel("Add \(name) translation")
-                    }
                 }
+                Menu {
+                    ForEach(all, id: \.self) { language in
+                        let state = states[language] ?? .notReviewed
+                        Section(DubLanguageChoices.name(language.code) + (language.isTranslation ? "" : " (spoken)")
+                                + ": " + TranscriptReview.phrase(state)) {
+                            if all.count > 1 {
+                                Toggle("Show", isOn: Binding(
+                                    get: { !hiddenLanguages.contains(language) },
+                                    set: { _ in hiddenLanguages = TranscriptTranslationRows.toggling(language, hidden: hiddenLanguages, all: all) }))
+                            }
+                            Button(state == .reviewed ? "Unmark Reviewed"
+                                   : state == .changedSinceReview ? "Mark Reviewed Again" : "Mark Reviewed") {
+                                setReviewed(state != .reviewed, language)
+                            }
+                            // The mark is for what is saved: apply changes first.
+                            .disabled(hasChanges || isSaving || isLoading)
+                        }
+                    }
+                    if !missing.isEmpty {
+                        Divider()
+                        ForEach(missing, id: \.self) { language in
+                            Button("Add \(DubLanguageChoices.name(language)) Translation") {
+                                store.addTranscriptTranslations(videoID: video.id, transcriptionKey: selectedTranscriptionKey, languages: [language])
+                            }
+                            .disabled(selectedTranscriptionKey.isEmpty)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 7) {
+                        ForEach(all, id: \.self) { language in
+                            if language != all.first { Text("·").foregroundStyle(.tertiary) }
+                            HStack(spacing: 4) {
+                                Text(TranscriptTranslationRows.shortLabel(language))
+                                reviewBadge(language)
+                            }
+                            .opacity(hiddenLanguages.contains(language) ? 0.4 : 1)
+                        }
+                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Languages: " + all.map {
+                        DubLanguageChoices.name($0.code) + ", " + TranscriptReview.phrase(states[$0] ?? .notReviewed)
+                            + (hiddenLanguages.contains($0) ? ", hidden" : "")
+                    }.joined(separator: "; "))
+                }
+                // A plain button keeps the marks' colours; a bordered menu flattens them.
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                .fixedSize()
+                .help("Languages (\(TranscriptReview.menuTitle(states))): show or hide one, mark it reviewed once you have read it, or add one. Captions and dubs use the AI's wording as is otherwise. An AI rewrite clears the mark; your own edits keep it. Shared with your team.")
             }
-            .fixedSize()
         }
     }
 
@@ -931,7 +870,7 @@ struct TranscriptSheet: View {
     }
 
     /// The transcript versions of this video and what can be done with the
-    /// one on show, beside the title.
+    /// one on show, under the title.
     @ViewBuilder
     private var versionMenu: some View {
         if !transcriptionSets.isEmpty || missingTranscriptionPin {
@@ -963,17 +902,21 @@ struct TranscriptSheet: View {
                 Button("Delete All \(transcriptionSets.count) Versions…", role: .destructive) { confirmDeleteAllSets = true }
                     .disabled(store.transcribingVideoIDs.contains(video.id))
             } label: {
-                if let set = selectedSet {
-                    ProviderMenuLabel(title: "Version  \(versionTitle(set))  ·  \(versionState(set))",
-                                      brand: TranscriptSetSwitch.brand(set))
-                        .lineLimit(1).truncationMode(.middle)
-                } else {
-                    Text("Version").lineLimit(1)
+                HStack(spacing: 4) {
+                    if let set = selectedSet {
+                        ProviderMenuLabel(title: "\(versionTitle(set)) · \(versionState(set))",
+                                          brand: TranscriptSetSwitch.brand(set))
+                            .truncationMode(.middle)
+                    } else {
+                        Text("Version")
+                    }
+                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).accessibilityHidden(true)
                 }
+                .font(.callout).foregroundStyle(.secondary)
+                .lineLimit(1)
+                .contentShape(Rectangle())
             }
-            // A long version name is cut short rather than pushing Done out.
-            .frame(maxWidth: 340)
-            .fixedSize(horizontal: true, vertical: false)
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
             .focused($setsPickerFocused)
             .disabled(hasChanges || isSaving || editMode)
             .help(hasChanges || editMode ? "Apply or discard your changes to switch versions"
@@ -1094,30 +1037,22 @@ struct TranscriptSheet: View {
 
     private var editableBody: some View {
         VStack(spacing: 0) {
-            titleBar
-                .padding(.horizontal).padding(.top, 14).padding(.bottom, 10)
-            // The toolbar stays while text is edited; what waits for Apply
+            // The controls stay while text is edited; what waits for Apply
             // sits in the footer at the bottom.
-            toolbar
-                .padding(.horizontal).padding(.vertical, 8)
-            if showsLines, !rows.isEmpty, !isLoading {
+            titleBar
+                .padding(.horizontal).padding(.vertical, 10)
+            Divider()
+            if showsTranscript {
                 VStack(alignment: .leading, spacing: 6) { findRow }
-                    .padding(.horizontal).padding(.bottom, 8)
+                    .padding(.horizontal).padding(.vertical, 8)
+                Divider()
+            } else {
+                notices
             }
-            notices
-            // No rule under the controls: a little air instead.
-            Color.clear.frame(height: 6)
 
             if isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if showsQA, !qaSections.isEmpty {
-                TranscriptQAView(video: video, sections: qaSections, rows: rows, labels: qaLabels,
-                                 preferredTranslationLanguage: store.activeProfile.captionLanguages.first) { scene, start, end in
-                    store.setSceneEditRange(scene, start: start, end: end)
-                }
-            } else if showsTopics, !topics.isEmpty {
-                topicsView
             } else if rows.isEmpty {
                 ContentUnavailableView(
                     "No Transcript",
@@ -1128,7 +1063,11 @@ struct TranscriptSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HStack(spacing: 0) {
-                    linesList
+                    VStack(spacing: 0) {
+                        // About the lines, so beside the player, not over it.
+                        notices
+                        linesList
+                    }
                     if playerHidden {
                         Divider()
                         Button("Show Player", systemImage: "sidebar.right") {
@@ -1156,19 +1095,11 @@ struct TranscriptSheet: View {
         .frame(minWidth: 900, idealWidth: 1320, maxWidth: .infinity,
                minHeight: 480, idealHeight: 680, maxHeight: .infinity)
         .presentationSizing(.fitted)
-        .modalCloseButton {
-            if hasChanges { confirmDiscard = true } else { dismiss() }
-        }
         .onChange(of: mappingJob?.status) { _, status in
             if status == .done { Task { await refreshSpeakerMapping() } }
         }
         .onChange(of: translationJob?.status) { _, status in
             if status == .done { Task { await load() } }
-        }
-        // Q&A has its own player and Topics has none: nothing keeps
-        // playing behind either.
-        .onChange(of: showsLines) { _, lines in
-            if !lines { stopPlayback(releasePlayer: true) }
         }
         .onChange(of: currentVideoScenes) { _, scenes in
             refreshSceneMapping(scenes)
@@ -1180,6 +1111,11 @@ struct TranscriptSheet: View {
         .onDisappear { stopPlayback(releasePlayer: true) }
         .sheet(isPresented: $showTools, onDismiss: { Task { await loadAnalysis() } }) { CleanupCutsSheet(video: video) }
         .onChange(of: analysisJob?.status) { _, status in
+            guard status != .running else { return }
+            askedTopics = []
+            Task { await loadAnalysis() }
+        }
+        .onChange(of: store.topicNamingJob(videoID: video.id)?.status) { _, status in
             if status != .running { Task { await loadAnalysis() } }
         }
         .confirmationDialog("Undo re-cut?", isPresented: $confirmUndoRecut) {
@@ -1209,14 +1145,6 @@ struct TranscriptSheet: View {
         }
     }
 
-    private var qaLabels: [Int64: String] {
-        rows.reduce(into: [:]) { result, row in result[row.id] = speakerLabel(row) }
-    }
-
-    private var qaSections: [TranscriptQASections.Section] {
-        TranscriptQASections.sections(scenes: videoScenes, rows: rows, labels: qaLabels)
-    }
-
     // MARK: Review
 
     private func loadReviewStates() async {
@@ -1226,8 +1154,7 @@ struct TranscriptSheet: View {
         reviewStates = states
     }
 
-    /// The review mark after a language pill's name, apart from the
-    /// visibility checkmark.
+    /// The review mark after a language's name.
     @ViewBuilder
     private func reviewBadge(_ language: TranscriptTranslationRows.Language) -> some View {
         switch reviewStates[language] ?? .notReviewed {
@@ -1246,36 +1173,6 @@ struct TranscriptSheet: View {
         }
     }
 
-    /// Mark Reviewed or Unmark per language of the set on show. Outside
-    /// the edit bar, so it shows on a clean transcript; waits for Apply.
-    @ViewBuilder
-    private var reviewMenu: some View {
-        let all = languages
-        if !rows.isEmpty, !all.isEmpty {
-            let shown = all.reduce(into: [TranscriptTranslationRows.Language: TranscriptReview.State]()) {
-                $0[$1] = reviewStates[$1] ?? .notReviewed
-            }
-            let allReviewed = shown.values.allSatisfy { $0 == .reviewed }
-            Menu {
-                ForEach(all, id: \.self) { language in
-                    let name = DubLanguageChoices.name(language.code) + (language.isTranslation ? "" : " (spoken)")
-                    let state = shown[language] ?? .notReviewed
-                    if state == .reviewed {
-                        Button("Unmark \(name)") { setReviewed(false, language) }
-                    } else {
-                        Button("Mark \(name) Reviewed" + (state == .changedSinceReview ? " Again" : "")) { setReviewed(true, language) }
-                    }
-                }
-            } label: {
-                Label(TranscriptReview.menuTitle(shown), systemImage: allReviewed ? "checkmark.seal.fill" : "checkmark.seal")
-            }
-            .lineLimit(1).fixedSize()
-            .disabled(hasChanges || isSaving || isLoading)
-            .help(hasChanges ? "Apply your edits first"
-                  : "Review: mark each language reviewed once you have read it. Captions and dubs use the AI's wording as is otherwise. An AI rewrite clears the mark; your own edits keep it. Shared with your team.")
-        }
-    }
-
     private func setReviewed(_ reviewed: Bool, _ language: TranscriptTranslationRows.Language) {
         let key = editedSetKey
         Task {
@@ -1283,145 +1180,126 @@ struct TranscriptSheet: View {
         }
     }
 
-    /// What this is, which version, and the way out.
+    private func close() {
+        if hasChanges { confirmDiscard = true } else { dismiss() }
+    }
+
+    /// The video and version at the left, what can be done with the
+    /// transcript at the right.
     private var titleBar: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                SectionLabel("Transcript")
-                Text(video.filename)
-                    .font(.headline).lineLimit(1).truncationMode(.middle)
-                    .help(video.filename)
-            }
-            .layoutPriority(-1)
-            AIInfoButton(video: video)
-            versionMenu
-            reviewMenu
-            // The Version menu has New Transcript…; with no version yet there
-            // is no menu, so the button shows. Otherwise only progress shows
-            // and this anchors the chooser.
-            NewTranscriptControl(video: currentVideo, editedCount: editedCount, blocked: hasChanges || isSaving || editMode,
-                                 isPresented: $showNewTranscript,
-                                 showsButton: transcriptionSets.isEmpty && !missingTranscriptionPin)
-            Text(editMode || hasChanges ? "Apply or discard your changes to switch versions."
-                 : titleSummary)
-                .font(.caption).foregroundStyle(.secondary)
-                .lineLimit(1).truncationMode(.tail)
-                .help(editMode || hasChanges ? "" : titleSummary)
-                .layoutPriority(-2)
-            Spacer(minLength: 8)
-            // A plain button without Return: Return belongs to the work in
-            // the sheet, and closing with changes asks what to do with them.
-            Button("Done") {
-                if hasChanges { confirmDiscard = true } else { dismiss() }
-            }
-            .lineLimit(1).fixedSize()
-            .disabled(isSaving)
-            .help(hasChanges ? "Close, after choosing to apply or discard your changes" : "Close the transcript")
-        }
-    }
-
-    private var titleSummary: String {
-        guard !rows.isEmpty else { return "" }
-        let lines = rows.count { !$0.isTranslation }
-        let shown = visibleRows.count
-        let filtered = showsLines && (!tagFilter.isEmpty || speakerFilter != nil)
-        var parts = [filtered ? "\(shown) of \(lines) lines" : "\(lines) lines"]
-        if showsLines, let speakerFilter { parts.append("\(speakerFilter) only") }
-        let all = languages
-        parts.append(all.map { TranscriptTranslationRows.shortLabel($0) + ($0.isTranslation ? "" : " spoken") }
-            .joined(separator: " · "))
-        if editedCount > 0 { parts.append("\(editedCount) edited") }
-        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-
-    /// One row: what is on show at the left, what can be done at the right.
-    /// When the sheet is too narrow for every title, the actions keep their
-    /// icons and say what they are in their tooltips.
-    private var toolbar: some View {
-        ViewThatFits(in: .horizontal) {
-            toolbar(level: 0)
-            toolbar(level: 1)
-            toolbar(level: 2)
-        }
-    }
-
-    /// Level 0 names every action; level 1 drops the titles of Cleanup Cuts
-    /// and Tools; level 2 leaves only icons, Fix Speakers and Edit Text last.
-    private func toolbar(level: Int) -> some View {
-        let compact = level >= 2
-        return HStack(spacing: 10) {
-            Picker("View", selection: viewChoice) {
-                Text("Lines").tag(0)
-                if !qaSections.isEmpty { Text("Q&A \(qaSections.count)").tag(1) }
-                if !topics.isEmpty { Text("Topics \(topics.count)").tag(2) }
-            }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
-            // The edit footer belongs to Lines: apply or discard first.
-            .disabled(editMode || hasChanges)
-            if showsLines {
-                Divider().frame(height: 18)
-                showMenu
-                languageControls(allowAdd: !editMode && !hasChanges)
-                groupToggle(compact: compact)
-            }
-            Spacer(minLength: 8)
-            speakerActions(compact: compact)
-            Button {
-                showTools = true
-            } label: {
-                HStack(spacing: 5) {
-                    Label("Cleanup Cuts", systemImage: "scissors").modifier(CompactLabel(compact: level >= 1))
-                    if pendingCuts > 0 {
-                        Text(pendingCuts.formatted()).fontWeight(.semibold).foregroundStyle(.orange).monospacedDigit()
+            HStack(spacing: 12) {
+                ModalCloseButton(action: close)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(video.filename)
+                        .font(.headline).lineLimit(1).truncationMode(.middle)
+                        .help(video.filename)
+                    HStack(spacing: 6) {
+                        versionMenu
+                        AIInfoButton(video: video)
                     }
                 }
-                .lineLimit(1)
+                // The Version menu has New Transcript…; with no version yet there
+                // is no menu, so the button shows. Otherwise only progress shows
+                // and this anchors the chooser.
+                NewTranscriptControl(video: currentVideo, editedCount: editedCount, blocked: hasChanges || isSaving || editMode,
+                                     isPresented: $showNewTranscript,
+                                     showsButton: transcriptionSets.isEmpty && !missingTranscriptionPin)
             }
-            .fixedSize()
-            .disabled(rows.isEmpty || editMode || hasChanges)
-            .accessibilityLabel("Cleanup Cuts")
-            .help(pendingCuts > 0
-                  ? "Cleanup Cuts: \(pendingCuts) pause, filler and repeat cut\(pendingCuts == 1 ? "" : "s") waiting for a decision"
-                  : "Cleanup Cuts: decide which pauses, filler words, repeats and false starts are cut from this video")
-            Menu {
-                Menu("Export Captions (SRT)") {
-                    ForEach(languages, id: \.self) { language in
-                        Button(DubLanguageChoices.name(language.code) + (language.isTranslation ? "" : " (spoken)") + "…") {
-                            exportSRT(language)
-                        }
-                    }
-                }
-                // Exports what is saved: apply changes first.
-                .disabled(rows.isEmpty || hasChanges)
-                Button(analysisJob?.status == .running ? "Finding Topics & Cuts…" : "Find Topics & Cuts Again") {
-                    store.startTranscriptAnalysis(video: video)
-                }
-                .disabled(rows.isEmpty || analysisJob?.status == .running || hasChanges || editMode || isSaving)
-                Divider()
-                Button(proofreadJob?.status == .running ? "Proofreading…"
-                       : proofreadJob != nil || doubts.contains(where: { $0.suggestion != nil }) ? "Proofread Again" : "Proofread") {
-                    proofread()
-                }
-                .disabled(rows.isEmpty || proofreadJob?.status == .running || hasChanges || editMode || isSaving || isMappingSpeakers)
-                Button("Corrections…") { showCorrections = true }
-                Divider()
-                Button("Revert All Edits… (\(editedCount))") { confirmRevertAll = true }
-                    .disabled(editedCount == 0 || hasChanges || editMode || isSaving)
-            } label: {
-                Label("Tools", systemImage: "ellipsis.circle").modifier(CompactLabel(compact: level >= 1, full: .titleOnly))
-            }
-            .fixedSize()
-            .help("Tools: export this transcript's captions, look for topics and cleanup cuts again, have AI proofread it for misheard words, manage the words this profile always fixes, or put every edited line back")
-            if showsLines {
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
                 Button("Edit Text", systemImage: "pencil") { editMode = true }
-                    .modifier(CompactLabel(compact: compact))
                     .lineLimit(1).fixedSize()
                     .disabled(editMode || isSaving || rows.isEmpty || isMappingSpeakers)
                     .help(isMappingSpeakers ? "Wait for Fix Speakers to finish; it replaces the lines"
                           : "Edit Text (Command-E): correct lines and their translations; nothing is saved until you apply")
+                toolsMenu
+                // A plain button without Return: Return belongs to the work in
+                // the sheet, and closing with changes asks what to do with them.
+                Button("Done", action: close)
+                    .lineLimit(1).fixedSize()
+                    .disabled(isSaving)
+                    .help(hasChanges ? "Close, after choosing to apply or discard your changes" : "Close the transcript")
+            }
+            .fixedSize()
+        }
+    }
+
+    /// What is done to the whole transcript: its speakers, its cuts, its
+    /// words and its files. A badge counts cleanup cuts waiting for a decision.
+    private var toolsMenu: some View {
+        Menu {
+            speakerTools
+            Divider()
+            Button(pendingCuts > 0 ? "Cleanup Cuts… (\(pendingCuts) to decide)" : "Cleanup Cuts…") { showTools = true }
+                .disabled(rows.isEmpty || editMode || hasChanges)
+            Button(analysisJob?.status == .running ? "Finding Topics & Cuts…" : "Find Topics & Cuts Again") {
+                store.startTranscriptAnalysis(video: video)
+            }
+            .disabled(rows.isEmpty || analysisJob?.status == .running || hasChanges || editMode || isSaving)
+            Divider()
+            Button(proofreadJob?.status == .running ? "Proofreading…"
+                   : proofreadJob != nil || doubts.contains(where: { $0.suggestion != nil }) ? "Proofread Again" : "Proofread") {
+                proofread()
+            }
+            .disabled(rows.isEmpty || proofreadJob?.status == .running || hasChanges || editMode || isSaving || isMappingSpeakers)
+            Button("Corrections…") { showCorrections = true }
+            Divider()
+            Menu("Export Captions (SRT)") {
+                ForEach(languages, id: \.self) { language in
+                    Button(DubLanguageChoices.name(language.code) + (language.isTranslation ? "" : " (spoken)") + "…") {
+                        exportSRT(language)
+                    }
+                }
+            }
+            // Exports what is saved: apply changes first.
+            .disabled(rows.isEmpty || hasChanges)
+            Button("Revert All Edits… (\(editedCount))") { confirmRevertAll = true }
+                .disabled(editedCount == 0 || hasChanges || editMode || isSaving)
+        } label: {
+            Text("Tools")
+        }
+        .fixedSize()
+        // A menu label draws only its title, so the count sits on the button.
+        .overlay(alignment: .topTrailing) {
+            if pendingCuts > 0 {
+                Text(pendingCuts.formatted())
+                    .font(.caption2.weight(.bold)).monospacedDigit()
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(Color.orange, in: Capsule())
+                    .offset(x: 6, y: -7)
+                    .allowsHitTesting(false)
+                    .accessibilityLabel("\(pendingCuts) cleanup cuts to decide")
             }
         }
-        .lineLimit(1)
+        .help((pendingCuts > 0 ? "\(pendingCuts) pause, filler and repeat cut\(pendingCuts == 1 ? "" : "s") waiting for a decision. " : "")
+              + "Tools: fix who is speaking, decide the cleanup cuts, find topics again, have AI proofread for misheard words, manage the words this profile always fixes, export captions, or put every edited line back")
+    }
+
+    /// Fix Speakers works out who is talking again (which also splits rows
+    /// where the speaker changes); the rest are its single step and undos.
+    /// A transcript nobody has been mapped on yet has it too: it is how its
+    /// speakers are found the first time.
+    @ViewBuilder
+    private var speakerTools: some View {
+        if !rows.isEmpty, video.isPresent {
+            let busy = hasChanges || editMode || isSaving || isMappingSpeakers
+            Button(isMappingSpeakers ? "Fixing Speakers…"
+                   : unlearnedCorrections > 0 && !turns.isEmpty ? "Fix Speakers (\(unlearnedCorrections) set by hand)" : "Fix Speakers") {
+                fixSpeakers()
+            }
+            .disabled(busy)
+            .help("Work out who is talking from the picture and the voices, name each line's speaker, and split every line where the speaker changes. Lines you attributed by hand are kept and teach it their voices; lines whose text you edited are never split.")
+            Button("Split Lines by Speaker Only") { recut() }
+                .disabled(busy || turns.isEmpty)
+            if store.previousSpeakerMaps[video.id] != nil {
+                Button("Put the Previous Speakers Back") { undoMap() }.disabled(busy)
+            }
+            if hasRecut {
+                Button("Put the Transcriber's Lines Back") { requestUndoRecut() }.disabled(busy)
+            }
+        }
     }
 
     /// The toolbar's place while text is being edited or a change waits:
@@ -1434,12 +1312,10 @@ struct TranscriptSheet: View {
                 .foregroundStyle(.secondary).truncationMode(.tail)
                 .help(hasChanges ? changeSummary : "")
                 .layoutPriority(-1)
-            if showsLines {
-                Toggle("Show what changed", isOn: $compareMode)
-                    .toggleStyle(.checkbox).fixedSize()
-                    .disabled(!canCompare)
-                    .help("Show each changed line's earlier text under it")
-            }
+            Toggle("Show what changed", isOn: $compareMode)
+                .toggleStyle(.checkbox).fixedSize()
+                .disabled(!canCompare)
+                .help("Show each changed line's earlier text under it")
             Spacer(minLength: 8)
             Button(hasChanges ? "Discard…" : "Stop Editing") {
                 if hasChanges { confirmDiscardEdits = true } else { discardEdits() }
@@ -1470,139 +1346,110 @@ struct TranscriptSheet: View {
         return count == 0 ? "Apply" : "Apply \(count) Change\(count == 1 ? "" : "s")"
     }
 
-    /// Coverage and speaker-map messages, under the toolbar only while there is one.
+    /// Speaker, voice and proofreading messages, above the lines only while there is one.
     @ViewBuilder
     private var notices: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            coverageControls
-            statusStrip
-            voicesStrip
-            proofreadStrip
+        VStack(alignment: .leading, spacing: 0) {
+            // Padding per strip: with nothing to say there is no gap.
+            Group {
+                statusStrip
+                voicesStrip
+                proofreadStrip
+            }
+            .padding(.top, 8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal)
         .lineLimit(1)
     }
 
-    @ViewBuilder
-    private var coverageControls: some View {
-        if currentVideo.type == nil {
-            HStack(spacing: 8) {
-                Text("Podcast exchanges run only for videos typed Podcast or Interview.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize()
-                VideoTypePicker(video: currentVideo)
-                    .disabled(store.isAnalyzing)
-            }
-        } else if qaSections.isEmpty && currentVideo.type?.usesPodcastPass == true {
-            HStack(spacing: 8) {
-                Text(AnalysisCoverage.message(for: coverage, type: currentVideo.type))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .help(AnalysisCoverage.message(for: coverage, type: currentVideo.type))
-                Button("Run exchanges") { store.rerun(.exchanges, video: currentVideo) }
-                    .disabled(hasChanges || editMode || isSaving)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .disabled(store.isAnalyzing || isLoading || isSaving || hasChanges || !currentVideo.isPresent)
-                    .help(hasChanges ? "Apply transcript edits before running exchanges" : "Run podcast exchanges to add the Q&A view")
-            }
-        }
-    }
-
     private var showLabel: String {
-        tagFilter.isEmpty ? "All lines"
-            : tagFilter == Self.changedByMapFilter ? "Changed by Fix Speakers"
-            : tagFilter == Self.editedFilter ? "Edited (\(editedCount))"
+        tagFilter == Self.changedByMapFilter ? "Changed by Fix Speakers"
+            : tagFilter == Self.editedFilter ? "Edited"
             : tagFilter == Self.doubtfulFilter ? "Doubtful words"
             : TagChip.label(tagFilter)
     }
 
-    private var showMenu: some View {
-        Menu("Show  \(showLabel)") {
-            Button("All lines") { tagFilter = "" }
-            Button("Edited (\(editedCount))") { tagFilter = Self.editedFilter }
-                .disabled(editedCount == 0)
-            Button("Doubtful words (\(allOpenDoubts.count))") { tagFilter = Self.doubtfulFilter }
-                .disabled(allOpenDoubts.isEmpty)
-            Divider()
-            ForEach(allLineTags, id: \.self) { tag in
-                let count = rows.count { lineTags[$0.id]?.contains(tag) == true }
-                Button("\(TagChip.label(tag)) (\(count))") { tagFilter = tag }
-            }
-            if !changedByMap.isEmpty {
-                Divider()
-                Button("Changed by Fix Speakers (\(changedByMap.count))") { tagFilter = Self.changedByMapFilter }
-            }
-        }
-        .lineLimit(1).fixedSize()
-        .help("Show every line, only edited lines, lines with a doubtful word, lines carrying a tag, or lines the last speaker map changed")
+    /// What narrows the list now, for the Filter button; nil: nothing.
+    private var filterTitle: String? {
+        let parts = [speakerFilter, tagFilter.isEmpty ? nil : showLabel].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    @ViewBuilder
-    private func groupToggle(compact: Bool) -> some View {
-        if rows.contains(where: { speakerLabels[$0.id] != nil }) {
-            Toggle(compact ? "Group" : "Group by speaker", isOn: $groupBySpeaker)
-                .toggleStyle(.checkbox)
-                .lineLimit(1).fixedSize()
-                .accessibilityLabel("Group by speaker")
-                .help("Group by speaker: read each speaker's uninterrupted run as one block with one play button; turn it off to play, time or re-attribute single lines")
-        }
-    }
-
-    /// One control for the whole speaker repair: the button maps who is
-    /// talking again (which also splits rows where the speaker changes);
-    /// the arrow holds the single steps and their undos. A transcript
-    /// nobody has been mapped on yet has the button too: it is how its
-    /// speakers are found the first time.
-    @ViewBuilder
-    private func speakerActions(compact: Bool) -> some View {
-        if !rows.isEmpty, video.isPresent {
-            let busy = hasChanges || editMode || isSaving || isMappingSpeakers
+    /// Whose lines and which lines are listed. While something is filtered
+    /// the button says what, with a way back to every line beside it.
+    private var filterMenu: some View {
+        HStack(spacing: 2) {
             Menu {
-                Button("Split Lines by Speaker Only") { recut() }
-                    .disabled(turns.isEmpty)
-                if store.previousSpeakerMaps[video.id] != nil || hasRecut { Divider() }
-                if store.previousSpeakerMaps[video.id] != nil {
-                    Button("Put the Previous Speakers Back") { undoMap() }
+                let speakers = speakerChoices
+                if speakers.count > 1 {
+                    Picker("Speaker", selection: $speakerFilter) {
+                        Text("Everyone (\(rows.count { !$0.isTranslation }))").tag(String?.none)
+                        ForEach(speakers) { Text("\($0.name) (\($0.count))").tag(Optional($0.name)) }
+                    }
+                    .pickerStyle(.inline)
                 }
-                if hasRecut {
-                    Button("Put the Transcriber's Lines Back") { requestUndoRecut() }
+                Picker("Lines", selection: $tagFilter) {
+                    Text("All Lines").tag("")
+                    Text("Doubtful Words (\(allOpenDoubts.count))").tag(Self.doubtfulFilter)
+                        .selectionDisabled(allOpenDoubts.isEmpty)
+                    Text("Edited (\(editedCount))").tag(Self.editedFilter)
+                        .selectionDisabled(editedCount == 0)
+                    if !changedByMap.isEmpty {
+                        Text("Changed by Fix Speakers (\(changedByMap.count))").tag(Self.changedByMapFilter)
+                    }
+                }
+                .pickerStyle(.inline)
+                let tags = allLineTags
+                if !tags.isEmpty {
+                    Menu("Tags") {
+                        ForEach(tags, id: \.self) { tag in
+                            let count = rows.count { !$0.isTranslation && lineTags[$0.id]?.contains(tag) == true }
+                            Toggle("\(TagChip.label(tag)) (\(count))", isOn: Binding(
+                                get: { tagFilter == tag }, set: { tagFilter = $0 ? tag : "" }))
+                        }
+                    }
                 }
             } label: {
-                Label(isMappingSpeakers ? "Fixing Speakers…" : "Fix Speakers", systemImage: "person.wave.2")
-                    .modifier(CompactLabel(compact: compact))
-                    .lineLimit(1)
-            } primaryAction: {
-                fixSpeakers()
+                Text(filterTitle ?? "Filter").truncationMode(.tail)
             }
-            .fixedSize()
-            .disabled(busy)
-            // Speakers set by hand that the map has not learned yet (a menu
-            // label draws only its title, so the count sits on the button).
-            .overlay(alignment: .topTrailing) {
-                if unlearnedCorrections > 0, !turns.isEmpty, !isMappingSpeakers {
-                    Text(unlearnedCorrections.formatted())
-                        .font(.caption2.weight(.bold)).monospacedDigit()
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Color.orange, in: Capsule())
-                        .offset(x: 6, y: -7)
-                        .allowsHitTesting(false)
-                        .accessibilityLabel("\(unlearnedCorrections) speakers set by hand not learned yet")
+            // A long name is cut short rather than pushing the languages out.
+            .frame(maxWidth: 200)
+            .fixedSize(horizontal: true, vertical: false)
+            .help(filterTitle.map { "Showing \($0): \(visibleRows.count) of \(rows.count { !$0.isTranslation }) lines" }
+                  ?? "Show only one speaker's lines, lines with a doubtful word, edited lines, or lines carrying a tag")
+            .accessibilityLabel(filterTitle.map { "Filter: \($0)" } ?? "Filter")
+            if filterTitle != nil {
+                Button("Clear Filter", systemImage: "xmark.circle.fill") {
+                    tagFilter = ""
+                    speakerFilter = nil
+                }
+                .labelStyle(.iconOnly).buttonStyle(.borderlessHover).foregroundStyle(.secondary)
+                .help("Show every line of every speaker again")
+            }
+        }
+    }
+
+    /// The words the AI doubted: only their lines, or one after the other.
+    @ViewBuilder
+    private var doubtControls: some View {
+        let count = openDoubts.count
+        if count > 0 {
+            let filtered = tagFilter == Self.doubtfulFilter
+            HStack(spacing: 4) {
+                Toggle(isOn: Binding(get: { filtered }, set: { tagFilter = $0 ? Self.doubtfulFilter : "" })) {
+                    HStack(spacing: 4) {
+                        Text("Doubtful")
+                        Text(count.formatted()).fontWeight(.semibold).monospacedDigit()
+                    }
+                }
+                .toggleStyle(.button).lineLimit(1).fixedSize()
+                .help(filtered ? "Showing only lines with a doubtful word. Click to show every line."
+                      : "Show only lines with a doubtful word")
+                TranscriptStepper(previous: "Previous doubtful word", next: "Next doubtful word") {
+                    stepDoubt(from: fixingWord, forward: $0)
                 }
             }
-            .help(hasChanges || editMode ? "Apply or discard your text changes first"
-                  : isMappingSpeakers ? "Working out who is talking…"
-                  : turns.isEmpty ? "Fix Speakers: work out who is talking from the picture and the voices, name each line's speaker, and split every line where the speaker changes. Nothing changes when only one voice or no speech is found."
-                  : "Fix Speakers: work out who is talking again from the picture and the voices, then split every line where the speaker changes so each line has one speaker. Lines you attributed by hand are kept and teach it their voices; lines whose text you edited are never split. The arrow has the split-only step and the ways back: the previous speakers (voices it learned stay learned) and the transcriber's own lines.")
         }
     }
 
@@ -1637,9 +1484,11 @@ struct TranscriptSheet: View {
                 Spacer(minLength: 0)
                 Button("Hide", systemImage: "xmark") { hidesLearnNotice = true }
                     .labelStyle(.iconOnly).buttonStyle(.borderlessHover).foregroundStyle(.secondary)
-                    .help("Hide this note. The count stays on the Fix Speakers button.")
+                    .help("Hide this note. Fix Speakers stays in the Tools menu.")
             }
             .font(.caption).lineLimit(1)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
         } else if let recutNote {
             Text(recutNote).font(.caption).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.tail).help(recutNote)
@@ -1685,145 +1534,94 @@ struct TranscriptSheet: View {
         await play(start: voice.sample.lowerBound, end: voice.sample.upperBound, label: voice.label, rowID: row?.id ?? -1, voice: voice.cluster)
     }
 
-    /// One line: play, then who / when / tags and the line's state, then
-    /// the text column, which holds text only (the spoken line and its
-    /// translations, each behind its language code).
+    /// Where a line's text starts: the play button, then its time and state.
+    private static let playWidth: CGFloat = 16
+    private static let columnGap: CGFloat = 6
+    /// As wide as the times need: "39:35", or "1:07:51" past an hour.
+    private var timeWidth: CGFloat { video.duration >= 3600 ? 52 : 38 }
+
+    /// One line: who says it when the speaker changes, then play, when and
+    /// the line's state beside the text (the spoken line, its translations).
     private func segmentRow(_ row: TranscriptRow, showTags: Bool, current: Bool, repeatedSpeaker: Bool,
-                            grouped: Bool = false, blockEnd: Double? = nil, gutter: Bool = false,
-                            hovered: Bool = false) -> some View {
+                            codes: Bool = false, hovered: Bool = false) -> some View {
         let playing = self.playing?.rowID == row.id
-        // Grouped: only the block's first line carries playback, time
-        // and speaker controls; empty columns keep the rest aligned.
-        let continuation = grouped && repeatedSpeaker
-        let end = grouped ? (blockEnd ?? row.endTime) : row.endTime
+        let selected = selectedRowID == row.id
         let translations = (translationsByRow[row.id] ?? []).filter(shows)
         let changed = isChanged(row) || (translationsByRow[row.id] ?? []).contains(where: isChanged)
-        return HStack(alignment: .top, spacing: 12) {
-            if continuation {
-                Spacer(minLength: 0).frame(width: 22)
-            } else {
+        // Emphasis and the word fix line up with the text behind a code.
+        let inset: CGFloat = codes ? 34 : 0
+        return VStack(alignment: .leading, spacing: 3) {
+            // A run's later lines keep the name's place empty until the
+            // pointer or the selection is on them, so nothing moves.
+            let named = !repeatedSpeaker || hovered || selected || speakerDrafts[row.id] != nil
+                || changedByMap[row.id].map { $0 != speakerLabel(row) } == true || findingSpeaker?.rowID == row.id
+            speakerMenu(row, quiet: repeatedSpeaker)
+                .disabled(isSaving || isMappingSpeakers)
+                .opacity(named ? 1 : 0)
+                .padding(.leading, Self.playWidth + timeWidth + 2 * Self.columnGap)
+            HStack(alignment: .top, spacing: Self.columnGap) {
                 Button {
-                    Task { await togglePlayback(row, end: grouped ? end : nil) }
+                    Task { await togglePlayback(row) }
                 } label: {
                     Image(systemName: playing ? "stop.fill" : "play.fill")
                         .font(.caption)
-                        .frame(width: 22, height: 22)
-                        // A filled chip, so it reads as a button and keeps the 22-point column.
-                        .background(playing ? AnyShapeStyle(Color.accentColor.opacity(0.22)) : AnyShapeStyle(.quaternary),
-                                    in: RoundedRectangle(cornerRadius: 6))
+                        .frame(width: Self.playWidth, height: 18)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(playing ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.primary))
+                .opacity(playing || hovered || selected ? 1 : 0.35)
                 .disabled(playbackUnavailable)
                 .help(playbackUnavailable ? "The video is not on this Mac — download it from the Drive menu to watch it"
                       : playing ? "Stop"
-                      : grouped ? "Watch this speaker's run (\(row.startTime.timecode)–\(end.timecode)) in the panel on the right"
-                      : "Watch this line in the panel on the right")
-                .accessibilityLabel(playing ? "Stop"
-                                    : grouped ? "Play \(speakerLabel(row) ?? "speaker") from \(row.startTime.timecode) to \(end.timecode)"
-                                    : "Play line at \(row.startTime.timecode)")
-            }
+                      : "Watch this line (\(row.startTime.timecode)–\(row.endTime.timecode)) in the panel on the right")
+                .accessibilityLabel(playing ? "Stop" : "Play line at \(row.startTime.timecode)")
 
-            VStack(alignment: .leading, spacing: 5) {
-                if !continuation {
-                    speakerMenu(row, quiet: repeatedSpeaker && !grouped)
-                        .disabled(isSaving || isMappingSpeakers)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(row.startTime.timecode)
+                        .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                        .help("\(row.startTime.timecode)–\(row.endTime.timecode)")
+                    lineMarks(row, translations: translations, tags: showTags ? lineTags[row.id] ?? [] : [], changed: changed)
                 }
-                let tags = showTags ? lineTags[row.id] ?? [] : []
-                if !continuation || !tags.isEmpty {
-                    HStack(spacing: 8) {
-                        if !continuation {
-                            Text("\(row.startTime.timecode)–\(end.timecode)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        if !tags.isEmpty { tagsLink(row, tags: tags) }
-                    }
-                    .lineLimit(1).fixedSize()
-                }
-                if changed {
-                    Text("Changed, not applied")
-                        .font(.caption).foregroundStyle(Color.orange).lineLimit(1)
-                    Button("Undo line") {
-                        drafts[row.id] = nil
-                        wordFixes[row.id] = nil
-                        confirmedWords[row.id] = nil
-                        for translation in translationsByRow[row.id] ?? [] { drafts[translation.id] = nil }
-                    }
-                    .controlSize(.mini).lineLimit(1).fixedSize()
-                    .disabled(isSaving)
-                    .help("Drop what you typed in this line and its translations")
-                } else if row.originalText != nil {
-                    HStack(spacing: 5) {
-                        Circle().fill(Color.orange).frame(width: 6, height: 6).accessibilityHidden(true)
-                        Text("Edited").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Button("Use transcriber's text") { revert(row) }
-                        .controlSize(.mini).lineLimit(1).fixedSize()
-                        .disabled(isSaving || hasChanges)
-                        .help("Restore the transcriber's original text for this line")
-                }
-                if !editMode, let first = openDoubts(in: row).first {
-                    let count = openDoubts(in: row).count
-                    Button("\(count) to check") { fixingWord = first.id }
-                        .controlSize(.mini).lineLimit(1).fixedSize()
-                        .disabled(wordEditsBlocked)
-                        .help(isMappingSpeakers ? "Wait for Fix Speakers to finish; it replaces the lines"
-                              : "\(count) doubtful word\(count == 1 ? "" : "s") in this line: underlined in the text. Click to check \(count == 1 ? "it" : "the first").")
-                }
-                if let marked = confirmedWords[row.id]?.count, marked > 0 {
-                    Text("\(marked) marked right, not applied")
-                        .font(.caption).foregroundStyle(Color.orange).lineLimit(1)
-                    if !changed {
-                        Button("Undo marks") { confirmedWords[row.id] = nil }
-                            .controlSize(.mini).lineLimit(1).fixedSize()
-                            .disabled(wordEditsBlocked)
-                            .help("Underline these words again")
-                    }
-                }
-                ForEach(translations.filter { $0.originalText != nil && !isChanged($0) }) { translation in
-                    Button(translations.count > 1 ? "Use machine \(languageCode(translation))" : "Use machine text") { revert(translation) }
-                        .controlSize(.mini).lineLimit(1).fixedSize()
-                        .disabled(isSaving || hasChanges)
-                        .help("Replace your \(DubLanguageChoices.name(translation.language)) wording with the machine translation")
-                }
-            }
-            .frame(width: 150, alignment: .leading)
+                .lineLimit(1)
+                .frame(width: timeWidth, alignment: .leading)
 
-            VStack(alignment: .leading, spacing: 6) {
-                if shows(row) {
-                    textLine(code: languageCode(row)) { originalText(row) }
-                    emphasisControl(row, lineID: row.id, hovered: hovered).padding(.leading, 34)
+                VStack(alignment: .leading, spacing: 6) {
+                    if shows(row) {
+                        textLine(row, showsCode: codes) { originalText(row) }
+                        emphasisControl(row, lineID: row.id, hovered: hovered).padding(.leading, inset)
+                    }
+                    if !editMode, let doubt = fixingDoubt, doubt.id.rowID == row.id {
+                        let open = openDoubts
+                        TranscriptWordFixStrip(
+                            doubt: doubt,
+                            occurrences: occurrences(of: TranscriptWordRules.parts(doubt.text).core),
+                            position: "\((open.firstIndex { $0.id == doubt.id } ?? 0) + 1) of \(open.count)",
+                            canPlay: !playbackUnavailable,
+                            onPlay: { hear(doubt) },
+                            onFix: { fix(doubt, with: $0) },
+                            onFixAll: { fixAll(doubt, to: $0, always: $1) },
+                            onMarkRight: { markRight(doubt) },
+                            onStep: { stepDoubt(from: doubt.id, forward: $0) },
+                            onClose: { fixingWord = nil })
+                            .padding(.leading, inset)
+                    }
+                    ForEach(translations) { translation in
+                        textLine(translation, showsCode: codes) { translationText(translation, of: row) }
+                        emphasisControl(translation, lineID: row.id, hovered: hovered).padding(.leading, inset)
+                    }
+                    lineUndo(row, translations: translations, changed: changed, selected: selected)
+                        .padding(.leading, inset)
                 }
-                if !editMode, let doubt = fixingDoubt, doubt.id.rowID == row.id {
-                    let open = openDoubts
-                    TranscriptWordFixStrip(
-                        doubt: doubt,
-                        occurrences: occurrences(of: TranscriptWordRules.parts(doubt.text).core),
-                        position: "\((open.firstIndex { $0.id == doubt.id } ?? 0) + 1) of \(open.count)",
-                        canPlay: !playbackUnavailable,
-                        onPlay: { hear(doubt) },
-                        onFix: { fix(doubt, with: $0) },
-                        onFixAll: { fixAll(doubt, to: $0, always: $1) },
-                        onMarkRight: { markRight(doubt) },
-                        onStep: { stepDoubt(from: doubt.id, forward: $0) },
-                        onClose: { fixingWord = nil })
-                        .padding(.leading, 34)
-                }
-                ForEach(translations) { translation in
-                    textLine(code: languageCode(translation)) { translationText(translation, of: row) }
-                    emphasisControl(translation, lineID: row.id, hovered: hovered).padding(.leading, 34)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal)
-        .padding(.leading, gutter ? 18 : 0)
-        .padding(.top, continuation ? 1 : 10)
-        .padding(.bottom, grouped ? 2 : 10)
+        .padding(.top, repeatedSpeaker ? 1 : 14)
+        .padding(.bottom, 5)
         .background(current ? Color.accentColor.opacity(0.16) : changed ? Color.orange.opacity(0.07)
-                    : selectedRowID == row.id ? Color.accentColor.opacity(0.08) : Color.clear)
+                    : selected ? Color.accentColor.opacity(0.08)
+                    : hovered ? Color.primary.opacity(0.04) : Color.clear)
         .overlay(alignment: .leading) {
             if current || changed {
                 Rectangle().fill(current ? Color.accentColor : Color.orange).frame(width: 3)
@@ -1837,23 +1635,89 @@ struct TranscriptSheet: View {
         .onTapGesture { select(row) }
     }
 
+    /// Under a line's time: what there is to know about it.
+    @ViewBuilder
+    private func lineMarks(_ row: TranscriptRow, translations: [TranscriptRow], tags: [String], changed: Bool) -> some View {
+        if !editMode, let first = openDoubts(in: row).first {
+            let count = openDoubts(in: row).count
+            Button("Check") { fixingWord = first.id }
+                .buttonStyle(.link).font(.caption).fixedSize()
+                .disabled(wordEditsBlocked)
+                .help(isMappingSpeakers ? "Wait for Fix Speakers to finish; it replaces the lines"
+                      : "\(count) doubtful word\(count == 1 ? "" : "s") in this line: underlined in the text. Click to check \(count == 1 ? "it" : "the first").")
+        }
+        if !tags.isEmpty { tagsLink(row, tags: tags) }
+        if !changed, row.originalText != nil || translations.contains(where: { $0.originalText != nil }) {
+            Text("Edited").font(.caption).foregroundStyle(Color.orange).fixedSize()
+                .help("Edited by hand. Click the line for the way back to the machine's text.")
+        }
+    }
+
+    /// Under a line's text: what waits for Apply, with its undo; on the
+    /// line clicked last, the way back from an earlier edit.
+    @ViewBuilder
+    private func lineUndo(_ row: TranscriptRow, translations: [TranscriptRow], changed: Bool, selected: Bool) -> some View {
+        let marked = confirmedWords[row.id]?.count ?? 0
+        let reverts = selected && !changed && row.originalText != nil
+        let machine = selected ? translations.filter { $0.originalText != nil && !isChanged($0) } : []
+        if changed || marked > 0 || reverts || !machine.isEmpty {
+            FlowLayout(spacing: 8) {
+                if changed {
+                    Text("Changed, not applied").font(.caption).foregroundStyle(Color.orange)
+                    Button("Undo line") {
+                        drafts[row.id] = nil
+                        wordFixes[row.id] = nil
+                        confirmedWords[row.id] = nil
+                        for translation in translationsByRow[row.id] ?? [] { drafts[translation.id] = nil }
+                    }
+                    .disabled(isSaving)
+                    .help("Drop what you typed in this line and its translations")
+                }
+                if reverts {
+                    Button("Use transcriber's text") { revert(row) }
+                        .disabled(isSaving || hasChanges)
+                        .help("Restore the transcriber's original text for this line")
+                }
+                if marked > 0 {
+                    Text("\(marked) marked right, not applied").font(.caption).foregroundStyle(Color.orange)
+                    if !changed {
+                        Button("Undo marks") { confirmedWords[row.id] = nil }
+                            .disabled(wordEditsBlocked)
+                            .help("Underline these words again")
+                    }
+                }
+                ForEach(machine) { translation in
+                    Button("Use machine \(languageCode(translation))") { revert(translation) }
+                        .disabled(isSaving || hasChanges)
+                        .help("Replace your \(DubLanguageChoices.name(translation.language)) wording with the machine translation")
+                }
+            }
+            .controlSize(.mini).lineLimit(1)
+        }
+    }
+
     private func isChanged(_ row: TranscriptRow) -> Bool { (drafts[row.id] ?? row.text) != row.text }
 
     private func languageCode(_ row: TranscriptRow) -> String {
         ProjectLanguageResolver.languageCode(row.language).uppercased()
     }
 
-    /// The language code in its own narrow column, so every text starts at one edge.
-    private func textLine(code: String, @ViewBuilder text: () -> some View) -> some View {
+    /// A language's text; with three or more on show, or one of several,
+    /// behind its code in a narrow column so every text starts at one edge.
+    private func textLine(_ row: TranscriptRow, showsCode: Bool, @ViewBuilder text: () -> some View) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(code)
-                .font(.caption2.weight(.bold).monospaced())
-                .foregroundStyle(.secondary)
-                .frame(width: 24, alignment: .leading)
-                .accessibilityLabel(DubLanguageChoices.name(code.lowercased()))
+            if showsCode {
+                Text(languageCode(row))
+                    .font(.caption2.weight(.bold).monospaced())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, alignment: .leading)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 4) { text() }
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(DubLanguageChoices.name(row.language))
     }
 
     private func editField(_ row: TranscriptRow, prompt: String) -> some View {
@@ -2010,15 +1874,6 @@ struct TranscriptSheet: View {
                         .disabled(playbackUnavailable)
                         .help("Play this line (Space)")
                 }
-                if !editMode, !compareMode, !row.isTranslation, shows(row), emphasisWords(row) != nil {
-                    Button(emphasisRow == row.id ? "Hide Caption Emphasis" : "Caption Emphasis…") {
-                        emphasisRow = emphasisRow == row.id ? nil : row.id
-                        if emphasisRow != nil { scrollTarget = row.id }
-                    }
-                    .controlSize(.small).lineLimit(1).fixedSize()
-                    .disabled(wordEditsBlocked || (drafts[row.id] ?? row.text) != row.text)
-                    .help("Choose which words of this line the captions emphasise")
-                }
                 whoIsTalking(row).padding(.top, 4).disabled(isSaving || isMappingSpeakers)
             }
             Spacer(minLength: 0)
@@ -2066,34 +1921,24 @@ struct TranscriptSheet: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 let visible = visibleRows
                 let current = currentRowID
-                let blockEnds = groupBySpeaker
-                    ? Self.blockEnds(visible) { speakerLabel($0) == speakerLabel($1) && $0.isTranslation == $1.isTranslation }
-                    : []
                 let exchangeSpans = Self.exchangeSpans(visible) { exchangeScene($0)?.id }
-                // Room at the leading edge for the Q&A bracket.
-                let gutter = groupBySpeaker || !exchangeSpans.isEmpty
+                // While editing, the boxes look alike: say whose each is.
+                let codes = TranscriptTranslationRows.showsCodes(all: languages, hidden: hiddenLanguages)
+                    || (editMode && languages.count > 1)
                 ForEach(Array(visible.enumerated()), id: \.element.id) { index, row in
                     // Tags print where the line enters a
                     // different scene, so a run of lines in one
                     // exchange reads as one block under its tags.
                     let previous = index > 0 ? sceneIDs(visible[index - 1]) : nil
                     let sameSpeaker: Bool = continuesSpeaker(index, in: visible)
-                    let grouped = groupBySpeaker && speakerLabel(row) != nil
-                    VStack(alignment: .leading, spacing: 0) {
-                        // A hairline between lines; none inside one speaker's grouped run.
-                        if index > 0, !(grouped && sameSpeaker) {
-                            Divider().opacity(0.5).padding(.leading, gutter ? 18 : 0)
-                        }
-                        // Hover lives in the row, so moving the pointer
-                        // redraws one line, not the sheet.
-                        HoverTracking { hovered in
-                            segmentRow(row, showTags: index == 0 || previous != sceneIDs(row),
-                                       current: current == row.id, repeatedSpeaker: sameSpeaker,
-                                       grouped: grouped, blockEnd: grouped && !sameSpeaker ? blockEnds[index] : nil,
-                                       gutter: gutter, hovered: hovered)
-                        }
+                    // Hover lives in the row, so moving the pointer
+                    // redraws one line, not the sheet.
+                    HoverTracking { hovered in
+                        segmentRow(row, showTags: index == 0 || previous != sceneIDs(row),
+                                   current: current == row.id, repeatedSpeaker: sameSpeaker,
+                                   codes: codes, hovered: hovered)
                     }
-                    // Include the padding and divider so the bracket has no gaps.
+                    // Include the padding so the bracket has no gaps.
                     .overlay(alignment: .leading) {
                         if let edge = exchangeSpans[index] {
                             let bracket = ExchangeBracket(edge: edge)
@@ -2132,7 +1977,7 @@ struct TranscriptSheet: View {
             return .handled
         })
         .onAppear {
-            // A topic picked in the Topics view lands here.
+            // A topic picked in the Topics menu lands here.
             if let target = scrollTarget {
                 proxy.scrollTo(target, anchor: .top)
                 scrollTarget = nil
@@ -2143,10 +1988,9 @@ struct TranscriptSheet: View {
 
     /// The line continues the one before it: the same known speaker, both
     /// spoken or both translated. Unknown speakers never run together.
+    /// The line above has the same speaker (or, like this one, none yet).
     private func continuesSpeaker(_ index: Int, in visible: [TranscriptRow]) -> Bool {
-        guard index > 0, let speaker = speakerLabel(visible[index]) else { return false }
-        let previous = visible[index - 1]
-        return speakerLabel(previous) == speaker && previous.isTranslation == visible[index].isTranslation
+        index > 0 && speakerLabel(visible[index - 1]) == speakerLabel(visible[index])
     }
 
     private func listKeys(_ press: KeyPress) -> Bool {
@@ -2178,11 +2022,11 @@ struct TranscriptSheet: View {
 
     /// Seek the paused player to a time, so the panel shows that frame.
     private func showFrame(at time: Double) async {
-        guard playing == nil, !playerHidden, showsLines else { return }
+        guard playing == nil, !playerHidden else { return }
         playToken &+= 1
         let token = playToken
         guard let player = await preparedPlayer(), token == playToken, playing == nil,
-              !playerHidden, showsLines, player === self.player else { return }
+              !playerHidden, player === self.player else { return }
         // The player's own Play may be running: a frame is shown paused.
         player.pause()
         await player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -2355,63 +2199,30 @@ struct TranscriptSheet: View {
         }
     }
 
-    // MARK: - Views, topics and caption export
+    // MARK: - Topics and caption export
 
-    /// Lines, Q&A or Topics, as one segmented choice over the two flags.
-    private var viewChoice: Binding<Int> {
-        Binding(get: { showsQA ? 1 : showsTopics && !topics.isEmpty ? 2 : 0 },
-                set: { choice in
-                    showsQA = choice == 1
-                    showsTopics = choice == 2
-                })
-    }
-
-    /// The topics the analysis found: pick one to read its lines.
-    private var topicsView: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(topics) { topic in
-                    Button {
-                        showTopic(topic)
-                    } label: {
-                        HStack(alignment: .top, spacing: 12) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(topic.startTime.timecode)–\(topic.endTime.timecode)")
-                                Text(Self.topicLength(topic.duration)).foregroundStyle(.tertiary)
-                            }
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .frame(width: 96, alignment: .leading)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(topic.title).fontWeight(.semibold).lineLimit(1)
-                                if !topic.summary.isEmpty {
-                                    Text(topic.summary).foregroundStyle(.secondary).lineLimit(2)
-                                }
-                            }
-                            Spacer(minLength: 8)
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal).padding(.vertical, 9)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Show the lines of this topic")
+    /// The topics the analysis found, to jump to one in a long recording.
+    @ViewBuilder
+    private var topicsMenu: some View {
+        if !topics.isEmpty {
+            Menu("Topics") {
+                ForEach(TopicNaming.menu(topics), id: \.topic.id) { entry in
+                    Button("\(entry.topic.startTime.timecode)  \(entry.title)") { showTopic(entry.topic) }
                 }
             }
+            .fixedSize()
+            .help("Go to where a topic starts")
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private static func topicLength(_ seconds: Double) -> String {
-        seconds < 60 ? "\(Int(seconds.rounded())) s" : "\(seconds.timecode) min"
-    }
-
-    /// Back to Lines, at the first line of the topic, with every line on show.
+    /// The first line of the topic, with every line on show.
     private func showTopic(_ topic: TopicRange) {
         tagFilter = ""
+        speakerFilter = nil
         let spoken = rows.filter { !$0.isTranslation }
-        scrollTarget = (spoken.first { $0.endTime > topic.startTime } ?? spoken.last)?.id
-        showsTopics = false
+        guard let line = spoken.first(where: { $0.endTime > topic.startTime }) ?? spoken.last else { return }
+        select(line)
+        scrollTarget = line.id
     }
 
     /// Topics and the count of undecided cuts. Both belong to the
@@ -2424,7 +2235,12 @@ struct TranscriptSheet: View {
         guard !Task.isCancelled else { return }
         topics = loadedTopics
         pendingCuts = CleanupCutReview.summary(CleanupCutReview.cuts(proposals)).pending
-        if topics.isEmpty { showsTopics = false }
+        // Each topic once per opening, and once more after topics are found
+        // again. While another naming runs, its end loads this again.
+        let unnamed = topics.filter { TopicNaming.isUnnamed($0) && !askedTopics.contains("\($0.id)|\($0.startTime)") }
+        if !unnamed.isEmpty, store.nameTopics(video: video, topics: unnamed) {
+            askedTopics.formUnion(unnamed.map { "\($0.id)|\($0.startTime)" })
+        }
     }
 
     private func exportSRT(_ language: TranscriptTranslationRows.Language) {
@@ -2488,7 +2304,7 @@ struct TranscriptSheet: View {
         let changed = changedByMap.count
         recutNote = turns.isEmpty ? "No speakers were found: the lines are as they were."
             : changed == 0 ? "Speakers fixed — no line changed speaker."
-            : "Speakers fixed — \(changed) line\(changed == 1 ? "" : "s") changed speaker. Show ▸ Changed by Fix Speakers lists them."
+            : "Speakers fixed — \(changed) line\(changed == 1 ? "" : "s") changed speaker. Filter ▸ Changed by Fix Speakers lists them."
     }
 
     /// A log line as the header shows it: the filename prefix dropped.
@@ -2511,15 +2327,14 @@ struct TranscriptSheet: View {
     // MARK: - Playback
 
     /// Play the line or speaker block in the panel, or stop it when it is the one playing.
-    private func togglePlayback(_ row: TranscriptRow, end: Double? = nil) async {
+    private func togglePlayback(_ row: TranscriptRow) async {
         selectedRowID = row.id
         if playing?.rowID == row.id {
             stopPlayback(releasePlayer: false)
             return
         }
         let who = speakerLabel(row).map { "\($0) · " } ?? ""
-        let range = end.map { "\(row.startTime.timecode)–\($0.timecode)" } ?? "line at \(row.startTime.timecode)"
-        await play(start: row.startTime, end: end ?? row.endTime, label: who + range, rowID: row.id)
+        await play(start: row.startTime, end: row.endTime, label: who + "line at \(row.startTime.timecode)", rowID: row.id)
     }
 
     /// Seek the panel's player to a range and play it; a boundary observer
@@ -2536,7 +2351,6 @@ struct TranscriptSheet: View {
         // A newer request or a closed sheet wins.
         guard token == playToken, player === self.player else { return }
         // A pending preview must not start behind the Q&A player.
-        guard showsLines else { stopPlayback(releasePlayer: true); return }
         if let end {
             let stopAt = CMTime(seconds: max(end, start + 0.2), preferredTimescale: 600)
             // At the end the play is over: the panel goes back to the selected
@@ -2625,7 +2439,7 @@ struct TranscriptSheet: View {
     /// automatic once overridden. Attribution saves at once, like Revert.
     /// `quiet`: the line continues the speaker of the line above (lines not
     /// grouped), so the name reads as plain text and only turns stand out.
-    private func speakerMenu(_ row: TranscriptRow, compact: Bool = false, quiet: Bool = false) -> some View {
+    private func speakerMenu(_ row: TranscriptRow, quiet: Bool = false) -> some View {
         let label = speakerLabel(row)
         let attribution = speakerDrafts[row.id] ?? row.speaker
         let overridden = attribution != .automatic
@@ -2648,26 +2462,21 @@ struct TranscriptSheet: View {
                 }
             }
         } label: {
-            // Every line names its speaker in the speaker's colour.
-            VStack(alignment: .leading, spacing: 2) {
-                let color = pending ? Color.orange : label.map { SpeakerColors.color(for: $0) } ?? Color.gray
-                let plain = quiet && !pending && !overridden
-                HStack(spacing: 4) {
+            // The speaker's colour as a dot; quieter on a run's later lines.
+            HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    Circle().fill(label.map { SpeakerColors.color(for: $0) } ?? Color.gray)
+                        .frame(width: 8, height: 8).accessibilityHidden(true)
+                    Text(label ?? "Speaker?")
+                        .font(quiet && !pending ? .caption : .callout.weight(.semibold))
                     if overridden {
                         Image(systemName: "checkmark").font(.caption2.weight(.bold)).accessibilityHidden(true)
                     }
-                    Text(label ?? "Speaker?")
-                        .font(plain ? .caption : .caption.weight(.semibold))
-                        .lineLimit(1).truncationMode(.tail)
-                    // A pop-up menu says so: the pill is a choice, not a tag.
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 7, weight: .bold))
-                        .opacity(plain ? 0 : 0.7)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
                         .accessibilityHidden(true)
                 }
-                .foregroundStyle(plain ? AnyShapeStyle(.secondary) : AnyShapeStyle(color))
-                .padding(.horizontal, plain ? 0 : 9).padding(.vertical, 2)
-                .background(color.opacity(plain ? 0 : 0.18), in: Capsule())
+                .foregroundStyle(pending ? AnyShapeStyle(Color.orange) : quiet ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                 if let before = changedByMap[row.id], before != label {
                     // What the previous map said, for judging the change.
                     Text(before)
@@ -2679,9 +2488,11 @@ struct TranscriptSheet: View {
                         .help("The previous speaker map said \(before)")
                 }
             }
+            .lineLimit(1)
+            .contentShape(Rectangle())
         }
         // A borderless menu flattens its label to plain text; a plain
-        // button keeps the coloured pill.
+        // button keeps the dot's colour.
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
@@ -2819,13 +2630,11 @@ struct TranscriptSheet: View {
     }
 
     private func refreshSceneMapping(_ scenes: [SceneRecord]) {
-        videoScenes = scenes
         lineScenes = rows.reduce(into: [:]) { result, row in
             let covering = Self.scenes(covering: row, in: scenes)
             if !covering.isEmpty { result[row.id] = covering }
         }
         lineTags = lineScenes.mapValues { Self.lineTags($0.flatMap(\.tags)) }
-        if !scenes.contains(where: { $0.tags.contains("q&a") }) { showsQA = false }
     }
 
     /// Apply: every edited line and every staged speaker change, in one go.
@@ -2963,24 +2772,6 @@ private struct HoverTracking<Content: View>: View {
 
     var body: some View {
         content(hovered).onHover { hovered = $0 }
-    }
-}
-
-/// A toolbar label that drops its title when the bar is short of room.
-private struct CompactLabel: ViewModifier {
-    enum Full { case titleAndIcon, titleOnly }
-
-    let compact: Bool
-    var full = Full.titleAndIcon
-
-    func body(content: Content) -> some View {
-        if compact {
-            content.labelStyle(.iconOnly)
-        } else if full == .titleOnly {
-            content.labelStyle(.titleOnly)
-        } else {
-            content.labelStyle(.titleAndIcon)
-        }
     }
 }
 

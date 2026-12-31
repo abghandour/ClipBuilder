@@ -25,6 +25,8 @@ struct AIInfoButton: View {
     var scene: SceneRecord? = nil
     var output: GeneratedVideoRecord? = nil
     var run: AnalysisRun? = nil
+    /// Set when a menu item opens the details: only the sheet is hosted, with no button.
+    var opened: Binding<Bool>? = nil
     @State private var showing = false
 
     private func roles(_ entries: [(String, AIProvenance?)]) -> [AIRole] {
@@ -112,7 +114,10 @@ struct AIInfoButton: View {
     }
 
     var body: some View {
-        if hasAIData {
+        if let opened {
+            Color.clear.frame(width: 0, height: 0)
+                .sheet(isPresented: opened) { AIInfoSheet(entries: entries) }
+        } else if hasAIData {
             Button {
                 showing = true
             } label: {

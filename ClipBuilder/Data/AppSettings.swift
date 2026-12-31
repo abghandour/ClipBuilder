@@ -344,6 +344,7 @@ nonisolated enum AICatalog {
         "exchanges": "Podcast exchanges",
         "highlights": "Podcast highlights",
         "proofread": "Transcript proofreading",
+        "topic_names": "Topic names",
         "framing": "Camera focus choice",
         "broll": "B-roll placement",
         "wizard": "Reel planning",
@@ -387,6 +388,7 @@ nonisolated enum AICatalog {
         "exchanges": "claude",
         "highlights": "claude",
         "proofread": "claude",
+        "topic_names": "claude",
         "framing": "claude",
         "broll": "claude",
         "wizard": "claude",
@@ -471,6 +473,11 @@ nonisolated enum AICatalog {
                        ("qwen", "qwen3-coder-plus"),
                        ("kimi", "kimi-code/kimi-for-coding"),
                        ("gemini", "gemini-3.1-pro-preview")],
+        // Short titles from another language, one call per transcript.
+        "topic_names": [("claude", "claude-sonnet-5-5"),
+                        ("antigravity", "gemini-3.8-flash-medium"),
+                        ("codex", "gpt-5.6-sol"),
+                        ("gemini", "gemini-3.8-flash")],
         "framing": [("claude", "claude-sonnet-5-5"),
                     ("antigravity", "gemini-3.1-pro-high"),
                     ("codex", "gpt-6-astra"),
@@ -670,7 +677,7 @@ nonisolated enum AICatalog {
     /// Tasks that take the catalog's model for their provider when the user
     /// (or the team) has chosen none, instead of the provider's own default:
     /// a small default model fails at these outright. A chosen model still wins.
-    static let recommendedWhenUnset: Set<String> = ["route", "technique", "fight_moments", "mood_passages", "dub_translation"]
+    static let recommendedWhenUnset: Set<String> = ["route", "technique", "fight_moments", "mood_passages", "dub_translation", "topic_names"]
 
     /// The model a task runs on with `provider` when none is chosen for the
     /// task; nil means the provider's own model applies.

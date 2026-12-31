@@ -750,6 +750,9 @@ extension Database {
     }
 
     func replaceTopicRanges(videoID: Int64, transcriptionKey: String?, topics: [TopicRange]) throws {
+        let old = try connection.query("SELECT * FROM topic_ranges WHERE video_id = ? AND transcription_key IS ?",
+                                       [.integer(videoID), transcriptionKey.map(SQLValue.text) ?? .null]).map { topicRange($0, videoID: videoID) }
+        let topics = TopicNaming.keepingNames(topics, from: old)
         try connection.transaction {
             try connection.execute("DELETE FROM topic_ranges WHERE video_id = ? AND transcription_key IS ?", [.integer(videoID), transcriptionKey.map(SQLValue.text) ?? .null])
             for topic in topics {
@@ -766,16 +769,33 @@ extension Database {
     }
 
     func fetchTopicRanges(videoID: Int64) throws -> [TopicRange] {
-        try connection.query("SELECT * FROM topic_ranges WHERE video_id = ? AND \(Self.activeDerivedPredicate(table: "topic_ranges")) ORDER BY start_time", [.integer(videoID)]).map { row in
-            let speakers = row["speaker_keys_json"]?.stringValue
-                .flatMap { $0.data(using: .utf8) }
-                .flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
-            return TopicRange(id: row["id"]?.intValue ?? 0, videoID: videoID,
-                              title: row["title"]?.stringValue ?? "Topic",
-                              startTime: row["start_time"]?.doubleValue ?? 0,
-                              endTime: row["end_time"]?.doubleValue ?? 0,
-                              summary: row["summary"]?.stringValue ?? "", speakerKeys: speakers)
+        try connection.query("SELECT * FROM topic_ranges WHERE video_id = ? AND \(Self.activeDerivedPredicate(table: "topic_ranges")) ORDER BY start_time", [.integer(videoID)]).map { topicRange($0, videoID: videoID) }
+    }
+
+    private func topicRange(_ row: [String: SQLValue], videoID: Int64) -> TopicRange {
+        let speakers = row["speaker_keys_json"]?.stringValue
+            .flatMap { $0.data(using: .utf8) }
+            .flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
+        return TopicRange(id: row["id"]?.intValue ?? 0, videoID: videoID,
+                          title: row["title"]?.stringValue ?? "Topic",
+                          startTime: row["start_time"]?.doubleValue ?? 0,
+                          endTime: row["end_time"]?.doubleValue ?? 0,
+                          summary: row["summary"]?.stringValue ?? "", speakerKeys: speakers)
+    }
+
+    /// Saves names for topics as they were read; one found again or named
+    /// meanwhile is left alone. Returns how many were named.
+    func nameTopics(_ names: [(topic: TopicRange, title: String)]) throws -> Int {
+        var count = 0
+        try connection.transaction {
+            for (topic, title) in names {
+                let key: [SQLValue] = [.integer(topic.id), .text(topic.title), .real(topic.startTime)]
+                guard try !connection.query("SELECT id FROM topic_ranges WHERE id = ? AND title = ? AND start_time = ?", key).isEmpty else { continue }
+                try connection.execute("UPDATE topic_ranges SET title = ? WHERE id = ?", [.text(title), .integer(topic.id)])
+                count += 1
+            }
         }
+        return count
     }
 
     func upsertAssetMetadata(_ metadata: LibraryAssetMetadata) throws {

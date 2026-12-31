@@ -32,6 +32,13 @@ nonisolated enum WizardMode: String, CaseIterable, Sendable {
         }
     }
 
+    /// The tab "Generate with AI Wizard" opens for these videos: Nano for one
+    /// it can make reels of, Express for one of another type, Full for several.
+    static func opening(_ types: [VideoType?]) -> WizardMode {
+        guard types.count == 1, let type = types.first else { return .full }
+        return type == nil || NanoVideoFilter.isNanoType(type) ? .nano : .express
+    }
+
     static func remembered(profileName: String, defaults: UserDefaults = .standard) -> WizardMode {
         defaults.string(forKey: "wizard.mode.\(profileName)").flatMap(WizardMode.init(rawValue:)) ?? .express
     }

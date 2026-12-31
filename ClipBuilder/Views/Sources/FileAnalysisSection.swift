@@ -15,6 +15,8 @@ struct FileAnalysisSection<People: View>: View {
     var onResearch: () -> Void
     /// The headline beside the title; File Details shows it in its own header.
     var showsHeadline = true
+    /// Only the steps: the inspector has its own heading, people and transcript lines.
+    var stepsOnly = false
     /// The transcript editor is open over this view: sets may be deleted in
     /// it, so the "Set n of m" label is read again when it closes.
     var transcriptEditorOpen = false
@@ -45,7 +47,7 @@ struct FileAnalysisSection<People: View>: View {
         let rows = rows
         let headline = FileStepSummary.headline(rows)
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: Theme.spaceS) {
+            if !stepsOnly { HStack(spacing: Theme.spaceS) {
                 Text("Analysis")
                     .font(.caption.weight(.medium))
                     .lineLimit(1).fixedSize()
@@ -73,12 +75,12 @@ struct FileAnalysisSection<People: View>: View {
                     .help(!video.isPresent ? VideoRecord.notPresentReason
                           : store.isAnalyzing ? Self.busyReason
                           : "Open the analysis plan for this file: choose the steps and their models, then run them")
-            }
+            } }
             ForEach(rows) { row in
                 rowView(row)
             }
             if transcriptPinMissing {
-                Label("Pinned transcript set not on this Mac yet", systemImage: "exclamationmark.triangle.fill")
+                Label("The chosen transcript version is not on this Mac yet", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption2).foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -118,10 +120,10 @@ struct FileAnalysisSection<People: View>: View {
             guard !Task.isCancelled else { return }
             transcriptPinMissing = resolution?.missingPin ?? false
             if let index = Array(sets.reversed()).firstIndex(where: { $0.isActive }) {
-                transcriptLabel = "Set \(index + 1) of \(sets.count) (\(resolution?.reason ?? "newest"))"
+                transcriptLabel = "Version \(index + 1) of \(sets.count) (\(resolution?.reason ?? "newest"))"
                 transcriptBrand = sets.first(where: \.isActive).map(TranscriptSetSwitch.brand)
             } else {
-                transcriptLabel = sets.isEmpty ? nil : "No local set"
+                transcriptLabel = sets.isEmpty ? nil : "No version on this Mac"
                 transcriptBrand = nil
             }
         }
@@ -154,19 +156,8 @@ struct FileAnalysisSection<People: View>: View {
                 stateMark(row.state)
                     .frame(width: 14)
                     .accessibilityHidden(true)
-                // The name is the way in to what the step does: no extra
-                // icon in a row that has no width to spare.
-                Button {
-                    explaining = row.kind
-                } label: {
-                    Text(row.title)
-                        .font(.caption)
-                        .foregroundStyle(row.state == .optional ? .secondary : .primary)
-                        .lineLimit(1)
-                        .underline(pattern: .dot, color: .secondary.opacity(0.6))
-                }
-                .buttonStyle(.borderlessHover)
-                .frame(width: 80, alignment: .leading)
+                StepNameButton(title: row.title, dimmed: row.state == .optional) { explaining = row.kind }
+                .frame(width: 98, alignment: .leading)
                 .help("What \(row.title) does")
                 .accessibilityLabel("About \(row.title)")
                 .popover(isPresented: Binding(get: { explaining == row.kind },
@@ -196,7 +187,7 @@ struct FileAnalysisSection<People: View>: View {
             }
             // Review state per language, in the outdated reason's style:
             // beside Edit… the inspector has no width for it.
-            if row.kind == .transcript, row.state == .done || row.state == .outdated,
+            if !stepsOnly, row.kind == .transcript, row.state == .done || row.state == .outdated,
                reviewVideoID == video.id, let reviewLine {
                 Text(reviewLine)
                     .font(.caption2)
@@ -229,7 +220,7 @@ struct FileAnalysisSection<People: View>: View {
 
     @ViewBuilder
     private func detail(_ row: FileStepSummary.Row) -> some View {
-        if row.kind == .people, row.state == .done, input.steps.peopleCount > 0 {
+        if !stepsOnly, row.kind == .people, row.state == .done, input.steps.peopleCount > 0 {
             people()
         } else {
             HStack(spacing: 4) {
@@ -253,10 +244,12 @@ struct FileAnalysisSection<People: View>: View {
         if row.state == .done || row.state == .outdated {
             switch row.kind {
             case .transcript:
-                Button("Edit…", action: onEditTranscript)
-                    .controlSize(.small)
-                    .lineLimit(1).fixedSize()
-                    .help("Choose the active transcript set or edit its text")
+                if !stepsOnly {
+                    Button("Edit…", action: onEditTranscript)
+                        .controlSize(.small)
+                        .lineLimit(1).fixedSize()
+                        .help("Choose the active transcript version or edit its text")
+                }
             case .fightResearch:
                 Button("View", action: onResearch)
                     .controlSize(.small)

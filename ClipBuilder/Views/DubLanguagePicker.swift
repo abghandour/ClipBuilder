@@ -39,7 +39,7 @@ struct DubLanguagePicker: View {
                 }
             }
             if let voices {
-                let count = voices.filter { DubLanguageChoices.matches($0.language, requested: selectedLanguage) }.count
+                let count = DubLanguageChoices.speaking(selectedLanguage, in: voices).count
                 statusRow(count: count)
             } else {
                 Text("Loading \(store.dubEngine.title.lowercased())…").font(.caption).foregroundStyle(.secondary)

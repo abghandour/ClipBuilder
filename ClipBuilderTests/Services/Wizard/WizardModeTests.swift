@@ -35,6 +35,13 @@ struct WizardModeTests {
         #expect(WizardMode.remembered(profileName: "First", defaults: defaults) == .full)
     }
 
+    @Test func generateFromSourcesOpensNanoWhenItCanMakeTheReel() {
+        #expect(WizardMode.opening([.interview]) == .nano && WizardMode.opening([.podcast]) == .nano)
+        #expect(WizardMode.opening([.talkingHead]) == .nano && WizardMode.opening([nil]) == .nano)
+        #expect(WizardMode.opening([.fight]) == .express && WizardMode.opening([.training]) == .express)
+        #expect(WizardMode.opening([.interview, .interview]) == .full)
+    }
+
     @Test func invalidRememberedModeFallsBackToFull() throws {
         let suite = "WizardModeTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

@@ -231,8 +231,6 @@ struct AnalyzeView: View {
                                              reassignVideo = video
                                              reassignPerson = person
                                          },
-                                         coverage: tableSummary.coverage[video.id],
-                                         missingSteps: missingSteps,
                                          onAnalyze: { startAnalysis(of: [video]) },
                                          onRunSteps: { runSteps($0, video: video) })
                             .frame(maxHeight: .infinity)
@@ -539,24 +537,6 @@ struct AnalyzeView: View {
 
     /// A multi-selection runs back to back under one plan, one analyze batch
     /// per video; fine-trim only applies to single-video runs.
-    private struct StepsKey: Equatable {
-        var videoID: Int64?
-        var type: String?
-        var peopleDetectedAt: String?
-        /// The transcript's usability depends on the chosen language.
-        var language: String?
-        var languageSource: String?
-        var runsVersion: Int
-        var scenesVersion: Int
-        var transcriptCountsVersion: Int
-        var peopleVersion: Int
-        var speakerNamingVersion: Int
-        var passes: [AnalysisPassRecord]
-        var hasCheckpoint: Bool
-        var previewsVersion: Int
-    }
-    @State private var stepsMemo = MemoBox<StepsKey, [AnalysisSteps.Step]>()
-
     private struct AllStepsKey: Equatable {
         var videos: [String]
         var runsVersion: Int
@@ -573,8 +553,15 @@ struct AnalyzeView: View {
     /// Missing or outdated steps of every file on this Mac, behind the table
     /// footer's "N files · Analyze N steps" button.
     private var allMissingSteps: [Int64: [AnalysisSteps.Step]] {
-        let present = store.videos.filter(\.isPresent)
-        let key = AllStepsKey(videos: present.map {
+        let absent = Set(store.videos.filter { !$0.isPresent }.map(\.id))
+        return missingStepsOfEveryFile.filter { !absent.contains($0.key) }
+    }
+
+    /// The same for files that are not on this Mac too: the column still says
+    /// what they need.
+    private var missingStepsOfEveryFile: [Int64: [AnalysisSteps.Step]] {
+        let videos = store.videos
+        let key = AllStepsKey(videos: videos.map {
             "\($0.id)|\($0.videoType ?? "")|\($0.peopleDetectedAt ?? "")|\($0.activeRunKey ?? "")|\($0.language ?? "")|\($0.languageSource ?? "")"
         },
                               runsVersion: store.analysisRunsVersion, scenesVersion: store.scenesVersion,
@@ -584,7 +571,7 @@ struct AnalyzeView: View {
                               previewsVersion: store.analysisPreviewsVersion)
         return allStepsMemo(key) {
             var result: [Int64: [AnalysisSteps.Step]] = [:]
-            for video in present {
+            for video in videos {
                 let report = AnalysisCoverage.report(
                     video: video, activeRun: store.activeLayer(videoID: video.id).run,
                     scenes: store.scenes.filter { $0.videoID == video.id },
@@ -655,33 +642,6 @@ struct AnalyzeView: View {
         store.runMissingAnalysisSteps(missing, videos: store.videos, syncWhenDone: true)
     }
 
-    /// Steps the previewed recording is still missing; empty hides the button.
-    private var missingSteps: [AnalysisSteps.Step] {
-        guard let video = previewVideo else { return [] }
-        let key = StepsKey(videoID: video.id, type: video.videoType, peopleDetectedAt: video.peopleDetectedAt,
-                           language: video.language, languageSource: video.languageSource,
-                           runsVersion: store.analysisRunsVersion, scenesVersion: store.scenesVersion,
-                           transcriptCountsVersion: store.transcriptCountsVersion, peopleVersion: store.videoPeopleVersion,
-                           speakerNamingVersion: store.speakerNamingVersion,
-                           passes: store.analysisPasses,
-                           hasCheckpoint: store.analysisCheckpoints[video.id] != nil,
-                           previewsVersion: store.analysisPreviewsVersion)
-        return stepsMemo(key) {
-            let report = AnalysisCoverage.report(
-                video: video, activeRun: store.activeLayer(videoID: video.id).run,
-                scenes: store.scenes.filter { $0.videoID == video.id },
-                transcriptCount: store.transcriptCounts[video.id] ?? 0,
-                transcriptUsable: store.transcriptUsable(video),
-                transcriptKey: store.transcriptFacts[video.id]?.transcriptionKey,
-                passes: store.analysisPasses, hasCheckpoint: store.analysisCheckpoints[video.id] != nil,
-                duplicateOf: store.duplicateAnalysis(for: video))
-            return AnalysisSteps.missing(video: video, report: report,
-                                         peopleCount: store.videoPeopleCounts[video.id] ?? 0,
-                                         passes: store.analysisPasses,
-                                         speakerNaming: store.speakerNamingSummaries[video.id]?.verdict)
-        }
-    }
-
     private func stepsInFlight(_ video: VideoRecord) -> Bool {
         store.analyzingVideoIDs.contains(video.id) || store.transcribingVideoIDs.contains(video.id)
             || store.isDetectingPeople || store.fightScoringInFlight.contains(video.id)
@@ -695,7 +655,6 @@ struct AnalyzeView: View {
     private var selectionActionsFooter: some View {
         let videos = selectedVideos
         let absent = videos.contains { !$0.isPresent }
-        let steps = missingSteps
         // Several files selected: only the actions that take a selection
         // of files stay (add to or remove from a project, remove), so the
         // per-file analysis and generation controls never act on a batch
@@ -705,19 +664,7 @@ struct AnalyzeView: View {
             if let video = previewVideo {
                 DriveUploadFooter(video: video)
             }
-            if single, let video = previewVideo, !steps.isEmpty {
-                let busy = stepsInFlight(video)
-                AnalyzeStepsButton(
-                    title: "Analyze", count: steps.count, items: steps.map { .init(step: $0, files: nil) },
-                    help: video.isPresent
-                        ? "Runs the analysis steps this \(video.type?.label.lowercased() ?? "recording") is missing: "
-                          + steps.map(\.title).joined(separator: ", ")
-                        : VideoRecord.notPresentReason,
-                    runAll: { runSteps(steps, video: video) }, run: { runSteps([$0], video: video) })
-                .disabled(busy || store.isAnalyzing || !video.isPresent)
-                if busy { ProgressView().controlSize(.small) }
-            }
-            // Analyzing everything again is Redo All, in the Analysis section above.
+            // What the file still needs is the message at the top of the column.
             if single {
                 Menu {
                     Button("Generate with AI Wizard", systemImage: "wand.and.stars") { store.openWizard(with: videos) }
@@ -810,7 +757,9 @@ struct AnalyzeView: View {
         typePrompt = TypePrompt(untyped: [video]) { confirmed in
             guard let updated = confirmed.first else { return }
             let expected = AnalysisSteps.expected(for: updated.type)
-            let wanted = steps.filter { expected.contains($0) }
+            // A wrong transcript or wrong names are fixed whatever the type.
+            let wrong = FileStepSummary.rows(fileStepInputs(updated)).filter { $0.state == .outdated }.compactMap(\.kind.step)
+            let wanted = steps.filter { expected.contains($0) || wrong.contains($0) }
             store.runMissingAnalysisSteps(wanted.isEmpty ? (allMissingSteps[updated.id] ?? []) : wanted, video: updated)
         }
     }
@@ -1040,7 +989,7 @@ struct AnalyzeView: View {
             peopleCount: summary.peopleCounts[video.id] ?? 0, peopleDetectedAt: video.peopleDetectedAt,
             sceneCount: summary.sceneCounts[video.id] ?? 0, qaCount: summary.qaCounts[video.id] ?? 0,
             speakerNaming: store.speakerNamingSummaries[video.id]?.verdict,
-            missing: allMissingSteps[video.id] ?? [], running: runningSteps(video))
+            missing: missingStepsOfEveryFile[video.id] ?? [], running: runningSteps(video))
     }
 
     private func runAfterFileDetails() {
@@ -1125,7 +1074,7 @@ struct AnalyzeView: View {
                     .fixedSize()
             }
             .help(AnalysisCoverage.message(for: report, type: video.type))
-        } else if tableSummary.duplicates[video.id] != nil, (allMissingSteps[video.id] ?? []).isEmpty {
+        } else if tableSummary.duplicates[video.id] != nil, (missingStepsOfEveryFile[video.id] ?? []).isEmpty {
             Label("Up to date, same settings", systemImage: "checkmark.circle")
                 .lineLimit(1).fixedSize().foregroundStyle(.secondary)
         } else {
@@ -1249,7 +1198,7 @@ struct AnalyzeView: View {
                     .frame(width: 58, alignment: .leading)
                     AnalysisStepChips(store: store, video: video,
                                       chips: AnalysisStepPresentation.chips(chipInputs(video: video, summary: summary)),
-                                      missing: allMissingSteps[video.id] ?? [],
+                                      missing: missingStepsOfEveryFile[video.id] ?? [],
                                       run: { runSteps($0, video: video) })
                     coverageControl(video: video, report: summary.coverage[video.id])
                 }
@@ -1314,6 +1263,11 @@ struct AnalyzeView: View {
                 }
                 .disabled(transcribed.allSatisfy { store.transcribingVideoIDs.contains($0.id) })
             }
+            Button("Generate with AI Wizard") {
+                selection = ids
+                store.openWizard(with: videos)
+            }
+            .disabled(videos.isEmpty || videos.contains { !$0.isPresent })
             Button("Generate Video…") {
                 selection = ids
                 showGenerateSheet = true
@@ -1606,39 +1560,10 @@ private struct VideoPreviewPane: View {
     let onSelectVideo: (VideoRecord) -> Void
     /// Requests the name sheet from AnalyzeView, outside the split view.
     let onReassignNewPerson: (PersonRecord, VideoRecord, String) -> Void
-    /// Coverage of the active run, for the reason lines under Type,
-    /// Language and the active batch.
-    var coverage: AnalysisCoverage.Report? = nil
-    var missingSteps: [AnalysisSteps.Step] = []
     /// Starts a full analysis of this video (type prompt and plan included).
     var onAnalyze: () -> Void = {}
     /// Runs the given steps of this video (type prompt included).
     var onRunSteps: ([AnalysisSteps.Step]) -> Void = { _ in }
-
-    /// A wrapped orange reason with its one action, under the control it
-    /// explains.
-    private func reasonLine(_ text: String, action: AnalysisCoverage.Action?,
-                            perform: @escaping (AnalysisCoverage.Action) -> Void) -> some View {
-        reasonLine(text, actionTitle: action?.title, help: action.map { "\($0.title) this recording" } ?? "") {
-            if let action { perform(action) }
-        }
-        .disabled(store.isAnalyzing || !video.isPresent)
-    }
-
-    private func reasonLine(_ text: String, actionTitle: String?, help: String, perform: @escaping () -> Void) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.spaceS) {
-            Text(text)
-                .font(.caption2).foregroundStyle(.orange)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            if let actionTitle {
-                Button(actionTitle, action: perform)
-                    .controlSize(.small)
-                    .lineLimit(1).fixedSize()
-                    .help(help)
-            }
-        }
-    }
 
     /// What the player area shows while there is no player.
     private enum Availability { case loading, downloading, ready, unavailable }
@@ -1699,38 +1624,20 @@ private struct VideoPreviewPane: View {
             ?? PersonRecord(id: entry.personID, key: entry.key, name: entry.name, descriptor: entry.descriptor)
     }
 
-    /// Where the file is and which projects hold it, on one line.
-    private var fileFacts: some View {
-        HStack(spacing: 10) {
-            infoChip(video.isLocal ? "On this Mac" : "Not on this Mac", systemImage: video.isLocal ? "internaldrive" : "video.slash")
-            if video.driveFileID != nil { infoChip("In Drive", systemImage: "cloud") }
-            if projectNames.isEmpty {
-                infoChip("Not in any project", systemImage: "folder")
-                    .help("Add this source to a project from the Projects menu below")
-            } else if let first = projectNames.first {
-                infoChip(projectNames.count == 1 ? first : "\(first) +\(projectNames.count - 1)", systemImage: "folder")
-                    .help("In the project\(projectNames.count == 1 ? "" : "s") \(projectNames.joined(separator: ", "))")
-            }
+    /// Length, where the file is and its projects, on one line.
+    private var fileFacts: String {
+        var facts = [video.duration.timecode, video.isLocal ? "On this Mac" : "Not on this Mac"]
+        if video.driveFileID != nil { facts.append("In Drive") }
+        if let first = projectNames.first {
+            facts.append(projectNames.count == 1 ? first : "\(first) +\(projectNames.count - 1)")
+        } else {
+            facts.append("Not in any project")
         }
+        return facts.joined(separator: " · ")
     }
 
-    /// A fact about the file, as plain text: nothing here can be clicked,
-    /// so it carries no fill or border.
-    private func infoChip(_ text: String, systemImage: String) -> some View {
-        HStack(spacing: 3) {
-            Image(systemName: systemImage)
-                .imageScale(.small)
-                .accessibilityHidden(true)
-            Text(text)
-        }
-        .font(.caption2)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-        .truncationMode(.middle)
-    }
-
-    /// The roster as small faces in the checklist's People row; each opens
-    /// the person's details.
+    /// The roster in the People row, with names when they fit; each opens the
+    /// person's details.
     @ViewBuilder
     private var peopleStrip: some View {
         if roster.isEmpty {
@@ -1738,6 +1645,7 @@ private struct VideoPreviewPane: View {
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
         } else {
             ViewThatFits(in: .horizontal) {
+                if roster.count <= 3 { peopleFaces(3, named: true) } else { peopleFaces(6) }
                 peopleFaces(5)
                 peopleFaces(3)
                 peopleFaces(1)
@@ -1749,15 +1657,21 @@ private struct VideoPreviewPane: View {
     }
 
     /// The first `limit` faces, then how many more there are.
-    private func peopleFaces(_ limit: Int) -> some View {
+    private func peopleFaces(_ limit: Int, named: Bool = false) -> some View {
             // Room between faces for the VIP star that hangs off each one's right.
             HStack(spacing: 9) {
                 ForEach(roster.prefix(limit)) { entry in
                     Button {
                         detailPersonID = entry.personID
                     } label: {
-                        VideoPersonAvatar(record: entry, videoURL: video.url, size: 22)
-                            .contentShape(Rectangle())
+                        HStack(spacing: 7) {
+                            VideoPersonAvatar(record: entry, videoURL: video.url, size: 22)
+                            if named {
+                                Text(entry.name.isEmpty ? entry.displayName : String(entry.name.prefix { $0 != " " }))
+                                    .font(.caption).lineLimit(1).fixedSize()
+                            }
+                        }
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .contextMenu { VIPContextMenu(entry: entry) }
@@ -1786,12 +1700,33 @@ private struct VideoPreviewPane: View {
             }
     }
 
+    /// Everything done to the file as a whole.
+    private var fileMenu: some View {
+        Menu {
+            Button("Rename with AI…", systemImage: "wand.and.sparkles", action: onNameWizard)
+            Button("AI Details…", systemImage: "sparkles") { showAIDetails = true }
+            Divider()
+            Button(stepInput.steps.report.hasRun || stepInput.steps.report.hasTranscript ? "Redo All Steps…" : "Analyze with Options…",
+                   systemImage: "arrow.clockwise", action: onAnalyze)
+                .disabled(store.isAnalyzing || !video.isPresent)
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .menuIndicator(.hidden)
+        .controlSize(.small)
+        .fixedSize()
+        .help("Rename this file with AI, see which AI worked on it, or redo its whole analysis")
+        .accessibilityLabel("More for this file")
+        .background(AIInfoButton(video: video, opened: $showAIDetails))
+    }
+
     @State private var player: AVPlayer?
     @State private var availability = Availability.loading
     @State private var roster: [VideoPersonRecord] = []
     /// Roster member whose detail popover is open.
     @State private var detailPersonID: Int64?
     @State private var showTranscript = false
+    @State private var showAIDetails = false
 
     var body: some View {
         VStack(spacing: 8) {
@@ -1831,90 +1766,28 @@ private struct VideoPreviewPane: View {
                         EmptyView()
                     }
                 }
-            VStack(spacing: 2) {
-                HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: Theme.spaceS) {
                     Text(video.filename)
-                        .font(.callout.weight(.medium))
+                        .font(.callout.weight(.semibold))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(video.filename)
-                    Button(action: onNameWizard) {
-                        Image(systemName: "wand.and.sparkles")
-                            .font(.caption2)
-                            .accessibilityLabel("File Name Wizard")
-                    }
-                    .buttonStyle(.borderlessHover)
-                    .controlSize(.mini)
-                    .help("File Name Wizard: builds a descriptive name for this file from what's on record — people, type, fight research, scene stories — reviewed before renaming")
-                    AIInfoButton(size: 12, video: video)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    fileMenu
                 }
-                // Duration, picture size, where the file is and its projects:
-                // one line when the pane is wide enough, two when it is not.
-                // Both forms are single lines, so the height never depends
-                // on wrapping.
-                let facts = Text("\(video.duration.timecode) · \(video.width)×\(video.height)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) {
-                        facts.fixedSize()
-                        fileFacts.fixedSize()
-                    }
-                    VStack(spacing: 2) {
-                        facts
-                        fileFacts
-                    }
-                }
-            }
-
-            // Video type — the grid's Type column is display-only; this is
-            // the one editable control for it.
-            HStack {
-                Text("Type")
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1).fixedSize()
-                Spacer()
-                VideoTypePicker(video: video, focusRequest: typeFocusRequest)
-            }
-            if video.type == .talkingHead {
-                HStack {
-                    Text("Reel")
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1).fixedSize()
-                    Spacer()
-                    MakeTalkingHeadButton(video: video)
-                }
-            }
-            if let coverage, coverage.state == .outdated(stage: AnalysisCoverage.typeChangedStage) {
-                reasonLine(AnalysisCoverage.typeChangedMessage(ran: coverage.ranAs, now: video.type),
-                           actionTitle: "Analyze", help: "Redoes the analysis with the passes this type uses") { onAnalyze() }
-                    .disabled(store.isAnalyzing || !video.isPresent)
-            } else if video.type == nil {
-                Text(Analyzer.minimumClassifiableDuration <= video.duration
-                     ? "No type yet. Analysis guesses one from the first minutes, or choose it here."
-                     : "No type yet, and the recording is too short to guess one. Choose it here before analyzing.")
+                Text(fileFacts)
                     .font(.caption2).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1).truncationMode(.tail)
+                    .help("\(video.width)×\(video.height)" + (projectNames.isEmpty ? ". Add this source to a project from the button below"
+                          : ". In the project\(projectNames.count == 1 ? "" : "s") \(projectNames.joined(separator: ", "))"))
             }
-            HStack {
-                Text("Language")
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1).fixedSize()
-                Spacer()
-                VideoLanguagePicker(video: video)
-            }
-            if let coverage, coverage.hasTranscript, !coverage.transcriptUsable {
-                reasonLine(TranscriptionLanguageRules.unusableReason(
-                               transcriptLanguage: store.transcriptFacts[video.id]?.language, video: video),
-                           actionTitle: "Transcribe again", help: "Transcribes the video again in its language") {
-                    onRunSteps([.transcript])
-                }
-                .disabled(store.transcribingVideoIDs.contains(video.id) || !video.isPresent)
-            } else if VideoLanguage.detectionFailed(language: video.language, source: video.languageSource) {
-                Text(VideoLanguage.detectionFailedText)
-                    .font(.caption2).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            // The one editable control for each: the grid's columns only show them.
+            HStack(spacing: Theme.spaceS) {
+                VideoTypePicker(video: video, focusRequest: typeFocusRequest, fills: true)
+                VideoLanguagePicker(video: video, fills: true)
             }
             // The info sections live in a scroll view so the pane never
             // demands more minimum height than the split view can give —
@@ -1924,48 +1797,34 @@ private struct VideoPreviewPane: View {
             ScrollViewReader { proxy in
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 8) {
-                    FileAnalysisSection(video: video, input: stepInput, onRunSteps: onRunSteps, onAnalyze: onAnalyze,
-                                        onEditTranscript: { showTranscript = true }, onResearch: onResearch,
-                                        transcriptEditorOpen: showTranscript) {
-                        peopleStrip
+                    if video.type == nil {
+                        Text(Analyzer.minimumClassifiableDuration <= video.duration
+                             ? "No type yet. Analysis guesses one from the first minutes, or choose it above."
+                             : "No type yet, and the recording is too short to guess one. Choose it above before analyzing.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-            VStack(alignment: .leading, spacing: 4) {
-                let active = store.activeLayer(videoID: video.id)
-                Text("Active batch: \(active.run?.name ?? "None") (\(active.reason))")
-                    .font(.caption).lineLimit(1)
-                HStack {
-                    AnalysisBatchControl(store: store, video: video, onCompare: onCompareBatches,
-                                         onInfo: onBatchInfo, onRename: onRenameBatch,
-                                         onDelete: onDeleteBatch)
-                    Spacer(minLength: 0)
-                }
-                if active.missingPin {
-                    Text("pinned batch not on this Mac yet").font(.caption2).foregroundStyle(.orange)
-                }
-                // Exchanges has its own checklist row, with the reason, Redo and
-                // what the step does; a second "Run exchanges" here said less.
-                if let coverage, coverage.state != .upToDate, coverage.state != .needsAnalysis,
-                   coverage.state != .outdated(stage: AnalysisCoverage.typeChangedStage), coverage.sameAsActive != true,
-                   AnalysisCoverage.action(for: coverage.state, type: video.type) != .runExchanges {
-                    reasonLine(AnalysisCoverage.message(for: coverage, type: video.type),
-                               action: AnalysisCoverage.action(for: coverage.state, type: video.type)) { action in
-                        switch action {
-                        case .analyze: onAnalyze()
-                        case .runExchanges: onRunSteps([.exchanges])
-                        case .transcribe: onRunSteps([.transcript])
-                        case .setType: break
+                    if VideoLanguage.detectionFailed(language: video.language, source: video.languageSource) {
+                        Text(VideoLanguage.detectionFailedText)
+                            .font(.caption2).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if video.type == .talkingHead {
+                        HStack {
+                            Text("Reel").font(.caption).foregroundStyle(.secondary)
+                                .lineLimit(1).fixedSize()
+                            Spacer()
+                            MakeTalkingHeadButton(video: video)
                         }
                     }
-                }
-                if let verdict = store.speakerNamingSummaries[video.id]?.verdict, verdict.isSuspicious {
-                    reasonLine(verdict.reason, actionTitle: "Name speakers again",
-                               help: "Runs the speaker naming pass again on the current transcript and people") {
-                        onRunSteps([.speakerNames])
-                    }
-                    .disabled(store.speakerMappingVideoIDs.contains(video.id) || !video.isPresent)
-                }
-            }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    FileSummarySection(video: video, input: stepInput, onRunSteps: onRunSteps, onAnalyze: onAnalyze,
+                                       onEditTranscript: { showTranscript = true }, onResearch: onResearch,
+                                       transcriptEditorOpen: showTranscript,
+                                       hasPeople: !roster.isEmpty || stepInput.steps.peopleCount > 0) {
+                        peopleStrip
+                    } extra: {
                     // Fight action graph: per-fighter activity from the scoring
                     // pass — click to seek the player to a moment. Fight footage
                     // only: untyped videos don't show it either (set the Type
@@ -2025,7 +1884,9 @@ private struct VideoPreviewPane: View {
                                 }
                             }
                         }
+                        .padding(.vertical, Theme.spaceS)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .overlay(alignment: .bottom) { Divider() }
                         .id("fightAction")
                         .task(id: store.fightEvents[video.id]) {
                             let outcomes = (try? await store.database?.fetchOutcomes()) ?? []
@@ -2033,9 +1894,30 @@ private struct VideoPreviewPane: View {
                         }
                     }
 
-                    if GazeAnalysis.supports(video) {
-                        GazeAnalysisControl(video: video)
+                    } batches: {
+                        AnalysisBatchControl(store: store, video: video, onCompare: onCompareBatches,
+                                             onInfo: onBatchInfo, onRename: onRenameBatch,
+                                             onDelete: onDeleteBatch)
                     }
+                    Divider()
+                    Button {
+                        stopFightLoop()
+                        player?.pause()
+                        onFileDetails()
+                    } label: {
+                        HStack {
+                            Text("File Details…")
+                            Spacer()
+                            Text("⌘I").foregroundStyle(.secondary)
+                        }
+                        .font(.caption)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderlessHover)
+                    .keyboardShortcut("i", modifiers: .command)
+                    .help("Everything on record about this file: analysis and models, fight statistics, transcript and people (Command-I)")
                 }
             }
             .onChange(of: fightStatsFocusRequest) { _, request in
@@ -2043,21 +1925,6 @@ private struct VideoPreviewPane: View {
                 withAnimation { proxy.scrollTo("fightAction", anchor: .top) }
             }
             }
-
-            // Pinned at the pane's bottom, outside the scroll: its fixed
-            // height is small enough not to trip the split view's
-            // constraint-loop guard.
-            Button {
-                stopFightLoop()
-                player?.pause()
-                onFileDetails()
-            } label: {
-                Label("File Details…", systemImage: "info.circle")
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity)
-            }
-            .keyboardShortcut("i", modifiers: .command)
-            .help("Everything on record about this file: analysis and models, fight statistics, transcript and people (Command-I)")
 
         }
         .padding(10)

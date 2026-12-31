@@ -1035,6 +1035,9 @@ extension AppStore {
     /// fight scoring); without a batch step, each step runs in place.
     func runMissingAnalysisSteps(_ steps: [AnalysisSteps.Step], video: VideoRecord) {
         guard !steps.isEmpty else { return }
+        // Transcribing a Talking Head says who speaks; naming voices after
+        // it would write over that.
+        let steps = video.type?.transcriptOnly == true && steps.contains(.transcript) ? steps.filter { $0 != .speakerNames } : steps
         guard video.isPresent else { presentError(VideoRecord.notPresentReason); return }
         if steps.contains(.speakerNames), steps.contains(where: \.needsBatch) {
             runMissingAnalysisSteps([video.id: steps], videos: [video], syncWhenDone: false)

@@ -163,9 +163,18 @@ nonisolated enum FileStepSummary {
         if !expected.contains(.transcript) {
             rows.append(input.steps.running.contains(.transcript)
                 ? Row(kind: .transcript, state: .running, detail: "Transcribing…", redo: .engine)
+                : input.steps.report.hasTranscript && !input.steps.report.transcriptUsable
+                ? Row(kind: .transcript, state: .outdated, detail: "In another language than the video, or too thin.", redo: .engine)
                 : input.steps.report.hasTranscript
                 ? Row(kind: .transcript, state: .done, detail: input.transcriptLabel ?? "Transcript ready", redo: .engine)
                 : Row(kind: .transcript, state: .optional, detail: "Not transcribed · optional", redo: .engine))
+        }
+        // Speakers are named for conversations; for another type the row is
+        // there only when its names look wrong.
+        if !expected.contains(.speakerNames), input.steps.running.contains(.speakerNames) || input.steps.speakerNaming?.isSuspicious == true {
+            rows.append(input.steps.running.contains(.speakerNames)
+                ? Row(kind: .speakerNames, state: .running, detail: "Naming speakers…", redo: .plain)
+                : Row(kind: .speakerNames, state: .outdated, detail: input.steps.speakerNaming?.reason ?? "", redo: .plain))
         }
         if input.supportsFight {
             let redo = Redo.model(task: AITask.fightResearch.rawValue)

@@ -42,6 +42,21 @@ struct LanguageFamilyTests {
         #expect([rows[1]].translations(into: "en-US").map(\.language) == ["en-US"])
     }
 
+    @Test("Two people talking at once keep both their lines")
+    func overlappingLines() {
+        let rows = [row(1, 10, 14, "pt", "a", translation: false), row(2, 12, 13, "pt", "b", translation: false),
+                    row(3, 10, 14, "en", "typed", edited: true), row(4, 12, 13, "en-US", "b")]
+        #expect(LanguageFamily.merged(rows).map(\.id) == [1, 2, 3, 4])
+    }
+
+    @Test func aVoiceOfAnotherRegionIsUsedWhenThereIsNoOther() {
+        func voice(_ id: String, _ language: String) -> DubSynthesizer.Voice { .init(identifier: id, language: language, name: id, quality: 1) }
+        let british = voice("gb", "en-GB"), american = voice("us", "en-US"), portuguese = voice("pt", "pt-PT")
+        #expect(DubLanguageChoices.speaking("en-US", in: [british, portuguese]) == [british])
+        #expect(DubLanguageChoices.speaking("en-US", in: [british, american]) == [american])
+        #expect(WizardDubLanguagesStorage.resolved(json: #"["pt","es-ES"]"#, single: "pt-BR").count == 2)
+    }
+
     @Test("A dub adds to the translation that is there, and a review under either code counts")
     func storing() async throws {
         let temp = try await TempDatabase()

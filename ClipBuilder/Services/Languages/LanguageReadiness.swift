@@ -39,7 +39,7 @@ nonisolated struct LanguageProbe: Sendable {
             }
         }
         let voices = await DubLanguageChoices.voices(engine: engine, language: language, cache: cache)
-        return voices.contains { DubLanguageChoices.matches($0.language, requested: language) } ? .installed : .missing
+        return DubLanguageChoices.speaking(language, in: voices).isEmpty ? .missing : .installed
     }
 
     static let live = LanguageProbe(

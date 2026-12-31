@@ -5,6 +5,8 @@ import SwiftUI
 struct VideoLanguagePicker: View {
     @Environment(AppStore.self) private var store
     let video: VideoRecord
+    /// As on `VideoTypePicker`.
+    var fills = false
 
     private var current: VideoRecord { store.videos.first { $0.id == video.id } ?? video }
 
@@ -21,7 +23,7 @@ struct VideoLanguagePicker: View {
         let source = current.languageSource.flatMap(VideoLanguage.Source.init(rawValue:))
         let failed = VideoLanguage.detectionFailed(language: current.language, source: current.languageSource)
         Picker("Language", selection: selection) {
-            Text("—").tag("")
+            Text(fills ? "No language" : "—").tag("")
             ForEach(choices, id: \.self) { locale in
                 Text(VideoLanguage.choiceTitle(locale, state: store.recognizerStates[locale])).tag(locale)
             }
@@ -29,7 +31,8 @@ struct VideoLanguagePicker: View {
         .labelsHidden()
         .controlSize(.small)
         .lineLimit(1)
-        .fixedSize()
+        .buttonSizing(fills ? .flexible : .automatic)
+        .fixedSize(horizontal: !fills, vertical: true)
         .help("The language spoken in this footage. "
               + (failed ? VideoLanguage.detectionFailedText + " " : source.map { $0.caption + ". " } ?? "Not known yet. ")
               + "Transcription uses it before the project's languages; a language marked not installed is refused until it is installed.")

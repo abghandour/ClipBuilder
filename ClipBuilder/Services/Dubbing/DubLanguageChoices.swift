@@ -20,6 +20,14 @@ nonisolated enum DubLanguageChoices {
         return code.lowercased() == requested || (!requested.contains("-") && code.lowercased().hasPrefix(requested + "-"))
     }
 
+    /// The voices for a language: those of its region, else of any region.
+    /// Lists offer one version per language, so a Mac with only a British
+    /// voice still has one for "en-US".
+    static func speaking(_ requested: String, in voices: [DubSynthesizer.Voice]) -> [DubSynthesizer.Voice] {
+        let exact = voices.filter { matches($0.language, requested: requested) }
+        return exact.isEmpty ? voices.filter { LanguageFamily.same($0.language, requested) } : exact
+    }
+
     /// "Portuguese": one version per language, so no region is shown.
     static func name(_ code: String) -> String { languageName(code) }
 

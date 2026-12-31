@@ -18,7 +18,10 @@ final class WizardStrikeHighlightOwner {
             guard let store = self?.store, generation == store.profileGeneration,
                   store.database === database else { return }
             if running { store.wizardStrikeMarkingInFlight.insert(videoID) }
-            else { store.wizardStrikeMarkingInFlight.remove(videoID) }
+            else {
+                store.wizardStrikeMarkingInFlight.remove(videoID)
+                store.continueAnalysisStepBatch()
+            }
         })
     }
 }

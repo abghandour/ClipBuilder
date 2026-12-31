@@ -166,6 +166,14 @@ struct AnalysisStepsTests {
 
 @Suite("Analysis step batch")
 struct AnalysisStepBatchTests {
+    @Test("Names go in place beside a batch that would not name anybody")
+    func speakerNamesBesideScenes() {
+        let alone = AnalysisStepBatch.partition([1: [.scenes, .speakerNames]])
+        #expect(alone.inPlace == [1: [.speakerNames]] && alone.batch == [1: [.scenes]])
+        let withPeople = AnalysisStepBatch.partition([1: [.people, .scenes, .speakerNames]])
+        #expect(withPeople.inPlace.isEmpty && withPeople.batch == [1: [.people, .scenes]])
+    }
+
     @Test("A file whose batch runs the podcast pass leaves speaker naming to that pass; alone it runs in place")
     func speakerNamesBeforeBatch() {
         let parts = AnalysisStepBatch.partition([1: [.speakerNames], 2: [.people, .speakerNames, .exchanges],

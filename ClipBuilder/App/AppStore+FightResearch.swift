@@ -126,7 +126,10 @@ extension AppStore {
         fightScoringJobsInFlight.insert(video.id)
         jobs.start(.fightScore, title: "Mark strikes — \(video.filename)", project: activeProject,
                    profileGeneration: profileGeneration, subjectID: String(video.id), cleanup: { [weak self] in
-            self?.fightScoringJobsInFlight.remove(video.id)
+            guard let self, self.profileGeneration == profile else { return }
+            self.fightScoringJobsInFlight.remove(video.id)
+            // Missing steps asked for meanwhile wait for this.
+            self.continueAnalysisStepBatch()
         }) { [self] log in
             try await StrikeHighlightMarker.mark(video: video, database: database,
                 isCurrent: { @MainActor [self] in
@@ -152,6 +155,7 @@ extension AppStore {
             guard let self, self.profileGeneration == profile else { return }
             self.fightScoringJobsInFlight.remove(video.id)
             self.strikeHighlightsBecomingHD[video.id] = nil
+            self.continueAnalysisStepBatch()
         }) { [self] log in
             do {
                 try await StrikeHighlightContour.makeHD(video: video, events: events, database: database,

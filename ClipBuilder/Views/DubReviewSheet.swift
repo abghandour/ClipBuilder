@@ -122,7 +122,7 @@ struct DubReviewSheet: View {
             let installed = await DubLanguageChoices.voices(engine: review.prepared.settings.engine,
                                                            language: review.prepared.settings.language)
             guard !Task.isCancelled, review.profileGeneration == store.profileGeneration else { return }
-            voices = installed.filter { DubLanguageChoices.matches($0.language, requested: review.prepared.settings.language) }
+            voices = DubLanguageChoices.speaking(review.prepared.settings.language, in: installed)
             adoptClones()
             guard isElevenLabs else { return }
             let used = await ElevenLabsVoiceCache.shared.usage()

@@ -180,11 +180,11 @@ nonisolated enum AnalysisCoverage {
         case .transcriptOnly:
             "This recording has a transcript but no analysis run. Choose Analyze to add scenes and, for Podcast or Interview, Q&A exchanges."
         case .missingExchanges:
-            "Exchanges were never grouped for this \(type?.label.lowercased() ?? "recording"). Choose Run exchanges to group podcast exchanges and add the Q&A view."
+            "Exchanges were never grouped for this \(type?.label.lowercased() ?? "recording"). Choose Run exchanges to group its questions and answers for Express."
         case .outdated(let stage) where stage == typeChangedStage:
             "This recording was analyzed as another type; it is now \(type?.label ?? "untyped"). Choose Analyze to redo its analysis as \(type?.label ?? "this type")."
         case .outdated(let stage):
-            "\(stage) predates the current pipeline. Choose \(action(for: state)?.title ?? "Analyze") to update it."
+            "\(stage) was made with an older version of the app. Choose \(action(for: state)?.title ?? "Analyze") to update it."
         case .untyped:
             "This recording has no type, so analysis cannot tell a talk from a fight. Set the type, then analyze."
         }

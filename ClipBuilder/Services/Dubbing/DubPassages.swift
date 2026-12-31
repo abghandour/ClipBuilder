@@ -215,7 +215,8 @@ nonisolated enum DubPassages {
         let formatter = NumberFormatter()
         formatter.numberStyle = .spellOut
         formatter.locale = Locale(identifier: language)
-        for number in line.original.split(whereSeparator: { !$0.isNumber }).map(String.init) where number.count <= 4 && !text.contains(number) {
+        let digits = joiningThousands(text)
+        for number in numbers(in: line.original) where number.count <= 4 && !digits.contains(number) {
             guard let value = Int(number), let spelled = formatter.string(from: value as NSNumber) else { continue }
             // Said in words is said.
             if !plain.contains(DubWord.plain(spelled).trimmingCharacters(in: .whitespaces)) { found.append("does not say the number \(number)") }
@@ -225,6 +226,19 @@ nonisolated enum DubPassages {
             found.append("should use \"\(said)\" for \"\(word.term)\", in the form the sentence needs")
         }
         return found.map { Flaw(line: line.id, text: text, what: $0) }
+    }
+
+    /// "1,000" and "1.000" as "1000".
+    private static func joiningThousands(_ text: String) -> String {
+        text.replacingOccurrences(of: #"(?<=\d)[.,](?=\d{3}(?!\d))"#, with: "", options: .regularExpression)
+    }
+
+    /// The whole numbers a line says. Times and decimals ("10:00", "2.5") are
+    /// left out: they are said in too many ways to call one missing.
+    static func numbers(in text: String) -> [String] {
+        joiningThousands(text).split(whereSeparator: { !$0.isNumber && !".,:".contains($0) })
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ".,:")) }
+            .filter { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
     }
 
     /// Passages for one call: whole ones, up to this many lines to translate.
@@ -267,7 +281,9 @@ nonisolated enum DubPassages {
             // No thinking: it took 55 s instead of 2 and made no fewer
             // mistakes (docs/Fast-Translation-Plan.md).
             func ask(_ batch: [(passage: Passage, wanted: Set<String>)], count: Int, flaws: [Flaw] = []) async throws -> [String] {
-                let reply = try await ai.call(prompt: prompt(batch, language: language, spoken: spoken, names: names, words: used, flaws: flaws, remark: remark),
+                let reply = try await ai.call(prompt: prompt(batch, language: language, spoken: spoken, names: names, words: used, flaws: flaws,
+                                                             // Said of the words before the first try.
+                                                             remark: flaws.isEmpty ? remark : nil),
                                               task: .dubTranslation, timeout: 180, maximumAttempts: 2, thinkingBudget: 0, log: log)
                 guard let texts = DubOverlayTranslation.parse(reply.text, count: count) else {
                     throw AIError.unusableResponse("the reply did not cover every line")

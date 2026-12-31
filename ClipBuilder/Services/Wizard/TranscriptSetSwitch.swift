@@ -4,7 +4,7 @@ import Foundation
 nonisolated enum TranscriptSetSwitch {
     /// The analysis batch to activate with transcript set `key`: the newest
     /// batch built from that set. Nil when the active batch already is one
-    /// built from it, or when no batch was (the Q&A tab then offers to run
+    /// built from it, or when no batch was (Express then offers to run
     /// the exchanges again).
     static func runKey(for key: String,
                        runs: [(id: Int64, runKey: String?, requestJSON: String?, settingsJSON: String?, createdAt: String?)],

@@ -56,6 +56,11 @@ nonisolated enum LanguageFamily {
         let shared = codes.filter { $0.value.count > 1 }
         guard !shared.isEmpty else { return rows }
         var shown: [Int64: String] = [:], hidden: Set<Int64> = []
+        // Two people talking at once overlap: two lines that each translate a
+        // line of the transcript as it is now are both shown.
+        struct Place: Hashable { var set: String; var start: Double; var end: Double }
+        func place(_ row: TranscriptRow) -> Place { Place(set: row.transcriptionKey ?? "", start: row.startTime, end: row.endTime) }
+        let lines = Set(rows.filter { !$0.isTranslation }.map(place))
         for (group, variants) in shared {
             let code = preferred(variants)
             let members = rows.filter {
@@ -68,6 +73,7 @@ nonisolated enum LanguageFamily {
                     guard other.language != row.language else { return false }
                     return other.startTime == row.startTime && other.endTime == row.endTime
                         || min(other.endTime, row.endTime) - max(other.startTime, row.startTime) > 0.05
+                        && !(lines.contains(place(row)) && lines.contains(place(other)))
                 }
                 if covered { hidden.insert(row.id) } else { kept.append(row); shown[row.id] = code }
             }

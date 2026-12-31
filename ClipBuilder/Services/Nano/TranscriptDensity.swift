@@ -37,6 +37,8 @@ nonisolated enum TranscriptWordLayout: String, CaseIterable, Sendable {
 
     static let nameWidth: CGFloat = 62
     static let circleSize: CGFloat = 17
+    /// The least room a whole turn takes: one row of words and a little air.
+    static let shortTurnHeight: CGFloat = 20
     /// "59:59", or "1:59:59" in a recording over an hour.
     static func timeWidth(duration: Double) -> CGFloat { duration >= 3600 ? 46 : 34 }
 

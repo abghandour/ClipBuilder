@@ -750,6 +750,7 @@ extension AppStore {
             guard generation == profileGeneration, self.database === database else { throw CancellationError() }
             if let index = videos.firstIndex(where: { $0.id == id }) {
                 videos[index].videoType = type?.rawValue
+                speakerNamingSummaries[id]?.commentary = type?.voicesAreCommentary == true
                 // Re-typed to Talking Head: an interrupted run cannot resume.
                 if type?.transcriptOnly == true { dropTranscriptOnlyCheckpoints([videos[index]]) }
             } else if type?.transcriptOnly == true {

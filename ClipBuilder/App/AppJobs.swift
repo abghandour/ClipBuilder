@@ -20,6 +20,8 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
     case roughCut
     case voiceClone, learnVoice
     case proofread
+    /// Short AI titles for a transcript's topics.
+    case topicNaming
     case wordTimingModel
     /// Express voice over: the preview's sound mix and caption translation.
     case voiceOver
@@ -67,11 +69,12 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
         case .publishLessons: "Publish AI Lessons"
         case .transcriptAnalysis: "Transcript Analysis"
         case .proofread: "Proofread Transcript"
+        case .topicNaming: "Name Topics"
         case .teamSync: "Team Sync"
         case .languageAssets: "Language Assets"
         case .detectLanguage: "Detect Languages"
         case .personResearch: "Person Research"
-        case .gaze: "Measure Gaze"
+        case .gaze: "Measure Eye Contact"
         case .saveAvatars: "Save Avatars"
         case .criticBrief: "Critic Brief"
         case .evaluateCritic: "Evaluate Critic"

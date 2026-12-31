@@ -176,7 +176,7 @@ struct DubLanguagesPicker: View {
 
     private func voiceCount(_ code: String) -> Int {
         if let elevenLabs { return ElevenLabsVoices.voices(from: elevenLabs, language: code).count }
-        return (installed ?? []).filter { DubLanguageChoices.matches($0.language, requested: code) }.count
+        return DubLanguageChoices.speaking(code, in: installed ?? []).count
     }
 
     private func statusRow(code: String, count: Int) -> some View {

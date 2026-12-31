@@ -77,7 +77,7 @@ nonisolated enum AnalysisStepPresentation {
                             : "Speakers are named after transcription. Click to transcribe and name them.")
         case .scenes:
             if missing, input.report.hasRun {
-                return Chip(step: step, state: .outdated, title: sceneTitle(input.sceneCount), help: outdatedHelp(input.report, "Click to analyze again."))
+                return Chip(step: step, state: .outdated, title: sceneTitle(input.sceneCount), help: outdatedHelp(input, "Click to analyze again."))
             }
             if input.report.hasRun {
                 return Chip(step: step, state: .done, title: sceneTitle(input.sceneCount), help: "Scenes from the active analysis batch")
@@ -86,7 +86,7 @@ nonisolated enum AnalysisStepPresentation {
         case .exchanges:
             if missing, input.report.hasRun {
                 return Chip(step: step, state: .outdated, title: input.qaCount > 0 ? "\(input.qaCount) Q&A" : "Q&A",
-                            help: outdatedHelp(input.report, "Click to group exchanges again."))
+                            help: outdatedHelp(input, "Click to group exchanges again."))
             }
             if input.report.hasRun, input.qaCount > 0 {
                 return Chip(step: step, state: .done, title: "\(input.qaCount) Q&A", help: "\(input.qaCount) Q&A exchanges")
@@ -126,12 +126,15 @@ nonisolated enum AnalysisStepPresentation {
         }
     }
 
-    private static func outdatedHelp(_ report: AnalysisCoverage.Report, _ action: String) -> String {
-        switch report.state {
+    private static func outdatedHelp(_ input: Inputs, _ action: String) -> String {
+        let report = input.report
+        return switch report.state {
         case .outdated(let stage) where stage == AnalysisCoverage.typeChangedStage:
             "Analyzed as \(report.ranAs?.label ?? "another type"); the type changed since. \(action)"
-        case .outdated(let stage):
-            "\(stage) predates the current pipeline. \(action)"
+        case .outdated:
+            // Outdated on the current version means it was made from other lines.
+            (report.latestPipeline ?? 0) < AnalysisPipeline.current(for: input.type)
+                ? "Made with an older version of the app. \(action)" : "Made from another version of the transcript. \(action)"
         case .missingExchanges:
             "No exchanges were grouped. \(action)"
         default:

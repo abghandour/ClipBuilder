@@ -340,17 +340,48 @@ extension AppStore {
 
     // MARK: - Wizard
 
-    /// "Generate with AI Wizard" from Sources. One video: AI Wizard Express
-    /// opens with it as the source and its Footage card open, so the footage
-    /// can be chosen. Several: the full Wizard opens on their active batches.
+    /// "Generate with AI Wizard" from Sources. One video opens in Nano. One
+    /// of a type Nano does not make (a fight, training) opens in Express with
+    /// its Footage card open. Several: the full Wizard opens on their active
+    /// batches.
     func openWizard(with videos: [VideoRecord]) {
         guard !videos.isEmpty else { return }
-        if videos.count == 1, let path = videos[0].path {
-            pendingExpressSourcePath = path
-            requestedSection = .wizardMini
+        let mode = WizardMode.opening(videos.map(\.type))
+        if mode != .full, let path = videos[0].path {
+            if mode == .nano {
+                openInNano(videos[0], path: path)
+            } else {
+                pendingExpressSourcePath = path
+                requestedSection = .wizardMini
+            }
             return
         }
+        wizardMode = .full
         pendingWizardPrompt = WizardPromptHandoff(description: "", videoIDs: Set(videos.map(\.id)))
+        requestedSection = .wizard
+    }
+
+    /// Nano on its first step with this video picked; where it was left when
+    /// it is the open one already.
+    private func openInNano(_ video: VideoRecord, path: String) {
+        // Nano lists only files on this Mac: it would open with nothing picked.
+        guard video.isLocal else {
+            presentError(video.isDriveOnly
+                ? "\(video.filename) is on Google Drive but not on this Mac. Download it first, then generate."
+                : VideoRecord.notPresentReason)
+            return
+        }
+        if nano.generation == profileGeneration, nano.sourcesProjectID == activeProjectID,
+           let index = nano.videos.firstIndex(where: { $0.id == video.id }) {
+            // Renamed or given a type since Nano last read its list.
+            nano.videos[index] = video
+            if nano.videoID != video.id, nano.step == .video || nanoGo(.video) { nanoOpen(video) }
+        } else if let activeProjectID {
+            // Nano opens the remembered video when it next loads this project.
+            UserDefaults.standard.set(path, forKey: NanoSettings.videoKey(profileName: activeProfile.profileName, projectID: activeProjectID))
+            nano.sourcesProjectID = nil
+        }
+        wizardMode = .nano
         requestedSection = .wizard
     }
 

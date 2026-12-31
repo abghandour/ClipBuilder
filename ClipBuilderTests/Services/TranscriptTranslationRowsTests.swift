@@ -79,4 +79,15 @@ struct TranscriptTranslationRowsTests {
         let all = [spoken, english, brazil]
         #expect(all.map(TranscriptTranslationRows.shortLabel) == ["PT", "EN", "PT"])
     }
+
+    @Test func codesShowOnlyWhenTheTextAloneIsUnclear() {
+        let all = [("pt", false), ("en", true), ("es", true)].map { TranscriptTranslationRows.Language(code: $0.0, isTranslation: $0.1) }
+        let two = Array(all.prefix(2))
+        #expect(!TranscriptTranslationRows.showsCodes(all: [all[0]], hidden: []))
+        #expect(!TranscriptTranslationRows.showsCodes(all: two, hidden: []))
+        #expect(TranscriptTranslationRows.showsCodes(all: two, hidden: [all[0]]))
+        #expect(TranscriptTranslationRows.showsCodes(all: all, hidden: []))
+        #expect(!TranscriptTranslationRows.showsCodes(all: all, hidden: [all[2]]))
+        #expect(TranscriptTranslationRows.showsCodes(all: all, hidden: [all[0]]), "two translations on their own")
+    }
 }

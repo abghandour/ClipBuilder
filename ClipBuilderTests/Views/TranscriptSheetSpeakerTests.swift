@@ -30,14 +30,6 @@ struct TranscriptSheetSpeakerTests {
         #expect(TranscriptSpeakers.changedLabels(rows: rows, before: [], after: after, roster: roster).isEmpty)
     }
 
-    @Test("a speaker block ends where its last line ends")
-    func blockEnds() {
-        let rows = [row(1, 0, 2, key: "a"), row(2, 2, 5, key: "a"), row(3, 5, 7, key: "b"), row(4, 8, 9, key: "a")]
-        let ends = TranscriptSheet.blockEnds(rows) { $0.speakerKey == $1.speakerKey }
-        #expect(ends == [5, 5, 7, 9])
-        #expect(TranscriptSheet.blockEnds([]) { _, _ in true }.isEmpty)
-    }
-
     @Test("three visible lines in one exchange have first, middle and last edges")
     func exchangeSpansThreeRows() {
         let rows = [row(1, 0, 2), row(2, 2, 5), row(3, 5, 7)]

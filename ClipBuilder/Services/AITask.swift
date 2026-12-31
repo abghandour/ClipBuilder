@@ -78,6 +78,9 @@ nonisolated enum AITask: String, CaseIterable, Sendable, Codable {
     /// Likely transcript mishearings only. Prompt: `TranscriptProofreading.prompt`;
     /// JSON suggestions validated against the chunk and current rows by `TranscriptProofreading.parse`.
     case proofread
+    /// Short titles for a transcript's topics, once per transcript. Prompt:
+    /// `TopicNaming.prompt`; JSON titles by number, read by `TopicNaming.parse`.
+    case topicNames = "topic_names"
     /// Chooses camera focus for saved podcast exchanges at render time. Prompt:
     /// `CameraFocusChooser.prompt`; JSON choices with a layout and reason per take.
     /// The same stable key also identifies older Apple Vision framing provenance.
@@ -171,7 +174,7 @@ nonisolated enum AITask: String, CaseIterable, Sendable, Codable {
     /// Tasks the user can route in Settings (provider and model pickers).
     /// Order is the Settings order.
     static let configurable: [AITask] = [
-        .analysis, .people, .exchanges, .highlights, .proofread, .framing, .broll, .wizard, .critique, .research, .fightResearch, .personResearch,
+        .analysis, .people, .exchanges, .highlights, .proofread, .topicNames, .framing, .broll, .wizard, .critique, .research, .fightResearch, .personResearch,
         .parse, .captions, .hooks, .tagText, .overlayText, .overlayFill, .storyCard, .distill, .fightLessons, .technique, .fightMoments, .overlay, .naming, .curate, .search, .soundbites, .moodPassages, .cover, .dedupe, .trim,
         .gap, .report, .assist, .onboard, .translate, .dubTranslation, .route,
     ]

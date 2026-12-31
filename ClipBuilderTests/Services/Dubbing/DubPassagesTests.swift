@@ -53,6 +53,8 @@ struct DubPassagesTests {
         #expect(flaws("And then I...", "e aí eu") == 1 && flaws("And then I—", "e aí eu") == 1)
         #expect(flaws("I lost twenty kilos.", "perdi 20 quilos") == 0 && flaws("I lost 20 kilos.", "perdi 20 quilos") == 0)
         #expect(flaws("I lost weight.", "perdi 20 quilos") == 1)
+        #expect(DubPassages.numbers(in: "1.000 pessoas às 10:00, 2.5 kg, 20.") == ["1000", "20"])
+        #expect(flaws("1,000 people came at ten.", "1.000 pessoas às 10:00") == 0 && flaws("People came.", "1.000 pessoas") == 1)
     }
 
     @Test func aFaultyLineIsAskedOnceMoreAndOnlyKeptWhenBetter() async throws {

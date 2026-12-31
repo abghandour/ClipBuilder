@@ -7,7 +7,6 @@ struct MiniFootageCard: View {
     let pageHeight: CGFloat
     var strikeStatuses: [String: StrikeClipStatus] = [:]
     var strikeStatusFallback: String? = nil
-    @State private var showTranscript = false
     @State private var showFightStory = false
     /// The review area's height once the user has dragged its bottom edge;
     /// 0 means fit the page. Shared by Q&A, Transcript, Fight and Highlights.
@@ -187,12 +186,20 @@ struct MiniFootageCard: View {
             resizable(review)
                 .onMiniReelReveal(.qa, contains: { id in qa.sections.contains { $0.id == id } }) { qaSelection = $0 }
         } else {
-            FormCaption("No Q&A found in this video")
-            Button { showTranscript = true } label: {
-                Text("Open Transcript").lineLimit(1).fixedSize()
+            let video = store.videos.first { $0.id == run.video.id } ?? run.video
+            let conversation = video.type?.usesPodcastPass == true
+            FormCaption(conversation ? "No Q&A found in this video"
+                        : "No Q&A found in this video. Questions and answers are grouped for the types Podcast and Interview.")
+            HStack(spacing: Theme.spaceS) {
+                if !conversation { VideoTypePicker(video: video) }
+                Button { store.runMissingAnalysisSteps([.exchanges], video: video) } label: {
+                    Text("Run exchanges").lineLimit(1).fixedSize()
+                }
+                .disabled(!conversation || !video.isPresent)
+                .help(!video.isPresent ? VideoRecord.notPresentReason
+                      : conversation ? "Group the transcript into questions and answers" : "Choose Podcast or Interview first")
             }
-            .disabled(store.isWizardRunning)
-            .sheet(isPresented: $showTranscript) { TranscriptSheet(video: run.video) }
+            .disabled(store.isWizardRunning || store.isAnalyzing)
         }
     }
 }

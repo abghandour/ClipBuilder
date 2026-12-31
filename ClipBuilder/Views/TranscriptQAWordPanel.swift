@@ -235,10 +235,8 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
             }
             if !transcript.lines.isEmpty {
                 TranscriptFindRow(searchText: $searchText, matchCount: searchMatches.count, currentMatch: currentMatch,
-                                  focused: $searchFocused, showsReplace: .constant(false), canReplace: false,
-                                  allowsReplace: false, speakers: speakers, speakerFilter: $speakerFilter,
-                                  doubtCount: 0, onStep: stepMatch, onDoubtStep: { _ in }, stacksWhenNarrow: true,
-                                  compact: layout.isDense)
+                                  focused: $searchFocused, speakers: speakers, speakerFilter: $speakerFilter,
+                                  onStep: stepMatch, compact: layout.isDense)
                     .controlSize(.small)
                     .padding(.horizontal, Theme.spaceS).padding(.bottom, Theme.spaceS)
                     // With no title row above it the field sits at the panel's top edge.
@@ -485,6 +483,7 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
             marksUnknown: namesAnyone,
             timeWidth: TranscriptWordLayout.timeWidth(duration: duration),
             selectsTurns: onSelectRange != nil,
+            isWholeTurn: !line.continuesSpeaker && transcript.lines[safe: line.id + 1]?.continuesSpeaker != true,
             showsLineHeader: cards == nil, namesTurn: namesTurn,
             store: store,
             onSelectTurn: { actions.onSelectTurn(line.id) },
@@ -902,6 +901,8 @@ private struct TranscriptQALineView: View, Equatable {
     var timeWidth: CGFloat = 0
     /// A click in the margin takes the turn.
     var selectsTurns = false
+    /// The speaker says this line and no other before someone else talks.
+    var isWholeTurn = false
     /// False: no name and time over the words (a card's header says them).
     var showsLineHeader = true
     /// In a card where several people speak, a turn opens with its name.
@@ -921,6 +922,7 @@ private struct TranscriptQALineView: View, Equatable {
             && lhs.canTrim == rhs.canTrim && lhs.spanSelection == rhs.spanSelection && lhs.addsSpans == rhs.addsSpans
             && lhs.turnSeconds == rhs.turnSeconds && lhs.layout == rhs.layout && lhs.shortName == rhs.shortName
             && lhs.marksUnknown == rhs.marksUnknown && lhs.timeWidth == rhs.timeWidth && lhs.selectsTurns == rhs.selectsTurns
+            && lhs.isWholeTurn == rhs.isWholeTurn
             && lhs.showsLineHeader == rhs.showsLineHeader && lhs.namesTurn == rhs.namesTurn
     }
 
@@ -961,6 +963,9 @@ private struct TranscriptQALineView: View, Equatable {
             .padding(.leading, layout == .names ? 9 + TranscriptWordLayout.nameWidth + timeWidth + 8
                      : TranscriptWordLayout.circleSize + 6)
             .padding(.top, isTurnStart ? 0 : TranscriptQAWordCursor.rowSpacing)
+            // A turn of a single row leaves air under its label, or short
+            // answers stack their labels edge to edge. Two rows are taller.
+            .frame(minHeight: isWholeTurn ? TranscriptWordLayout.shortTurnHeight : nil, alignment: .topLeading)
             .overlay(alignment: .topLeading) { margin }
             .padding(.top, isTurnStart ? Theme.spaceXS : 0)
     }

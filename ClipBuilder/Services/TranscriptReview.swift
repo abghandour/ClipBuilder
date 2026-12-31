@@ -159,6 +159,15 @@ nonisolated enum TranscriptReview {
             .joined(separator: " · ")
     }
 
+    /// The same, said once when every language is in the same state:
+    /// "PT and EN reviewed".
+    static func shortSummary(_ states: [Language: State]) -> String {
+        let all = ordered(states.keys)
+        guard all.count > 1, let first = states[all[0]], states.values.allSatisfy({ $0 == first }) else { return summary(states) }
+        let names = all.map { TranscriptTranslationRows.shortLabel($0) }
+        return names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1] + " " + phrase(first)
+    }
+
     /// The Review button's title: "Reviewed 1 of 3" across several
     /// languages, the one state for a single language.
     static func menuTitle(_ states: [Language: State]) -> String {

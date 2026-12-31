@@ -42,4 +42,5 @@ else
     echo "Signed: $(codesign -dv "$APP" 2>&1 | grep TeamIdentifier)"
 fi
 
-[ "${1:-}" = "--no-open" ] || open "$APP"
+# -n: an installed Clip Builder has the same bundle id and would come forward instead.
+[ "${1:-}" = "--no-open" ] || open -n "$APP"

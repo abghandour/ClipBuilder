@@ -173,6 +173,10 @@ nonisolated struct AnalysisStepBatch: Sendable, Equatable {
                 // it ends up with; naming them in place first would read
                 // the transcript the batch is about to replace.
                 batch[id] = steps.filter { $0 != .speakerNames }
+                // A batch of scenes alone names nobody.
+                if steps.contains(.speakerNames), !steps.contains(where: { [.exchanges, .transcript, .people].contains($0) }) {
+                    inPlace[id] = [.speakerNames]
+                }
             } else {
                 inPlace[id] = steps
             }
