@@ -104,25 +104,29 @@ nonisolated enum DriveCredentialStores {
     /// True when the process runs against a scratch data folder (every
     /// `scripts/test.sh` run does) or its code has no team identifier
     /// (an ad-hoc signature, which the keychain treats as a new app each
-    /// time it is rebuilt).
+    /// time it is rebuilt). A debug build signed by `scripts/run_debug.sh`
+    /// has a team but no keychain group, so it cannot reach the released
+    /// app's items either, and keeps using the file.
     static var usesFileStore: Bool {
         if SettingsStore.customDataFolder != nil { return true }
-        return teamIdentifier == nil
+        return !ownsKeychainGroup
     }
 
-    /// The running code's team identifier, or nil when it is ad-hoc signed
-    /// (or unsigned). Read once — `SecCodeCopySelf` is not cheap.
-    private static let teamIdentifier: String? = {
+    /// Whether the running code has a team identifier and a keychain group,
+    /// as every released build does. Read once — `SecCodeCopySelf` is not cheap.
+    private static let ownsKeychainGroup: Bool = {
         var code: SecCode?
-        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return false }
         var staticCode: SecStaticCode?
         guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess,
-              let staticCode else { return nil }
+              let staticCode else { return false }
         var information: CFDictionary?
         guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation),
                                             &information) == errSecSuccess,
-              let dictionary = information as? [String: Any] else { return nil }
-        let team = dictionary[kSecCodeInfoTeamIdentifier as String] as? String
-        return (team?.isEmpty ?? true) ? nil : team
+              let dictionary = information as? [String: Any] else { return false }
+        let team = dictionary[kSecCodeInfoTeamIdentifier as String] as? String ?? ""
+        let entitlements = dictionary[kSecCodeInfoEntitlementsDict as String] as? [String: Any]
+        let groups = entitlements?["keychain-access-groups"] as? [String] ?? []
+        return !team.isEmpty && !groups.isEmpty
     }()
 }

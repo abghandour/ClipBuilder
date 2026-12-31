@@ -5,6 +5,11 @@ description: Build and launch Clip Builder locally. Use when asked to run, build
 
 # Build and run Clip Builder
 
+**To open the app for the user, run `scripts/run_debug.sh`** (quit the running
+debug app first). It builds Debug and signs with the Apple Development
+certificate; an ad-hoc build makes macOS ask for the keychain and Documents
+again every time. The commands below are for a Release build.
+
 Build only when the user asks to run, launch, screenshot or verify the app.
 Do not rebuild after every change: the unit tests and the Release build run
 inside `scripts/release.sh` (the release skill), which aborts on a failing
