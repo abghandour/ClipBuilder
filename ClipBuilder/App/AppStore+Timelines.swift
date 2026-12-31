@@ -1022,6 +1022,7 @@ extension Database {
                 line.audio = value.audio
                 line.duration = value.duration
                 line.takeID = value.takeID
+                line.takeReading = value.takeReading
                 line.pacing = value.pacing
                 return line
             }

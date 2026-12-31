@@ -260,15 +260,19 @@ struct NanoCheckRow: View {
         let all = nano.reading(language).entries.filter { $0.passage.state != .leftOut && !$0.words.isEmpty }.count
         let warnings = nano.reading(language).warnings(notes: nano.passageNotes, isDub: language != nil).count
         let problem = nano.checkProblems[NanoModel.languageKey(language)]
-        if store.nanoIsChecking(language) || problem != nil || warnings > 0 || open > 0 {
+        let untranslated = nano.translateProblems[NanoModel.languageKey(language)]
+        if store.nanoIsChecking(language) || problem != nil || untranslated != nil || warnings > 0 || open > 0 {
         HStack(spacing: Theme.spaceS) {
             if store.nanoIsChecking(language) {
                 ProgressView().controlSize(.mini)
-                Text("Checking what each passage says…").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                Text(language == nil ? "Checking what each passage says…" : "Translating and checking each passage…").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
             } else {
                 Group {
-                    if let problem {
+                    if let untranslated {
+                        Label("Could not translate, so it says the transcript's translation: \(untranslated)", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange).help(untranslated)
+                    } else if let problem {
                         Label("Could not check: \(problem)", systemImage: "exclamationmark.triangle").foregroundStyle(.orange).help(problem)
                     } else if warnings > 0 {
                         Label("\(warnings) passage\(warnings == 1 ? "" : "s") to look at", systemImage: "exclamationmark.triangle")
@@ -398,10 +402,17 @@ struct NanoDubPassages: View {
                 if let warning {
                     Text(warning).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
-                if draft == nil, !lines.isEmpty { timing(entry, lines: lines, busy: checking || shortening) }
+                if draft == nil, !lines.isEmpty {
+                    let used = store.dubWordsUsed(lines, language: language, video: video)
+                    if !used.isEmpty {
+                        Text("Uses Dub Words: \(used.joined(separator: ", "))").font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.tail)
+                    }
+                    timing(entry, lines: lines, busy: checking || shortening)
+                }
             }
             HStack(spacing: Theme.spaceS) {
-                if lines.contains(where: { $0.edit != nil }) {
+                if lines.contains(where: { $0.edit.map { !$0.isTranslation } ?? false }) {
                     let typed = lines.contains { $0.edit?.isTyped == true }
                     let both = lines.contains { $0.edit?.shortened == true } && lines.contains { $0.edit?.lengthened == true }
                     Label(typed ? "Edited by you" : both ? "Rewritten to fit"
@@ -468,8 +479,11 @@ struct NanoDubPassages: View {
             }
             Menu {
                 Button("Leave Out of \(name)") { store.nanoChoose(.leaveOut, passage: passage.id) }.disabled(!canLeaveOut)
+                if lines.contains(where: { $0.translated != nil && $0.edit?.isTranslation != true }) {
+                    Button("Use the AI's Translation") { store.nanoForgetWords(lines, passage: passage.id) }
+                }
                 if lines.contains(where: { $0.edit != nil }) {
-                    Button("Use the Transcript's Translation") { store.nanoForgetWords(lines, passage: passage.id) }
+                    Button("Use the Transcript's Translation") { store.nanoForgetWords(lines, passage: passage.id, transcript: true) }
                 }
                 if passage.state == .custom {
                     Button("Whole Sentences Again") { store.nanoChoose(.suggested, passage: passage.id) }
@@ -508,9 +522,12 @@ struct NanoDubPassages: View {
 
 /// A passage's dub words being edited, a field per line of the transcript,
 /// each told at once when it no longer fits its time.
-private struct NanoWordsEditor: View {
+struct NanoWordsEditor: View {
     @Environment(AppStore.self) private var store
     let draft: NanoWordsDraft
+    var note = "New words need a new voice and lip sync."
+    /// Nil only saves them.
+    var save: (() -> Void)?
     @FocusState private var focused: String?
 
     var body: some View {
@@ -524,20 +541,24 @@ private struct NanoWordsEditor: View {
                     let text = draft.text(line)
                     if DubTakeCutter.normalized(text).isEmpty {
                         Text("A line needs words. To drop the passage, use Leave Out.").foregroundStyle(.orange)
-                    } else if let problem = NanoDubWords.message(NanoDubWords.fit(text, in: line.seconds, spoken: line.spoken)) {
+                    } else if let problem = NanoDubWords.message(line.fit(text)) {
                         Text(problem).foregroundStyle(.orange)
                     } else {
-                        Text(NanoDubWords.fitting(text, in: line.seconds))
+                        Text(NanoDubWords.fitting(text, in: line.seconds, pace: line.pace))
                             .foregroundStyle(.secondary)
                     }
                 }
                 .font(.caption).fixedSize(horizontal: false, vertical: true)
             }
+            // In step 4's narrow list the note has a row of its own.
+            if save != nil {
+                Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: Theme.spaceS) {
-                Text("New words need a new voice and lip sync.").font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                if save == nil { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                 Spacer(minLength: 0)
                 Button("Cancel") { store.nano.wordsDraft = nil }.lineLimit(1).fixedSize()
-                Button(draft.problem == nil ? "Save" : "Save Anyway") { store.nanoSaveWords() }
+                Button(draft.problem == nil ? "Save" : "Save Anyway") { if let save { save() } else { store.nanoSaveWords() } }
                     .buttonStyle(.borderedProminent).lineLimit(1).fixedSize()
                     .disabled(!draft.isComplete || draft.changes.isEmpty)
                     .help(draft.problem ?? "Use these words in the dub")
@@ -549,5 +570,38 @@ private struct NanoWordsEditor: View {
             try? await Task.sleep(for: .milliseconds(100))
             if !Task.isCancelled, focused == nil { focused = draft.lines.first?.id }
         }
+    }
+}
+
+/// Under a dub's passages: Dub Words and Translate Again.
+struct NanoDubFooter: View {
+    @Environment(AppStore.self) private var store
+    let video: VideoRecord
+    let language: String
+    @State private var editingWords = false
+
+    var body: some View {
+        let name = DubLanguageChoices.languageName(language), original = store.nanoLanguageName(nil, video: video)
+        HStack(spacing: Theme.spaceS) {
+            Text("Changes only \(name). Add or reorder in \(original).")
+                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                .help("What you change here changes only the \(name) version. Passages are added, removed and reordered in the \(original) tab.")
+            Spacer(minLength: 0)
+            Button("Dub Words…") { if store.nanoSaveWords() { editingWords = true } }
+                .lineLimit(1).fixedSize()
+                .help("How your sport's terms and names are said in \(name)")
+            Button { store.nanoAskTranslateAgain() } label: {
+                Label("Translate Again", systemImage: "sparkles").lineLimit(1).fixedSize()
+            }
+            .disabled(store.nanoIsChecking(language))
+            .help("Let the AI translate these passages again, with your Dub Words. Words you typed stay. It asks first when a line was already paid for.")
+        }
+        .controlSize(.small)
+        .sheet(isPresented: $editingWords) { DubWordsSheet(video: video) }
+        .alert("Translate Again?", isPresented: Binding(get: { store.nano.translateAgain?.language == language },
+                                                        set: { if !$0 { store.nano.translateAgain = nil } }), presenting: store.nano.translateAgain) { _ in
+            Button("Translate Again") { store.nanoCheckPassages(translateAgain: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text($0.message) }
     }
 }

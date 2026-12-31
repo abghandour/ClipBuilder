@@ -71,12 +71,25 @@ actor DubSynthesizer {
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() + ".caf"
     }
 
+    /// A Mac or Siri voice already said this: asking for it again takes no time.
+    nonisolated static func hasFreeAudio(text: String, voice: String, directory: URL = cacheDirectory) -> Bool {
+        let language = SiriDubVoices.isSiri(voice)
+            ? SiriDubVoices.downloadedVoices().first { $0.identifier == voice }?.language ?? "siri"
+            : AVSpeechSynthesisVoice(identifier: voice)?.language
+        guard let language, let name = try? cacheName(language: language, voice: voice, rate: 1, text: text) else { return false }
+        return DubTakeStore.hasAudio(directory.appendingPathComponent(name))
+    }
+
     nonisolated let directory: URL
     private let elevenLabs: ElevenLabsDubSynthesizer
     private var active: [UUID: (AVSpeechSynthesizer, DubSpeechBufferWriter)] = [:]
 
-    init(directory: URL = DubSynthesizer.cacheDirectory, elevenLabs: ElevenLabsDubSynthesizer = .shared) {
+    private let lipSyncs: URL
+
+    init(directory: URL = DubSynthesizer.cacheDirectory, elevenLabs: ElevenLabsDubSynthesizer = .shared,
+         lipSyncs: URL = LipSyncTakes.directory) {
         self.directory = directory
+        self.lipSyncs = lipSyncs
         self.elevenLabs = elevenLabs
     }
 
@@ -96,6 +109,12 @@ actor DubSynthesizer {
             throw ScriptError.invalid("A dub line needs text and a speech rate between 1 and 1.25.")
         }
         let name = try Self.cacheName(language: installed.language, voice: voice, rate: rate, text: text)
+        // The Mac's own rate is not a speed: 1.1 is said 1.3 times as fast. So
+        // the voice is made once, at its pace, and sped up like the others.
+        if rate > 1, !isLipSynced(name) {
+            let plain = try await synthesize(text: text, voice: voice, rate: 1)
+            return try await DubTakeStore.fitted(plain, rate: rate, directory: directory)
+        }
         let output = directory.appendingPathComponent(name)
         if (try? duration(of: output)) ?? 0 > 0 { return output }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -139,6 +158,12 @@ actor DubSynthesizer {
         return output
     }
 
+    /// A voice sped up by the Mac (before December 30, 2026) that a lip sync
+    /// was paid for: another file would be another lip sync to pay.
+    private func isLipSynced(_ name: String) -> Bool {
+        LipSyncTakes.all(in: lipSyncs).contains { $0.cues.contains { $0.audio == name } }
+    }
+
     func duration(of url: URL) throws -> Double { try Self.fileDuration(of: url) }
 
     nonisolated static func fileDuration(of url: URL) throws -> Double {
@@ -151,7 +176,7 @@ actor DubSynthesizer {
     nonisolated static func sameAudioTake(_ lhs: DubLine, _ rhs: DubLine) -> Bool {
         lhs.id == rhs.id && lhs.text == rhs.text && lhs.voice == rhs.voice
             && lhs.speakerKey == rhs.speakerKey && lhs.rate == rhs.rate && lhs.stretch == rhs.stretch
-            && lhs.takeID == rhs.takeID && lhs.takeSource == rhs.takeSource
+            && lhs.takeID == rhs.takeID && lhs.takeReading == rhs.takeReading && lhs.takeSource == rhs.takeSource
             && lhs.sourceStart == rhs.sourceStart && lhs.sourceEnd == rhs.sourceEnd
             && lhs.takeIsOverride == rhs.takeIsOverride && lhs.draft == rhs.draft
             && lhs.pacing?.spoken == rhs.pacing?.spoken && lhs.pacing?.speed == rhs.pacing?.speed
@@ -179,10 +204,12 @@ actor DubSynthesizer {
             // A durable row can already contain a newer take for the same line.
             if let cached, FileManager.default.fileExists(atPath: cached.path) {
                 url = cached
-            } else if let database, let take = try await DubTakeStore.shared.audio(for: line, database: database, directory: directory, reuseOnly: !allowSynthesis) {
+            } else if let database, let take = try await DubTakeStore.shared.audio(for: line, database: database, directory: directory, reuseOnly: !allowSynthesis,
+                                                                                             reading: .some(line.takeReading)) {
                 url = line.rate > 1 ? try await DubTakeStore.fitted(take.url, rate: line.rate, directory: directory) : take.url
                 (url, result[index].pacing) = try await DubPacing.restored(url, pacing: line.pacing, in: directory)
                 result[index].takeID = take.line.takeID
+                result[index].takeReading = take.line.takeReading
             } else {
                 guard allowSynthesis else { throw ScriptError.invalid("Prepare the dub again to hear it live") }
                 url = try await synthesize(text: line.text, voice: line.voice, rate: line.rate)

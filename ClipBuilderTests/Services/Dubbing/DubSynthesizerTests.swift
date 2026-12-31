@@ -38,4 +38,27 @@ struct DubSynthesizerTests {
         #expect(FileManager.default.fileExists(atPath: url.path))
         #expect((restored.first?.duration ?? 0) > 0.5)
     }
+
+    /// 1.2 times as fast is just that. A voice a lip sync was paid for stays as the Mac sped it up.
+    @Test(.enabled(if: FFmpeg.isAvailable && !DubSynthesizer.installedVoices(language: "en-US").isEmpty))
+    func macVoicesAreSpedUpByWhatIsAsked() async throws {
+        let temp = try TempDirectory()
+        let takes = temp.url.appendingPathComponent("lip-sync", isDirectory: true)
+        try FileManager.default.createDirectory(at: takes, withIntermediateDirectories: true)
+        let synthesizer = DubSynthesizer(directory: temp.url, lipSyncs: takes)
+        let voices = DubSynthesizer.installedVoices(language: "en-US")
+        let voice = try #require(voices.first { $0.name == "Samantha" } ?? voices.first)
+        let text = "And when I say stopped, I mean sitting down or standing up, because I was living at my limit."
+        let plain = try await synthesizer.synthesize(text: text, voice: voice.identifier, rate: 1)
+        let fast = try await synthesizer.synthesize(text: text, voice: voice.identifier, rate: 1.2)
+        let whole = try await synthesizer.duration(of: plain), sped = try await synthesizer.duration(of: fast)
+        #expect(abs(whole / sped - 1.2) < 0.03)
+
+        let old = try DubSynthesizer.cacheName(language: voice.language, voice: voice.identifier, rate: 1.2, text: text)
+        #expect(fast.lastPathComponent != old)
+        try LipSyncTakes.write(.init(key: "paid", sourcePath: "/a.mov", sourceStart: 0, sourceEnd: 5, model: "sync-3", created: Date(),
+                                     cues: [.init(audio: old, offset: 0, stretch: 1)]), in: takes)
+        try Data([0]).write(to: LipSyncTakes.video("paid", in: takes))
+        #expect(try await synthesizer.synthesize(text: text, voice: voice.identifier, rate: 1.2).lastPathComponent == old)
+    }
 }

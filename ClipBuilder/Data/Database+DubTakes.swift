@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 extension Database {
@@ -19,6 +20,19 @@ extension Database {
         language TEXT NOT NULL, speaker_key TEXT NOT NULL, updated_at TEXT NOT NULL,
         PRIMARY KEY(video_id, transcription_key, row_start, row_end, language)
     );
+    -- Every voice paid for, on this Mac only: dub_takes holds one per line,
+    -- so other words for it would replace the voice (Better-Dubs-Plan, part 1).
+    CREATE TABLE IF NOT EXISTS dub_take_versions (
+        version TEXT PRIMARY KEY NOT NULL,
+        id TEXT NOT NULL,
+        video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+        transcription_key TEXT NOT NULL,
+        row_start REAL NOT NULL, row_end REAL NOT NULL, language TEXT NOT NULL,
+        speaker_key TEXT NOT NULL, text TEXT NOT NULL, voice TEXT NOT NULL,
+        model TEXT NOT NULL, settings_hash TEXT NOT NULL,
+        audio_file TEXT NOT NULL, alignment_json TEXT, created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS dub_take_versions_video ON dub_take_versions(video_id);
     """
 
     /// A durable profile folder beside its library, independent of the disposable cache.
@@ -34,17 +48,62 @@ extension Database {
 
     func fetchDubTakes(videoID: Int64) throws -> [DubTake] {
         try connection.query("SELECT * FROM dub_takes WHERE video_id = ? ORDER BY updated_at DESC, rowid DESC",
-                             [.integer(videoID)]).map { row in
-            DubTake(id: row["id"]?.stringValue ?? "",
-                source: DubTakeSource(videoID: videoID, transcriptionKey: row["transcription_key"]?.stringValue ?? "",
-                    rowStart: row["row_start"]?.doubleValue ?? 0, rowEnd: row["row_end"]?.doubleValue ?? 0,
-                    language: row["language"]?.stringValue ?? "", text: row["text"]?.stringValue ?? ""),
-                speakerKey: row["speaker_key"]?.stringValue ?? "unknown", text: row["text"]?.stringValue ?? "",
-                voice: row["voice"]?.stringValue ?? "", model: row["model"]?.stringValue ?? "",
-                settingsHash: row["settings_hash"]?.stringValue ?? "", audioFile: row["audio_file"]?.stringValue ?? "",
-                alignment: row["alignment_json"]?.stringValue.flatMap { try? JSONDecoder().decode(DubTakeAlignment.self, from: Data($0.utf8)) },
-                edited: row["edited"]?.intValue == 1, driveFileID: row["drive_file_id"]?.stringValue)
+                             [.integer(videoID)]).map(Self.dubTake)
+    }
+
+    private nonisolated static func dubTake(_ row: [String: SQLValue]) -> DubTake {
+        DubTake(id: row["id"]?.stringValue ?? "",
+            source: DubTakeSource(videoID: row["video_id"]?.intValue ?? 0, transcriptionKey: row["transcription_key"]?.stringValue ?? "",
+                rowStart: row["row_start"]?.doubleValue ?? 0, rowEnd: row["row_end"]?.doubleValue ?? 0,
+                language: row["language"]?.stringValue ?? "", text: row["text"]?.stringValue ?? ""),
+            speakerKey: row["speaker_key"]?.stringValue ?? "unknown", text: row["text"]?.stringValue ?? "",
+            voice: row["voice"]?.stringValue ?? "", model: row["model"]?.stringValue ?? "",
+            settingsHash: row["settings_hash"]?.stringValue ?? "", audioFile: row["audio_file"]?.stringValue ?? "",
+            alignment: row["alignment_json"]?.stringValue.flatMap { try? JSONDecoder().decode(DubTakeAlignment.self, from: Data($0.utf8)) },
+            edited: row["edited"]?.intValue == 1, driveFileID: row["drive_file_id"]?.stringValue)
+    }
+
+    // MARK: Every paid voice
+
+    /// The voices paid for on this Mac, the replaced ones too, newest first.
+    /// Each names its own audio file; `id` is that of the line's take.
+    func fetchDubTakeVersions(videoID: Int64) throws -> [DubTake] {
+        try connection.query("SELECT * FROM dub_take_versions WHERE video_id = ? ORDER BY created_at DESC, rowid DESC",
+                             [.integer(videoID)]).map(Self.dubTake)
+    }
+
+    /// Keeps a copy of a take's voice that later words never replace. On
+    /// APFS the copy takes no space of its own.
+    /// Returns the name of the copy.
+    @discardableResult
+    func keepDubTakeVersion(_ take: DubTake) throws -> String {
+        guard take.audioFile == URL(fileURLWithPath: take.audioFile).lastPathComponent else {
+            throw ScriptError.invalid("A dub take must reference an audio leaf name.")
         }
+        let folder = dubTakesDirectory, audio = folder.appendingPathComponent(take.audioFile)
+        let bytes = try Data(contentsOf: audio, options: .mappedIfSafe)
+        guard !bytes.isEmpty else { throw ScriptError.invalid("The voice to keep is empty.") }
+        let version = DubTake.digest([take.id, take.text, SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()])
+        let copy = folder.appendingPathComponent(version + ".caf")
+        if !FileManager.default.fileExists(atPath: copy.path) { try FileManager.default.copyItem(at: audio, to: copy) }
+        let alignment = try take.alignment.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
+        try connection.execute("""
+            INSERT OR IGNORE INTO dub_take_versions (version, id, video_id, transcription_key, row_start, row_end, language,
+                speaker_key, text, voice, model, settings_hash, audio_file, alignment_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, [.text(version), .text(take.id)] + sourceBindings(take.source) + [
+                .text(take.speakerKey), .text(take.text), .text(take.voice), .text(take.model), .text(take.settingsHash),
+                .text(copy.lastPathComponent), alignment.map(SQLValue.text) ?? .null,
+                .text(Date().ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true)))])
+        return copy.lastPathComponent
+    }
+
+    /// Forgets the voices kept for a take that was deleted, and returns their files.
+    func deleteDubTakeVersions(takeID: String) throws -> [String] {
+        let files = try connection.query("SELECT audio_file FROM dub_take_versions WHERE id = ?", [.text(takeID)])
+            .compactMap { $0["audio_file"]?.stringValue }
+        try connection.execute("DELETE FROM dub_take_versions WHERE id = ?", [.text(takeID)])
+        return files
     }
 
     /// Which voice each speaker was dubbed with in each video, most recent first.
@@ -152,7 +211,10 @@ extension Database {
 
     func dubTakeAudioFiles(videoIDs: [Int64]) throws -> [String] {
         try videoIDs.flatMap { id in
-            try connection.query("SELECT audio_file FROM dub_takes WHERE video_id = ?", [.integer(id)])
+            try connection.query("""
+                SELECT audio_file FROM dub_takes WHERE video_id = ?1
+                UNION SELECT audio_file FROM dub_take_versions WHERE video_id = ?1
+                """, [.integer(id)])
                 .compactMap { $0["audio_file"]?.stringValue }
         }
     }
@@ -160,6 +222,7 @@ extension Database {
     func deleteDubTakes(videoIDs: [Int64]) throws {
         for id in videoIDs {
             try connection.execute("DELETE FROM dub_takes WHERE video_id = ?", [.integer(id)])
+            try connection.execute("DELETE FROM dub_take_versions WHERE video_id = ?", [.integer(id)])
             try connection.execute("DELETE FROM dub_speaker_overrides WHERE video_id = ?", [.integer(id)])
         }
     }
@@ -168,7 +231,7 @@ extension Database {
     /// more. Judged from this database, never from app memory.
     func unusedDubTakeFiles(_ files: [String]) throws -> [String] {
         guard !files.isEmpty else { return [] }
-        let named = Set(try connection.query("SELECT DISTINCT audio_file FROM dub_takes").compactMap { $0["audio_file"]?.stringValue })
+        let named = Set(try connection.query("SELECT audio_file FROM dub_takes UNION SELECT audio_file FROM dub_take_versions").compactMap { $0["audio_file"]?.stringValue })
         return Set(files).subtracting(named).sorted()
     }
 

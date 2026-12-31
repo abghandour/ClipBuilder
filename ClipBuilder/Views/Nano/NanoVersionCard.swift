@@ -48,7 +48,17 @@ struct NanoVersionCard: View {
                 if target.isDub {
                     row("Voice") {
                         if voiceReady { Image(systemName: "checkmark").foregroundStyle(.green).accessibilityHidden(true) }
-                        Text(NanoMakeSummary.voice(ready: voiceReady, engine: store.dubEngine)).lineLimit(1).truncationMode(.tail)
+                        let state = NanoMakeSummary.voice(ready: voiceReady, engine: store.dubEngine)
+                        let voices = store.nanoVoices(target.dubLanguage, video: video)?.voices ?? []
+                        ViewThatFits(in: .horizontal) {
+                            if voices.isEmpty { Text(state).lineLimit(1).fixedSize() } else { Text(voices.formatted(.list(type: .and))).lineLimit(1).fixedSize() }
+                            Text(voices.isEmpty ? String(state.prefix { $0 != "," }) : voices.formatted(.list(type: .and))).lineLimit(1).truncationMode(.tail)
+                        }
+                        .help(state)
+                        Spacer(minLength: 0)
+                        Button("Change…") { store.nanoChooseVoices(video) }
+                            .controlSize(.small).lineLimit(1).fixedSize()
+                            .help("Choose who speaks for each person in the dubs")
                     }
                     lipSync(seconds: reading.seconds)
                 }

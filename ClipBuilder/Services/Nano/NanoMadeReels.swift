@@ -227,6 +227,8 @@ nonisolated enum NanoMadeReels {
         var elevenLabs: ElevenLabsSettings
         /// Paid takes by id.
         var takes: [String: DubTake]
+        /// Those other words have replaced since, still on this Mac.
+        var versions: [DubTake] = []
         /// Those with words corrected in Dub Review, newest first.
         var reviews: [DubTake] = []
         /// The engine's voices for the language. A chosen Mac voice of another
@@ -285,10 +287,14 @@ nonisolated enum NanoMadeReels {
            speech.engine == .elevenLabs || speech.offered.contains(chosen) { return false }
         if let id = line.takeID {
             // Another ElevenLabs model or setting says it anew.
-            guard let take = speech.takes[id], take.model == speech.elevenLabs.model,
-                  take.settingsHash == DubTake.settingsHash(speech.elevenLabs),
-                  // Its take may say other words by now.
-                  let asked = DubTakeStore.requestSource(line), same(take.text, asked.text) else { return false }
+            guard let asked = DubTakeStore.requestSource(line),
+                  let said = ([speech.takes[id]].compactMap { $0 } + speech.versions.filter { $0.id == id }).first(where: {
+                      $0.model == speech.elevenLabs.model && $0.settingsHash == DubTake.settingsHash(speech.elevenLabs)
+                          // Its take may say other words by now.
+                          && same($0.text, asked.text)
+                  }),
+                  // Said again since: another voice, though the words are the same.
+                  said.alignment?.reading == line.takeReading else { return false }
         }
         return true
     }
@@ -333,6 +339,8 @@ nonisolated enum NanoMadeReels {
         var reels: [LanguageTarget: GeneratedVideoRecord] = [:]
         /// Seconds of lip sync still to pay for, by dub, switched on or not.
         var owed: [LanguageTarget: Double] = [:]
+        /// The stretches of the recording it is paid for.
+        var synced: [LanguageTarget: [ClosedRange<Double>]] = [:]
     }
 
     @concurrent
@@ -341,13 +349,14 @@ nonisolated enum NanoMadeReels {
         var result = Found()
         let targets = source.clips.keys.filter { source.clips[$0]?.isEmpty == false }
         var takes: [String: DubTake] = [:]
-        var reviews: [DubTake] = []
+        var reviews: [DubTake] = [], versions: [DubTake] = []
         var speakers: [DubSpeakerOverride] = []
         if targets.contains(where: \.isDub) {
             let all = try await database.fetchDubTakes(videoID: source.video.id)
             reviews = all.filter(\.edited)
             takes = Dictionary(all.map { ($0.id, $0) },
                                uniquingKeysWith: { first, _ in first })
+            versions = try await database.fetchDubTakeVersions(videoID: source.video.id)
             speakers = try await database.fetchDubSpeakerOverrides(videoID: source.video.id)
         }
         let turns = DubPlanning.namingTurns(stored.turns, roster: stored.roster)
@@ -364,7 +373,7 @@ nonisolated enum NanoMadeReels {
                 case .elevenLabs: Array(source.voices.values)
                 }
                 speech = Speech(language: language, rows: stored.rows, voices: source.voices, engine: source.engine,
-                                elevenLabs: source.elevenLabs, takes: takes, reviews: reviews, offered: Set(offered), lineEdits: source.lineEdits,
+                                elevenLabs: source.elevenLabs, takes: takes, versions: versions, reviews: reviews, offered: Set(offered), lineEdits: source.lineEdits,
                                 turns: turns, speakers: speakers)
             }
             var made = try await database.generatedVideos(projectID: projectID, renderFingerprint: fingerprint(target, source, stored))
@@ -385,6 +394,7 @@ nonisolated enum NanoMadeReels {
                 let lines = try await database.dubbedTimelines(language: language).flatMap { document($0)?.dubLines ?? [] }
                 ranges = synced(onDisk, lines: lines, path: path, fingerprint: stored.recording, model: source.lipSyncModel, speech: speech)
             }
+            result.synced[target] = ranges
             result.owed[target] = owed(source.clips[target] ?? [], synced: ranges)
         }
         return result

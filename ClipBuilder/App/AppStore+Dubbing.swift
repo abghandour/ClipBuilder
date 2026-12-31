@@ -25,7 +25,7 @@ extension AppStore {
         let settings = DubSettings(language: language, voices: editingDefaults.dubVoices ?? [:],
                                    originalLevel: originalLevel, replaceOriginal: replaceOriginal,
                                    engine: dubEngine == .mac ? nil : dubEngine)
-        let database = database, ai = ai
+        let database = database, ai = ai, words = activeProfile.dubWords ?? []
         let scenes = builder.scenes
         return jobs.start(.dub, title: "Dub timeline", project: activeProject, profileGeneration: generation,
                           subjectID: "timeline-\(openTimelineID.map(String.init) ?? "unsaved")") { log in
@@ -36,7 +36,7 @@ extension AppStore {
                 let referenced = try await database.fetchScenes(ids: Set(document.videoTrack.compactMap(\.sceneID)))
                 let allScenes = referenced + scenes.filter { scene in !referenced.contains { $0.id == scene.id } }
                 prepared = try await DubPreparation.prepare(document: document, scenes: allScenes, settings: settings,
-                                                            database: database, ai: ai,
+                                                            database: database, ai: ai, words: words,
                                                             speech: .forEngine(settings.engine), log: log)
             } else { throw CancellationError() }
             return .dub(DubReview(prepared: prepared, target: target, profileGeneration: generation))

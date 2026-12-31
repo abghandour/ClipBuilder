@@ -10,6 +10,8 @@ nonisolated enum NanoMakeSummary {
         var lipSyncSeconds = 0.0
         /// Its words are already said by its voices.
         var voiceReady = false
+        /// ElevenLabs credits its voices still need; nil when that is not known.
+        var voiceCredits: Int?
     }
 
     /// The button. `queued`: another reel is being made, this one waits.
@@ -31,16 +33,30 @@ nonisolated enum NanoMakeSummary {
     static func cost(_ versions: [Version], model: LipSync.Model, hasLipSyncKey: Bool, engine: DubVoiceEngine) -> String? {
         guard versions.contains(where: \.isDub) else { return nil }
         let seconds = versions.reduce(0) { $0 + $1.lipSyncSeconds }
-        if hasLipSyncKey, seconds >= 0.05 { return "Lip sync \(LipSync.estimateLabel(seconds: seconds, model: model))" }
+        let waiting = versions.filter { $0.isDub && !$0.voiceReady }
+        // Said only when it is known for every version.
+        let credits = engine == .elevenLabs && waiting.allSatisfy { $0.voiceCredits != nil } ? waiting.compactMap(\.voiceCredits).reduce(0, +) : 0
+        if hasLipSyncKey, seconds >= 0.05 {
+            let price = LipSync.estimateLabel(seconds: seconds, model: model)
+            return credits > 0 ? "A\(price.dropFirst()) + \(credits.formatted()) credits" : "Lip sync \(price)"
+        }
+        if credits > 0 { return "About \(credits.formatted()) credits" }
         return usesCredits(versions, engine: engine) ? nil : "Nothing to pay"
     }
 
-    static func detail(_ versions: [Version], anyMade: Bool, engine: DubVoiceEngine) -> String {
+    static func detail(_ versions: [Version], anyMade: Bool, engine: DubVoiceEngine, hasLipSyncKey: Bool = true) -> String {
         guard !versions.isEmpty else {
             return anyMade ? "Already made. Tick a version to make it once more." : "Tick at least one version."
         }
         let names = versions.map(\.name).formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
-        return "\(names), saved to Exports." + (usesCredits(versions, engine: engine) ? " New dub words use your ElevenLabs credits." : "")
+        let dubs = versions.filter(\.isDub), syncs = hasLipSyncKey && dubs.contains { $0.lipSyncSeconds >= 0.05 }
+        let rest = if usesCredits(versions, engine: engine) {
+            versions.contains { $0.isDub && $0.voiceCredits ?? 0 > 0 }
+                ? " The voices are made first\(syncs ? ", then lip sync" : "")." : " New dub words use your ElevenLabs credits."
+        } else if syncs, dubs.allSatisfy(\.voiceReady) {
+            " The voices are ready: only lip sync is left."
+        } else { "" }
+        return "\(names), saved to Exports." + rest
     }
 
     private static func usesCredits(_ versions: [Version], engine: DubVoiceEngine) -> Bool {

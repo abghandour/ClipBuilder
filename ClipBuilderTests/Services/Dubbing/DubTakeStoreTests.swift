@@ -178,6 +178,44 @@ struct DubTakeStoreTests {
         #expect(estimate.characters == 0 && estimate.reusedLines == 2)
     }
 
+    /// Other words for a line never cost the voice it had.
+    @Test(.enabled(if: FFmpeg.isAvailable))
+    func wordsChangedBackAreFree() async throws {
+        let temp = try await TempDatabase()
+        let id = try await temp.seedVideo()
+        let stub = ElevenLabsTransportStub([(200, try await response(directory: temp.directory.url)),
+                                            (200, try await response(directory: temp.directory.url, text: "new two three four"))])
+        let store = DubTakeStore(settings: { ElevenLabsSettings() }, client: { stub.client() })
+        let cache = temp.directory.url.appendingPathComponent("derived")
+        let first = try #require(try await store.audio(for: line(videoID: id), database: temp.database, directory: cache)).line
+        // A library from before voices were kept.
+        for file in try await temp.database.deleteDubTakeVersions(takeID: try #require(first.takeID)) {
+            try await temp.database.deleteDubTakeAudioFiles([file])
+        }
+        var edit = first
+        edit.text = "new two three four"
+        _ = try await store.audio(for: edit, database: temp.database, directory: cache)
+        try FileManager.default.removeItem(at: cache)
+        let estimate = try await ElevenLabsDubUsage.estimate(lines: [first, edit], voices: [:], database: temp.database,
+            settings: ElevenLabsSettings(), directory: cache)
+        #expect(estimate.characters == 0 && estimate.reusedLines == 2)
+        // Only looking leaves the line's take as it is.
+        #expect(try await store.audio(for: first, database: temp.database, directory: cache, reuseOnly: true) != nil)
+        #expect(try await temp.database.fetchDubTakes(videoID: id).map(\.text) == ["new two three four"])
+        let back = try #require(try await store.audio(for: first, database: temp.database, directory: cache))
+        #expect(back.line.takeID == first.takeID)
+        let current = try #require(try await temp.database.fetchDubTakes(videoID: id).first)
+        #expect(current.text == "one two three four" && current.alignment != nil && current.audioFile == current.id + ".caf")
+        #expect(try await store.audio(for: edit, database: temp.database, directory: cache) != nil)
+        #expect(await stub.requests.count == 2)
+        #expect(try await temp.database.fetchDubTakeVersions(videoID: id).count == 2)
+        // The video removed takes them all along.
+        try await temp.database.deleteVideos([id])
+        #expect(try await temp.database.fetchDubTakeVersions(videoID: id).isEmpty)
+        let left = try FileManager.default.contentsOfDirectory(atPath: await temp.database.dubTakesDirectory.path)
+        #expect(left.filter { $0.hasSuffix(".caf") }.isEmpty)
+    }
+
     @Test func existingVersion47LibraryGetsTakeTablesWithoutLosingVideos() async throws {
         let temp = try await TempDatabase()
         let id = try await temp.seedVideo()

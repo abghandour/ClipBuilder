@@ -139,7 +139,9 @@ nonisolated enum DubOverlayTranslation {
     }
 
     /// `entries` written in order, in one read and one write of the file.
-    static func rememberAll(_ entries: [Entry], file: URL) throws {
+    /// `filling` writes only where there is nothing, and does not count as the
+    /// newest: words typed earlier whose save is still to come replace them.
+    static func rememberAll(_ entries: [Entry], file: URL, filling: Bool = false) throws {
         guard !entries.isEmpty else { return }
         try writing.withLock { written in
             var marks: [String: Int] = [:]
@@ -156,18 +158,19 @@ nonisolated enum DubOverlayTranslation {
             // Nothing newer: the file is not even read.
             guard !marks.isEmpty else { return }
             var stored = load(file)
-            for change in changes { stored[change.slot] = change.text }
+            for change in changes where !filling
+                || stored[change.slot]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false { stored[change.slot] = change.text }
             if stored.count > limit { stored = Dictionary(uniqueKeysWithValues: stored.sorted { $0.key < $1.key }.suffix(limit).map { ($0.key, $0.value) }) }
             try JSONEncoder().encode(stored).write(to: file, options: .atomic)
             // Only words that reached the disk count as written.
-            written.merge(marks) { max($0, $1) }
+            if !filling { written.merge(marks) { max($0, $1) } }
         }
     }
 
     /// The same, off the main actor (typed words, once typing pauses).
     @concurrent
-    static func rememberLater(_ entries: [Entry], file: URL) async {
-        try? rememberAll(entries, file: file)
+    static func rememberLater(_ entries: [Entry], file: URL, filling: Bool = false) async {
+        try? rememberAll(entries, file: file, filling: filling)
     }
 
     /// The same, off the main actor, reporting a failed write.

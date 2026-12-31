@@ -47,7 +47,9 @@ nonisolated enum NanoPassageCheck {
             rows.filter { $0.isTranslation && $0.language == language && $0.startTime < range.upperBound && $0.endTime > range.lowerBound }
                 .map(\.text)
         } ?? []
-        let parts = [language?.lowercased() ?? "native", meaning, String(format: "%.3f-%.3f", range.lowerBound, range.upperBound), original]
+        // "passage": dubs checked before passages were translated whole are
+        // read, and translated, once more.
+        let parts = [language.map { $0.lowercased() + "|passage" } ?? "native", meaning, String(format: "%.3f-%.3f", range.lowerBound, range.upperBound), original]
             + translated + (language.map { DubLineEdits.words(in: range, language: $0, rows: rows, edits: edits) } ?? [])
         let data = (try? JSONEncoder().encode(parts)) ?? Data()
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -57,15 +59,32 @@ nonisolated enum NanoPassageCheck {
     /// wording and line rules as the dub itself, so the words shown here are
     /// the ones its voices are given.
     @concurrent
-    static func spoken(_ clips: [NanoClip], video: VideoRecord, language: String, edits: DubLineEdits.Stored, ai: AIService, database: Database,
+    static func spoken(_ clips: [NanoClip], video: VideoRecord, language: String, edits: DubLineEdits.Stored, words: [DubWord] = [],
+                       translateAgain: Bool = false, ai: AIService, database: Database,
                        onDevice: TranscriptTranslator.InstalledTranslation = TranscriptTranslator.translateInstalled,
-                       log: @escaping @Sendable (String) -> Void) async throws -> [UUID: String] {
+                       log: @escaping @Sendable (String) -> Void) async throws -> Spoken {
         let translated = try await DubTranslationGate.ensure(videoID: video.id, file: video.filename,
             ranges: clips.map { $0.start..<$0.end }, language: language, ai: ai, database: database, onDevice: onDevice,
             log: { log($0) })
         let originals = try await database.fetchTranscripts(videoID: video.id).filter { !$0.isTranslation }
         let document = NanoDubWords.document(clips, path: video.path)
         let rows = Dictionary(uniqueKeysWithValues: clips.map { ($0.id, translated) })
+        // Lines nobody paid for or typed get the AI's words, a passage at a time.
+        var edits = edits, problem: String?
+        do {
+            let people = try await database.fetchPeople()
+            let turns = DubPlanning.namingTurns(try await database.fetchSpeakerTurns(videoID: video.id),
+                                                roster: try await database.fetchVideoPeople(videoID: video.id))
+            edits = try await DubPassages.ensure(document: document, rows: rows, originals: rows.mapValues { _ in originals },
+                turns: rows.mapValues { _ in turns }, language: language,
+                names: Dictionary(uniqueKeysWithValues: people.map { ($0.key, $0.displayName) }), words: words,
+                again: translateAgain, ai: ai, database: database, log: log)
+        } catch {
+            if error is CancellationError { throw error }
+            try Task.checkCancellation()
+            problem = error.userMessage
+            log("Could not translate the passages (\(error.userMessage)); using the transcript's translation")
+        }
         let phrases = try await DubClipPhrases.translated(
             DubLineEdits.applied(to: DubClipPhrases.find(document: document, rows: rows, originals: rows.mapValues { _ in originals },
                                                          language: language),
@@ -75,9 +94,28 @@ nonisolated enum NanoPassageCheck {
         let lines = try await DubTakeStore.applyingReviews(
             DubPlanning.lines(document: document, rows: rows, turns: [:], settings: DubSettings(language: language), phrases: phrases),
             database: database)
-        return Dictionary(uniqueKeysWithValues: clips.map { clip in
+        return Spoken(texts: Dictionary(uniqueKeysWithValues: clips.map { clip in
             (clip.id, lines.filter { $0.clipUID == clip.id }.map(\.text).joined(separator: " "))
-        })
+        }), edits: edits, problem: problem)
+    }
+
+    struct Spoken: Sendable {
+        var texts: [UUID: String]
+        /// The dub words as they are stored now.
+        var edits: DubLineEdits.Stored
+        /// Why the passages were not translated, if they were not.
+        var problem: String?
+    }
+
+    /// The passages' lines as `DubPassages` reads them; nothing is translated.
+    @concurrent
+    static func passages(_ clips: [NanoClip], video: VideoRecord, language: String, edits: DubLineEdits.Stored,
+                         database: Database) async throws -> [DubPassages.Passage] {
+        let all = try await database.fetchTranscripts(videoID: video.id)
+        let rows = Dictionary(uniqueKeysWithValues: clips.map { ($0.id, all.filter { $0.isTranslation && $0.language == language }) })
+        return try await DubPassages.read(document: NanoDubWords.document(clips, path: video.path), rows: rows,
+                                          originals: rows.mapValues { _ in all.filter { !$0.isTranslation } }, language: language,
+                                          edits: edits, database: database)
     }
 
     // MARK: The call

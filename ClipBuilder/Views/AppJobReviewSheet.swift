@@ -15,6 +15,8 @@ struct AppJobReviewSheet: View {
                 AIReportReview(job: job, report: report)
             case .dub(let review):
                 DubReviewSheet(jobID: job.id, review: review)
+            case .dubWords(let words):
+                DubWordsSheet(suggested: words, job: (job.id, job.profileGeneration))
             case let .favorites(candidates, proposals, provenance):
                 AIFavoritesReviewSheet(jobID: job.id, candidates: candidates, proposals: proposals, provenance: provenance)
             case let .soundbites(video, items, provenance):

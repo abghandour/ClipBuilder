@@ -1,8 +1,9 @@
 import Foundation
 import Synchronization
 
-/// Dub words the user changed by hand in Nano (or had shortened to fit),
-/// kept apart from the transcript's translation. Every dub of the same words
+/// What a dub says instead of the transcript's translation: words the AI
+/// translated with their passage (`DubPassages`), had shortened or lengthened
+/// to fit, or the user typed in Nano. Kept apart from the transcript's translation. Every dub of the same words
 /// says them, whichever reel it is; the transcript is not touched.
 nonisolated enum DubLineEdits {
     struct Edit: Codable, Equatable, Sendable {
@@ -15,7 +16,13 @@ nonisolated enum DubLineEdits {
         var shortened: Bool?
         /// Written by Lengthen to Fit, not typed.
         var lengthened: Bool?
-        var isTyped: Bool { shortened != true && lengthened != true }
+        /// What the AI translated with the whole passage, to go back to.
+        var translated: String?
+        /// The user asked for the transcript's translation here.
+        var usesTranscript: Bool?
+        /// The words are the passage's translation, as it came.
+        var isTranslation: Bool { translated == text && shortened != true && lengthened != true && usesTranscript != true }
+        var isTyped: Bool { usesTranscript != true && shortened != true && lengthened != true && !isTranslation }
     }
     typealias Stored = [String: Edit]
 
@@ -51,7 +58,12 @@ nonisolated enum DubLineEdits {
 
     /// The edit for a line, while its translation is the one it was made from.
     static func current(_ key: String, translation: String, in edits: Stored) -> Edit? {
-        edits[key].flatMap { $0.base == DubTakeCutter.normalized(translation) ? $0 : nil }
+        edits[key].flatMap { $0.usesTranscript != true && $0.base == DubTakeCutter.normalized(translation) ? $0 : nil }
+    }
+
+    /// The AI's words of a line that was asked to say the transcript's.
+    static func kept(_ key: String, translation: String, in edits: Stored) -> String? {
+        edits[key].flatMap { $0.usesTranscript == true && $0.base == DubTakeCutter.normalized(translation) ? $0.translated : nil }
     }
 
     /// `found` with the user's words in place, before anything is translated.
@@ -137,14 +149,15 @@ nonisolated enum DubLineEdits {
 
     /// Saves `changes` (nil forgets one) and returns everything stored.
     @discardableResult
-    static func save(_ changes: [String: Edit?], file: URL) throws -> Stored {
+    static func save(_ changes: [String: Edit?], unlessChangedFrom before: Stored? = nil, file: URL) throws -> Stored {
         try writing.withLock { _ in
             var stored: Stored = [:]
             // A file that cannot be read is not an empty one: the user's words are in it.
             if FileManager.default.fileExists(atPath: file.path) {
                 stored = try JSONDecoder().decode(Stored.self, from: Data(contentsOf: file))
             }
-            for (key, edit) in changes { stored[key] = edit }
+            // Changed since `before` was read: those words are newer.
+            for (key, edit) in changes where before == nil || stored[key] == before?[key] { stored[key] = edit }
             try JSONEncoder().encode(stored).write(to: file, options: .atomic)
             return stored
         }

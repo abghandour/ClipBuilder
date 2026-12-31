@@ -54,7 +54,15 @@ struct BuilderDubLaneTests {
         #expect((restored.first?.duration ?? 0) > 0)
         let requests = await transport.requests.count
         #expect(requests == 2)
+        // The cached file gone, the copy kept when the words changed is used, for free.
         try FileManager.default.removeItem(at: preparedFirst.url)
+        let kept = try await synthesizer.restoringAudio(lines: [undone], database: temp.database, allowSynthesis: false)
+        let keptAudio = try #require(kept.first?.audio)
+        #expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent(keptAudio).path))
+        #expect(try await temp.database.fetchDubTakes(videoID: videoID).first?.text == "Second")
+        // With no copy either, nothing is bought in its place.
+        try await temp.database.deleteDubTakeVersions(takeID: try #require(first.takeID))
+        try FileManager.default.removeItem(at: directory.appendingPathComponent(keptAudio))
         await #expect(throws: ScriptError.self) {
             _ = try await synthesizer.restoringAudio(lines: [undone], database: temp.database, allowSynthesis: false)
         }

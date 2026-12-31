@@ -59,13 +59,15 @@ extension ElevenLabsDubUsage {
         var caption: String { "≈ \(credits.formatted()) credits · \(reusedLines) of \(totalLines) lines reuse earlier audio" }
     }
 
+    static func creditsPerCharacter(_ model: String) -> Double { model == "eleven_flash_v2_5" ? 0.5 : 1 }
+
     @concurrent
     static func estimate(lines: [DubLine], cachedLines: [DubLine] = [], voices: [String: String],
                          database: Database?, settings: ElevenLabsSettings? = nil,
                          directory: URL = DubSynthesizer.cacheDirectory) async throws -> Estimate {
         let settings = settings ?? SettingsStore.loadSettings().ai.elevenLabs ?? ElevenLabsSettings()
         let cached = Dictionary(uniqueKeysWithValues: cachedLines.map { ($0.id, $0) })
-        var result = Estimate(totalLines: lines.count, creditsPerCharacter: settings.model == "eleven_flash_v2_5" ? 0.5 : 1)
+        var result = Estimate(totalLines: lines.count, creditsPerCharacter: creditsPerCharacter(settings.model))
         var requested: Set<String> = []
         var byVideo: [Int64: [DubTake]] = [:]
         let folder = await database?.dubTakesDirectory
@@ -88,7 +90,10 @@ extension ElevenLabsDubUsage {
             var count = line.text.count
             var identity = plain
             if let database, let source = DubTakeStore.requestSource(line), let folder {
-                if byVideo[source.videoID] == nil { byVideo[source.videoID] = try await database.fetchDubTakes(videoID: source.videoID) }
+                if byVideo[source.videoID] == nil {
+                    byVideo[source.videoID] = try await database.fetchDubTakes(videoID: source.videoID)
+                        + database.fetchDubTakeVersions(videoID: source.videoID)
+                }
                 let take = (byVideo[source.videoID] ?? []).first {
                     DubTakeStore.matches($0, source: source, voice: line.voice, settings: settings)
                         && (DubTakeStore.hasAudio(folder.appendingPathComponent($0.audioFile))

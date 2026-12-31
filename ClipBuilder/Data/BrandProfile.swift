@@ -82,6 +82,8 @@ nonisolated struct BrandProfile: Codable, Sendable, Hashable, Identifiable {
     var captionLanguages: [String]
     /// Local per-profile spelling rules; deliberately absent from TeamProfileDocument.
     var transcriptCorrections: [TranscriptCorrectionRules.Rule]?
+    /// How the sport's terms and names are said in each dub language; local too.
+    var dubWords: [DubWord]?
     var defaultRenderSettings: RenderSettings
     var editing: ProfileEditingDefaults?
     var aiRouting: ProfileAIRouting?
@@ -177,6 +179,7 @@ nonisolated struct BrandProfile: Codable, Sendable, Hashable, Identifiable {
         case tagline
         case captionLanguages = "caption_languages"
         case transcriptCorrections = "transcript_corrections"
+        case dubWords = "dub_words"
         case defaultRenderSettings = "default_render_settings"
         case editing
         case aiRouting = "ai_routing"
@@ -245,6 +248,7 @@ nonisolated struct BrandProfile: Codable, Sendable, Hashable, Identifiable {
         captionLanguages = try container.decodeIfPresent([String].self, forKey: .captionLanguages)
             ?? ["en"]
         transcriptCorrections = try container.decodeIfPresent([TranscriptCorrectionRules.Rule].self, forKey: .transcriptCorrections)
+        dubWords = try container.decodeIfPresent([DubWord].self, forKey: .dubWords)
         defaultRenderSettings = try container.decodeIfPresent(RenderSettings.self, forKey: .defaultRenderSettings)
             ?? RenderSettings()
         editing = try container.decodeIfPresent(ProfileEditingDefaults.self, forKey: .editing)

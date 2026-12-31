@@ -114,9 +114,7 @@ private struct NanoPassagePanel: View {
                     ScrollView { NanoDubPassages(video: video, language: language) }
                         .scrollBounceBehavior(.basedOnSize)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    Text("Changes only \(DubLanguageChoices.languageName(language)). Add or reorder in \(store.nanoLanguageName(nil, video: video)).")
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-                        .help("What you change here changes only the \(DubLanguageChoices.languageName(language)) version. Passages are added, removed and reordered in the \(store.nanoLanguageName(nil, video: video)) tab.")
+                    NanoDubFooter(video: video, language: language)
                 } else {
                     NanoReelCards(video: video, folded: $folded)
                 }

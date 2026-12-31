@@ -99,7 +99,11 @@ extension AppStore {
         nano.suggestError = nil
         nano.language = nil
         nano.makeAgain = []
+        nano.made = nil
+        nano.selectedLineID = nil
         nano.checkProblems = [:]
+        nano.translateProblems = [:]
+        nano.translateAgain = nil
         nano.customLength = nil
         nano.draftIsNew = false
         // The headline and the overlay's words are this reel's, not the next
@@ -1007,7 +1011,7 @@ extension AppStore {
     }
 
     func nanoMake(_ mode: WizardBatchMode, languages: [LanguageTarget]? = nil, projectLanguages: ProjectLanguages? = nil) {
-        guard let projectID = activeProjectID, let video = nano.video, !nano.draft.clips.isEmpty else { return }
+        guard let projectID = activeProjectID, let video = nano.video, !nano.draft.clips.isEmpty, nanoSaveWords() else { return }
         guard video.isPresent else { presentError(VideoRecord.notPresentReason); return }
         // A render with translated titles reads them from their file: never
         // made from words that could not be saved there. Other runs go on.
@@ -1100,6 +1104,8 @@ extension AppStore {
         Task {
             await task?.value
             guard generation == profileGeneration else { return }
+            // Words translated and voices made on the way, also before a Stop.
+            nanoReadDubsAgain(videoID: request.video.id)
             // After a failure or Stop the project's rest waits for the user,
             // even when a language or the reel itself was already written.
             if !nano.madeReel || task?.isCancelled == true { nano.queue = NanoReelQueue.holding(nano.queue, projectID: request.projectID, true) }
@@ -1579,7 +1585,7 @@ extension AppStore {
     /// Whether the open video's transcript is there to make a reel from;
     /// says so when it is not. One that could not be read is read again:
     /// step 4 has no other way to ask for it.
-    private func nanoContentIsRead(_ video: VideoRecord, title: String) -> Bool {
+    func nanoContentIsRead(_ video: VideoRecord, title: String) -> Bool {
         if nano.contentVideoID == video.id { return true }
         if let error = nano.contentError, !nano.isLoadingContent {
             presentNotice(title, "The transcript could not be read: \(error) It is being read again. Try again in a moment.")
@@ -1597,7 +1603,8 @@ extension AppStore {
     /// Step 4's Generate (⌘↩): checks voices and reviews first (the dubbing
     /// alert may skip a language); `languages` is the split button's choice.
     func nanoGenerate(languages: [LanguageTarget]? = nil) {
-        guard let video = nano.video, !nano.draft.clips.isEmpty else { return }
+        // A line's words still open in step 4 are part of the reel.
+        guard let video = nano.video, !nano.draft.clips.isEmpty, nanoSaveWords() else { return }
         // Read once: a project's languages changed while a prompt holds the
         // run do not reach it; it makes what was checked.
         let checkedLanguages = projectLanguages

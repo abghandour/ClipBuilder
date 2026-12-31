@@ -150,6 +150,8 @@ extension Database {
                     """, binds) {
                     guard let id = take["id"]?.stringValue else { continue }
                     try deleteLocally("dub_takes", syncID: take["sync_id"]?.stringValue, where: "id = ?", [.text(id)])
+                    // Their kept copies too: that language is not dubbed at all.
+                    candidateFiles.formUnion(try deleteDubTakeVersions(takeID: id))
                     tally.takes += 1
                     if let file = take["audio_file"]?.stringValue, !file.isEmpty {
                         candidateFiles.insert(file)

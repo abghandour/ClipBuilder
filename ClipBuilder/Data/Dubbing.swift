@@ -61,6 +61,9 @@ nonisolated struct DubLine: Codable, Sendable, Identifiable, Equatable {
     var audio: String?
     var takeSource: DubTakeSource?
     var takeID: String?
+    /// Which of the voices made for the same words this is
+    /// (`DubTakeAlignment.reading`); nil for the first.
+    var takeReading: String?
     var takeIsOverride: Bool?
     var plannedText: String?
     var plannedSpeaker: String?

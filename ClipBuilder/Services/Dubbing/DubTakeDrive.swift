@@ -33,7 +33,7 @@ actor DubTakeDrive {
         let path = await database.path
         guard take.driveFileID == nil, let context = contexts[path],
               let teamFolderID = context.teamFolderID, !teamFolderID.isEmpty else { return }
-        let key = path.path + "/" + DubTake.digest([take.id, take.text])
+        let key = path.path + "/" + DubTake.digest([take.id, take.text] + (take.alignment?.reading.map { [$0] } ?? []))
         guard uploads[key] == nil else { return }
         let previous = tail
         let task = Task {

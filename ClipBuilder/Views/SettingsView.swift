@@ -920,6 +920,7 @@ private struct AISettingsTab: View {
 
     /// A key is here, this Mac's or the team's; nil until the keychain answered.
     @State private var hasElevenLabsKey: Bool?
+    @State private var editingDubWords = false
     @State private var hasLipSyncKey: Bool?
     @AppStorage(AISettingsPane.storageKey) private var paneID = AISettingsPane.routing.rawValue
 
@@ -1085,6 +1086,13 @@ private struct AISettingsTab: View {
             FormCaption("Used for dubs, dub review and voice samples."
                 + (showsElevenLabsV4 ? " Eleven v4 is ElevenLabs' newest, with the closest clones." : ""))
             FormCaption("The transcription model is chosen in General › Transcription.")
+        }
+        Section("Dub words") {
+            LabeledContent("Terms and names") {
+                Button("Dub Words…") { editingDubWords = true }.lineLimit(1).fixedSize()
+                    .sheet(isPresented: $editingDubWords) { DubWordsSheet() }
+            }
+            FormCaption("How your sport's terms are said in each language, for every dub of this profile, whatever its voices.")
         }
     }
 

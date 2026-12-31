@@ -17,6 +17,13 @@ nonisolated enum NanoDubWords {
         var edit: DubLineEdits.Edit?
         /// When the original speaks in it; nil when that is not known.
         var spoken: DubPacing? = nil
+        /// The AI's words, while the user has it say the transcript's.
+        var kept: String? = nil
+        /// How long its voice takes against the estimate, once one was heard.
+        var pace = 1.0
+
+        var translated: String? { edit?.translated ?? kept }
+        func fit(_ text: String) -> Fit { NanoDubWords.fit(text, in: seconds, spoken: spoken, pace: pace) }
     }
 
     /// The passages as a timeline of their own, a clip each.
@@ -69,7 +76,7 @@ nonisolated enum NanoDubWords {
             result[line.clipUID]?.append(Line(id: key, text: line.text, base: base, original: spoken ?? "",
                 seconds: DubPlanning.slot(for: line, next: lines[safe: index + 1]),
                 edit: line.wordsEdit == nil ? nil : DubLineEdits.current(key, translation: base, in: edits),
-                spoken: line.pacing))
+                spoken: line.pacing, kept: DubLineEdits.kept(key, translation: base, in: edits)))
         }
         return result.filter { !$0.value.isEmpty }
     }
@@ -105,8 +112,8 @@ nonisolated enum NanoDubWords {
     }
 
     /// `spoken` is when the original speaks; nil when it is not known.
-    static func fit(_ text: String, in seconds: Double, spoken: DubPacing? = nil) -> Fit {
-        let needed = NanoPassageCheck.estimatedSeconds(text)
+    static func fit(_ text: String, in seconds: Double, spoken: DubPacing? = nil, pace: Double = 1) -> Fit {
+        let needed = NanoPassageCheck.estimatedSeconds(text) * pace
         if let spoken {
             // The voice may be slowed that much; the rest stays quiet.
             let talking = talking(text, spoken), left = talking - needed / DubPacing.slowest
@@ -128,8 +135,8 @@ nonisolated enum NanoDubWords {
     }
 
     /// For a line being typed that fits.
-    static func fitting(_ text: String, in seconds: Double) -> String {
-        let needed = NanoPassageCheck.estimatedSeconds(text)
+    static func fitting(_ text: String, in seconds: Double, pace: Double = 1) -> String {
+        let needed = NanoPassageCheck.estimatedSeconds(text) * pace
         return needed <= seconds * goal
             ? String(format: "Fits: about %.1f s of speech in %.1f s", needed, seconds)
             : String(format: "Fits, spoken a little faster: about %.1f s of speech in %.1f s", needed, seconds)
@@ -140,7 +147,7 @@ nonisolated enum NanoDubWords {
         problem(lines.map { fit($0.text, in: $0.seconds) })
     }
 
-    static func problem(_ lines: [Line]) -> String? { problem(lines.map { fit($0.text, in: $0.seconds, spoken: $0.spoken) }) }
+    static func problem(_ lines: [Line]) -> String? { problem(lines.map { $0.fit($0.text) }) }
 
     /// Too long comes first: it is heard over what follows.
     static func problem(_ fits: [Fit]) -> String? {
@@ -267,8 +274,11 @@ nonisolated struct NanoWordsDraft: Equatable, Sendable {
     var lines: [NanoDubWords.Line]
     /// By line.
     var texts: [String: String]
+    /// The one line of step 4 it was opened on; nil for a passage's card.
+    var lineID: String?
 
-    init(passage: UUID, language: String, file: URL, lines: [NanoDubWords.Line]) {
+    init(passage: UUID, language: String, file: URL, lines: [NanoDubWords.Line], lineID: String? = nil) {
+        self.lineID = lineID
         self.passage = passage
         self.language = language
         self.file = file
@@ -280,7 +290,7 @@ nonisolated struct NanoWordsDraft: Equatable, Sendable {
     func text(_ line: NanoDubWords.Line) -> String { texts[line.id] ?? line.text }
     /// A dub line needs words.
     var isComplete: Bool { lines.allSatisfy { !DubTakeCutter.normalized(text($0)).isEmpty } }
-    var problem: String? { NanoDubWords.problem(lines.map { NanoDubWords.fit(text($0), in: $0.seconds, spoken: $0.spoken) }) }
+    var problem: String? { NanoDubWords.problem(lines.map { $0.fit(text($0)) }) }
 
     /// What changed, as edits to save.
     var changes: [String: DubLineEdits.Edit?] {
@@ -288,7 +298,7 @@ nonisolated struct NanoWordsDraft: Equatable, Sendable {
         for line in lines {
             let text = DubTakeCutter.normalized(text(line))
             guard !text.isEmpty, text != DubTakeCutter.normalized(line.text) else { continue }
-            result[line.id] = .some(DubLineEdits.Edit(text: text, base: DubTakeCutter.normalized(line.base)))
+            result[line.id] = .some(DubLineEdits.Edit(text: text, base: DubTakeCutter.normalized(line.base), translated: line.translated))
         }
         return result
     }

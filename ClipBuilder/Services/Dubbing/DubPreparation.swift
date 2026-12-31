@@ -88,7 +88,7 @@ nonisolated enum DubPreparation {
 
     @concurrent
     static func prepare(document: TimelineDocument, scenes: [SceneRecord], settings: DubSettings,
-                        database: Database, ai: AIService, speech: Speech = .mac,
+                        database: Database, ai: AIService, words: [DubWord] = [], speech: Speech = .mac,
                         onDevice: TranscriptTranslator.InstalledTranslation = TranscriptTranslator.translateInstalled,
                         log: @escaping @Sendable (String) -> Void = { _ in }) async throws -> Prepared {
         let document = resolvedDocument(document, scenes: scenes)
@@ -139,20 +139,31 @@ nonisolated enum DubPreparation {
             throw ScriptError.invalid("Nothing to dub: \(alreadySpoken.joined(separator: ", ")) "
                 + (alreadySpoken.count == 1 ? "is" : "are") + " already spoken in \(settings.language).")
         }
+        let people = try await database.fetchPeople()
+        let names = Dictionary(uniqueKeysWithValues: people.map { ($0.key, $0.displayName) })
+        // The whole passage at once, by the AI. Without it the transcript's translation is said.
+        var edits = DubLineEdits.load(DubLineEdits.file(database: database.path))
+        do {
+            edits = try await DubPassages.ensure(document: document, rows: rows, originals: originals, turns: turns, language: settings.language,
+                                                 names: names, words: words, ai: ai, database: database, log: log)
+        } catch {
+            if error is CancellationError { throw error }
+            try Task.checkCancellation()
+            log("Dub: could not translate the passages (\(error.userMessage)); using the transcript's translation")
+        }
         // Before any voice is bought: a sentence its clip cuts is said as the words heard.
         // Words the user wrote in Nano are said as written, and never translated.
         let phrases = try await DubClipPhrases.translated(
             DubLineEdits.applied(to: DubClipPhrases.find(document: document, rows: rows, originals: originals, language: settings.language),
                                  document: document, rows: rows, language: settings.language,
-                                 edits: DubLineEdits.load(DubLineEdits.file(database: database.path))),
+                                 edits: edits),
             language: settings.language, file: DubClipPhrases.file(database: database.path), ai: ai,
             onDevice: onDevice, log: log)
-        let people = try await database.fetchPeople()
         let genders = Dictionary(uniqueKeysWithValues: people.map { ($0.key, DubVoiceGender.inferred(from: $0.descriptor)) })
         var prepared = try await synthesize(document: document, rows: rows, turns: turns,
                                              settings: settings, speech: speech, genders: genders, database: database,
                                              phrases: phrases, originals: originals, log: log)
-        prepared.speakerNames = Dictionary(uniqueKeysWithValues: people.map { ($0.key, $0.displayName) })
+        prepared.speakerNames = names
         prepared.speakerChoices = choices
         prepared.settings.ownSpeechClips = ownSpeechClips.isEmpty ? nil : ownSpeechClips
         prepared.speakerGenders = genders
@@ -289,6 +300,7 @@ nonisolated enum DubPreparation {
         var result = line
         result.rate = 1
         result.takeID = nil
+        result.takeReading = nil
         result.draft = nil
         result.pacing?.made = nil
         let take: (line: DubLine, url: URL)?
@@ -341,6 +353,31 @@ nonisolated enum DubPreparation {
         result.tight = overlapping || (!isPaced && result.duration > slot + 1e-9)
         result.audio = url.lastPathComponent
         return result
+    }
+
+    private struct NotMade: Error {}
+
+    /// The line with the voice it already has, fitted as it will be heard;
+    /// nil when that voice would have to be made. Never buys anything and
+    /// never starts a voice engine.
+    @concurrent
+    static func made(_ line: DubLine, slot: Double, overlapping: Bool, speech: Speech = .mac, database: Database?,
+                     takeStore: DubTakeStore = .shared, directory: URL = DubSynthesizer.cacheDirectory) async throws -> DubLine? {
+        var only = speech
+        only.synthesize = { text, voice, rate in
+            let isMade = ElevenLabsVoices.isElevenLabs(voice) ? await speech.hasFinalAudio(text, voice)
+                : DubSynthesizer.hasFreeAudio(text: text, voice: voice, directory: directory)
+            guard isMade else { throw NotMade() }
+            return try await speech.synthesize(text, voice, rate)
+        }
+        only.synthesizeDraft = { _, _, _ in throw NotMade() }
+        do {
+            let found = try await fit(line, slot: slot, overlapping: overlapping, speech: only, database: database, preview: true,
+                                      takeStore: takeStore, directory: directory)
+            return found.draft == true ? nil : found
+        } catch is NotMade {
+            return nil
+        }
     }
 
     /// Final takes remain untouched. Drafts resolve takes again in case another

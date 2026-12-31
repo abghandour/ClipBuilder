@@ -114,9 +114,22 @@ extension AppStore {
     func nanoLipSyncOwed(_ key: NanoMadeKey, languages: [LanguageTarget]) -> Double? {
         guard let made = nano.made, made.key.generation == key.generation, made.key.videoID == key.videoID, made.key.clips == key.clips,
               made.key.lipSync == key.lipSync, made.key.elevenLabs == key.elevenLabs, made.key.transcript == key.transcript, made.key.words == key.words,
+              made.key.revision == key.revision,
               made.key.profile.editing == key.profile.editing, !made.found.owed.isEmpty else { return nil }
         let owed = languages.filter(\.isDub).map { made.found.owed[$0] }
         return owed.contains(nil) ? nil : owed.compactMap(\.self).reduce(0, +)
+    }
+
+    /// Whether this passage of a dub is lip-synced already: another voice in
+    /// it is another lip sync to pay.
+    func nanoLipSyncIsPaid(_ passage: UUID, language: String) -> Bool {
+        guard let made = nano.made, made.key.generation == profileGeneration, made.key.videoID == nano.videoID,
+              made.key.transcript == nano.content.stamp, made.key.words == nano.lineEdits, made.key.revision == nano.madeRevision,
+              made.key.lipSync == LipSync.model(settings.ai.lipSync?.model), made.key.elevenLabs == settings.ai.elevenLabs ?? ElevenLabsSettings(),
+              made.key.profile.editing == activeProfile.editing,
+              let ranges = made.found.synced[.dub(language)], let clip = nano.reading(language).clips.first(where: { $0.id == passage })
+        else { return false }
+        return NanoMadeReels.owed([clip], synced: ranges) < 0.05
     }
 
     func nanoWatchMade(_ reel: GeneratedVideoRecord, video: VideoRecord) {

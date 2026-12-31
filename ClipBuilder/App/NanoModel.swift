@@ -177,11 +177,31 @@ final class NanoModel {
     var passageNotes: [String: NanoPassageCheck.Note] = [:]
     /// Why a language's last check failed, by `languageKey`.
     var checkProblems: [String: String] = [:]
+    /// Why a dub says the transcript's translation: the AI's failed. By `languageKey`.
+    var translateProblems: [String: String] = [:]
+    /// Translate Again waiting for a yes: some lines were paid for.
+    var translateAgain: NanoTranslateAgain?
     /// The passages being checked now, by `languageKey`.
     var checkingPassages: [String: Set<UUID>] = [:]
     /// Dub words the user changed, as `DubLineEdits` keeps them.
     var lineEdits: DubLineEdits.Stored = [:]
-    /// The words open for editing on a passage's card.
+    /// Each dub's lines and voices as step 4 shows them, by its code.
+    var voices: [String: (key: AppStore.NanoVoicesKey, listing: NanoVoices.Listing)] = [:]
+    /// Changes when a voice was made or replaced.
+    var voicesRevision = 0
+    /// What the voices of a dub are made from.
+    struct VoicesRun {
+        var document: TimelineDocument
+        var settings: DubSettings
+        var words: [DubWord]
+    }
+    /// The running voices job of each dub, and what it has to go over once
+    /// more because words changed meanwhile, by job.
+    var voicesTokens: [String: UUID] = [:]
+    var voicesAgain: [UUID: VoicesRun] = [:]
+    /// The line of `voices` picked in step 4.
+    var selectedLineID: String?
+    /// The words open for editing on a passage's card, or a line of step 4.
     var wordsDraft: NanoWordsDraft?
     /// How often each title translation was changed here, by its key.
     @ObservationIgnored var titleEdits: [String: Int] = [:]
@@ -328,8 +348,14 @@ final class NanoModel {
         language = nil
         passageNotes = [:]
         checkProblems = [:]
+        translateProblems = [:]
+        translateAgain = nil
         checkingPassages = [:]
         lineEdits = [:]
+        voices = [:]
+        voicesTokens = [:]
+        voicesAgain = [:]
+        selectedLineID = nil
         wordsDraft = nil
         shortenProblems = [:]
         readings = [:]

@@ -16,7 +16,9 @@ nonisolated enum DubAcceptance {
         // sentence, or another part of it, does not accept this part. The
         // pieces of a split passage stand for the words translated together.
         let phrase = line.cut.flatMap { $0.isCut ? "|cut|" + DubTakeCutter.normalized($0.across ?? $0.heard) : nil } ?? ""
-        let data = Data("\(source.language)|\(source.videoID)|\(text)\(phrase)".utf8)
+        // So do words of its own: accepting others does not accept these.
+        let said = line.wordsEdit.map { "|said|" + DubTakeCutter.normalized($0) } ?? ""
+        let data = Data("\(source.language)|\(source.videoID)|\(text)\(phrase)\(said)".utf8)
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 

@@ -367,6 +367,7 @@ final class BuilderTimelineModel {
             line.audio = restored.audio
             line.duration = restored.duration
             line.takeID = restored.takeID
+            line.takeReading = restored.takeReading
             line.pacing = restored.pacing
             return line
         }

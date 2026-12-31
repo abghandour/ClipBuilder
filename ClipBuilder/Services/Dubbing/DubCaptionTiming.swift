@@ -104,8 +104,11 @@ nonisolated enum DubCaptionTiming {
         for line in lines {
             if Task.isCancelled { break }
             if let id = line.takeID, let video = line.takeSource?.videoID {
-                if takes[video] == nil { takes[video] = (try? await database.fetchDubTakes(videoID: video)) ?? [] }
-                if let take = takes[video]?.first(where: { $0.id == id }), let words = words(line: line, take: take) {
+                if takes[video] == nil {
+                    takes[video] = ((try? await database.fetchDubTakes(videoID: video)) ?? [])
+                        + ((try? await database.fetchDubTakeVersions(videoID: video)) ?? [])
+                }
+                if let words = (takes[video] ?? []).lazy.filter({ $0.id == id && $0.alignment?.reading == line.takeReading }).compactMap({ words(line: line, take: $0) }).first {
                     result[line.id] = words
                     continue
                 }

@@ -767,12 +767,10 @@ extension Database {
                         "SELECT id, audio_file FROM dub_takes WHERE sync_id = ?", [.text(id)]).first,
                        let file = take["audio_file"]?.stringValue {
                         dubFilesToRemove.append(file)
+                        if let takeID = take["id"]?.stringValue { dubFilesToRemove += try deleteDubTakeVersions(takeID: takeID) }
                     } else if table.name == "videos", let videoID = try connection.query(
                         "SELECT id FROM videos WHERE sync_id = ?", [.text(id)]).first?["id"]?.intValue {
-                        for take in try connection.query("SELECT id, audio_file FROM dub_takes WHERE video_id = ?", [.integer(videoID)]) {
-                            guard let file = take["audio_file"]?.stringValue else { continue }
-                            dubFilesToRemove.append(file)
-                        }
+                        dubFilesToRemove += try dubTakeAudioFiles(videoIDs: [videoID])
                     }
                     if try !connection.query("SELECT 1 FROM \(table.name) WHERE sync_id = ?", [.text(id)]).isEmpty { changed = true }
                     try connection.execute("DELETE FROM \(table.name) WHERE sync_id = ?", [.text(id)])
@@ -798,6 +796,13 @@ extension Database {
                         }) || alignment(existing) != alignment(local)
                             || (!oldDrive.isEmpty && oldDrive != (local["drive_file_id"]?.stringValue ?? "")),
                            let oldFile = existing["audio_file"]?.stringValue {
+                            // A voice paid for here outlives a teammate's other words.
+                            if let takeID = existing["id"]?.stringValue, let video = existing["video_id"]?.intValue,
+                               let old = try fetchDubTakes(videoID: video).first(where: { $0.id == takeID }),
+                               FileManager.default.fileExists(atPath: dubTakesDirectory.appendingPathComponent(oldFile).path) {
+                                do { try keepDubTakeVersion(old) }
+                                catch { ErrorLog.record("Dub", "Could not keep a replaced voice: \(error.localizedDescription)") }
+                            }
                             replacedDubFiles.append((oldFile, id))
                         }
                     }

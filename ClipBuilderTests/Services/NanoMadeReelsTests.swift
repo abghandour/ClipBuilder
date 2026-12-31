@@ -132,6 +132,18 @@ struct NanoMadeReelsTests {
         #expect(!NanoMadeReels.speechIsCurrent(document { $0.dubLines = [] }, speech()))
     }
 
+    /// The same words in another voice are another dub, and another lip sync.
+    @Test func aLineSaidAgainIsNewSpeech() {
+        func said(_ reading: String?) -> DubTakeAlignment { .init(characters: [], starts: [], ends: [], reading: reading) }
+        let again = speech {
+            $0.versions = [$0.takes["take"]!]
+            $0.takes["take"]?.alignment = said("b")
+        }
+        #expect(!NanoMadeReels.speechIsCurrent(document(), again))
+        #expect(NanoMadeReels.speechIsCurrent(document { $0.dubLines?[0].takeReading = "b" }, again))
+        #expect(!NanoMadeReels.speechIsCurrent(document { $0.dubLines?[0].takeReading = "b" }, speech()))
+    }
+
     /// Words changed in Nano make a dub stale; the dub that says them is current.
     @Test func wordsTheUserChangedAreNewSpeech() {
         let key = DubLineEdits.key(videoID: 1, rowStart: 10, rowEnd: 20, language: "en", cut: nil)

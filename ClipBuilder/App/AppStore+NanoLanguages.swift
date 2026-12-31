@@ -86,11 +86,12 @@ extension AppStore {
         return targets.flatMap { nano.reading($0.dubLanguage).clips.map(\.range) }
     }
 
-    /// Choose… in step 3: the voices sheet for every dub of this reel.
+    /// Choose… in step 3 and Change… in step 4: the voices sheet for every dub of this reel.
     func nanoChooseVoices(_ video: VideoRecord) {
         let picked = nanoSelectedLanguages(nanoOptions(nano.settings, video: video), video: video).filter(\.isDub)
         let dubs = picked.compactMap(\.dubLanguage)
         guard !dubs.isEmpty, dubVoicesPrompt == nil else { return }
+        let step = nano.step
         let generation = profileGeneration, projectID = activeProjectID, epoch = generatePanelEpoch(.nano)
         // Nobody to list in a reel without passages: the video's people then.
         let passages = nanoPassages(picked).flatMap { $0.isEmpty ? nil : $0 }
@@ -100,7 +101,7 @@ extension AppStore {
             let speakers = await dubSpeakers(videos: [video], passages: passages)
             _ = await pause
             guard generation == profileGeneration, projectID == activeProjectID, epoch == generatePanelEpoch(.nano),
-                  nano.videoID == video.id, nano.step == .transcript, dubVoicesPrompt == nil else { return }
+                  nano.videoID == video.id, nano.step == step, dubVoicesPrompt == nil else { return }
             dubVoicesPrompt = DubVoicesPrompt(panel: .nano, profileGeneration: generation, projectID: projectID, panelEpoch: epoch,
                                               videoID: video.id, speakers: speakers, languages: dubs,
                                               checked: dubVoiceCheckLanguages(dubs), recipeName: nil,
@@ -123,6 +124,7 @@ extension AppStore {
         nano.clearSelection()
         nano.language = language
         nano.roughCutShown = false
+        nano.selectedLineID = nil
         // The same passage stays selected, with this language's ends.
         if let selected, nano.shownClips.contains(where: { $0.id == selected }) { nano.selectedClipID = selected }
     }
@@ -211,28 +213,39 @@ extension AppStore {
 
     /// Asks the AI about the open language's unchecked passages, as one
     /// background job; the answers are remembered, so the same passages are
-    /// never asked about twice. `again` asks about all of them.
-    func nanoCheckPassages(again: Bool = false) {
+    /// never asked about twice. `again` asks about all of them. A dub's lines
+    /// are translated first (`DubPassages`); `translateAgain` also those that have words.
+    func nanoCheckPassages(again: Bool = false, translateAgain: Bool = false) {
         guard let video = nano.video, nano.contentVideoID == video.id, let database, let key = nano.draftKey, nanoSaveWords() else { return }
         let language = nano.language, code = NanoModel.languageKey(language)
-        let entries = again ? nano.reading(language).entries.filter { $0.passage.state != .leftOut && !$0.words.isEmpty } : nanoUnchecked(language)
+        let entries = again || translateAgain ? nano.reading(language).entries.filter { $0.passage.state != .leftOut && !$0.words.isEmpty } : nanoUnchecked(language)
         guard !entries.isEmpty, !nanoIsChecking(language) else { return }
         nano.checkProblems[code] = nil
+        nano.translateProblems[code] = nil
         nano.checkingPassages[code] = Set(entries.map(\.id))
         let name = nanoLanguageName(language, video: video)
         let original = runSpokenLanguages(videos: [video]).first
         let meaning = NanoPassageCheck.meaningLanguage
         let generation = profileGeneration
         let ai = ai
-        let edits = nano.lineEdits
-        jobs.start(.passageCheck, title: "Check \(name) passages — \(video.filename)", project: activeProject,
+        let before = nano.lineEdits, dubWords = activeProfile.dubWords ?? []
+        jobs.start(.passageCheck, title: "\(translateAgain ? "Translate" : "Check") \(name) passages — \(video.filename)", project: activeProject,
                    profileGeneration: generation, subjectID: nanoCheckJobID(video.id, language), reportsFailure: false) { [weak self] log in
             do {
                 let clips = entries.map(\.passage.clip)
                 var spoken: [UUID: String] = [:]
                 var rows: [TranscriptRow] = []
+                var edits = before
                 if let language {
-                    spoken = try await NanoPassageCheck.spoken(clips, video: video, language: language, edits: edits, ai: ai, database: database, log: log)
+                    let said = try await NanoPassageCheck.spoken(clips, video: video, language: language, edits: before, words: dubWords,
+                                                                 translateAgain: translateAgain, ai: ai, database: database, log: log)
+                    spoken = said.texts
+                    edits = said.edits
+                    if let self, generation == self.profileGeneration {
+                        // Read anew: words typed on a card meanwhile are in the file too.
+                        self.nano.lineEdits = DubLineEdits.load(DubLineEdits.file(database: database.path))
+                        if self.nano.videoID == video.id { self.nano.translateProblems[code] = said.problem }
+                    }
                     // Lines translated just now are part of what was checked.
                     rows = try await database.fetchTranscripts(videoID: video.id)
                     // They go under the transcript's lines and into the keys,

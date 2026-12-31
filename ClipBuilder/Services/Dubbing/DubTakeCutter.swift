@@ -65,9 +65,12 @@ nonisolated struct DubTakeAlignment: Codable, Sendable, Equatable {
     var characters: [String]
     var starts: [Double]
     var ends: [Double]
+    /// Set on a voice made again for the same words (Say Again): which of
+    /// them it is. Kept here so a team's Macs tell them apart too.
+    var reading: String?
 
     enum CodingKeys: String, CodingKey {
-        case characters
+        case characters, reading
         case starts = "character_start_times_seconds"
         case ends = "character_end_times_seconds"
     }

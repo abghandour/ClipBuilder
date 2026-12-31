@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Serializes each paid row across concurrent jobs. Waiting remains cancellable;
@@ -55,8 +56,11 @@ actor DubTakeStore {
     }
 
     /// Returns nil only for legacy lines or a partial row with no usable alignment.
+    /// `again` buys the same words once more, and keeps the voice there was.
+    /// `reading` asks for one of the voices the words have (a document that
+    /// was made with it), when it is on this Mac; the line keeps its own.
     func audio(for line: DubLine, database: Database, directory: URL = DubSynthesizer.cacheDirectory,
-               reuseOnly: Bool = false)
+               reuseOnly: Bool = false, again: Bool = false, reading: String?? = nil)
         async throws -> (line: DubLine, url: URL)? {
         guard ElevenLabsVoices.isElevenLabs(line.voice), let source = Self.requestSource(line),
               let voiceID = ElevenLabsVoices.voiceID(line.voice) else { return nil }
@@ -96,12 +100,55 @@ actor DubTakeStore {
         let plainName = try DubSynthesizer.cacheName(language: "elevenlabs",
             voice: DubTake.cacheVoice(line.voice, settings: settings), rate: 1, text: line.text)
         let plain = directory.appendingPathComponent(plainName)
+        // A voice paid for earlier and replaced by other words since.
+        let versions = try await database.fetchDubTakeVersions(videoID: source.videoID)
+        let earlier = versions.first {
+            Self.matches($0, source: source, voice: line.voice, settings: settings)
+                && Self.hasAudio(folder.appendingPathComponent($0.audioFile))
+        }
+        let hasExisting = existing.map { Self.hasAudio(folder.appendingPathComponent($0.audioFile)) } ?? false
+        let isPinned: Bool = if case .some = reading { true } else { false }
+        let wanted: DubTake? = if case .some(let reading) = reading, !(hasExisting && existing?.alignment?.reading == reading) {
+            versions.first {
+                Self.matches($0, source: source, voice: line.voice, settings: settings) && $0.alignment?.reading == reading
+                    && Self.hasAudio(folder.appendingPathComponent($0.audioFile))
+            }
+        } else { nil }
+        let current = try await database.fetchDubTakes(videoID: source.videoID).first { $0.id == id }
+        // An older document's words: whatever has to be made for them is kept
+        // beside the line's voice, which says other words now, or the same
+        // ones in a teammate's voice that is not on this Mac yet.
+        let isAside = isPinned && current != nil && !hasExisting
+        // Whatever replaces this line's voice below, the one it has is kept.
+        if !reuseOnly, !isAside, let current,
+           // Two Macs can have made the same words: told apart by their sound.
+           again || wanted == nil && !hasExisting
+            || !versions.contains(where: { $0.id == id && $0.text == current.text && $0.alignment?.reading == current.alignment?.reading }),
+           Self.hasAudio(folder.appendingPathComponent(current.audioFile)) {
+            try await database.keepDubTakeVersion(current)
+        }
         var take: DubTake
         let hit: Bool
-        if let existing, Self.hasAudio(folder.appendingPathComponent(existing.audioFile)) {
+        if !again, let wanted {
+            take = wanted
+            hit = true
+        } else if !again, let existing, hasExisting {
             take = existing
             hit = true
-        } else if line.draft != true, Self.hasAudio(plain) {
+        } else if !again, let earlier {
+            take = earlier
+            // Only looking (Live, a draft), or an older document played again,
+            // leaves the line's take as it is.
+            if !reuseOnly, !isPinned {
+                let voice = try Data(contentsOf: folder.appendingPathComponent(earlier.audioFile))
+                take.id = id
+                take.speakerKey = line.speakerKey
+                take.audioFile = id + ".caf"
+                try voice.write(to: folder.appendingPathComponent(take.audioFile), options: .atomic)
+                try await database.upsertDubTake(take, keepsReview: line.wordsEdit == nil)
+            }
+            hit = true
+        } else if !again, line.draft != true, Self.hasAudio(plain) {
             guard !reuseOnly else { return nil }
             // Existing exact fragments remain free; full spans can be promoted
             // into durable takes even though the legacy response had no alignment.
@@ -109,12 +156,17 @@ actor DubTakeStore {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             take = DubTake(id: id, source: source, speakerKey: line.speakerKey, text: source.text,
                 voice: line.voice, model: settings.model, settingsHash: DubTake.settingsHash(settings),
-                audioFile: id + ".caf", alignment: nil, edited: false)
+                audioFile: (isAside ? UUID().uuidString : id) + ".caf", alignment: nil, edited: false)
             let destination = folder.appendingPathComponent(take.audioFile)
             try Data(contentsOf: plain).write(to: destination, options: .atomic)
-            // Words from Nano are not a review: taken back there, they must not return.
-            do { try await database.upsertDubTake(take, keepsReview: line.wordsEdit == nil) }
-            catch { try? FileManager.default.removeItem(at: destination); throw error }
+            if isAside {
+                defer { try? FileManager.default.removeItem(at: destination) }
+                take.audioFile = try await database.keepDubTakeVersion(take)
+            } else {
+                // Words from Nano are not a review: taken back there, they must not return.
+                do { try await database.upsertDubTake(take, keepsReview: line.wordsEdit == nil) }
+                catch { try? FileManager.default.removeItem(at: destination); throw error }
+            }
             hit = true
         } else {
             guard !reuseOnly else { return nil }
@@ -133,8 +185,19 @@ actor DubTakeStore {
             guard Self.hasAudio(temporary) else { throw ScriptError.invalid("ElevenLabs returned an empty take.") }
             // Keep the original alignment when it describes the submitted text.
             // Normalized alignment can change words (e.g. numbers); unsafe cuts fall back.
-            let alignment = [response.alignment, response.normalized_alignment].compactMap { $0 }.first {
+            var alignment = [response.alignment, response.normalized_alignment].compactMap { $0 }.first {
                 $0.isValid && DubTakeCutter.normalized($0.characters.joined()) == source.text
+            }
+            if again {
+                // With no usable clock, one that says only which voice it is.
+                if alignment == nil { alignment = DubTakeAlignment(characters: [], starts: [], ends: []) }
+                alignment?.reading = String(UUID().uuidString.prefix(8))
+                // A part of a line needs the clock: without it the voice there is stays.
+                guard Self.fullSpan(line, source: source) || DubTakeCutter.timeRange(text: source.text, alignment: alignment,
+                    rowStart: source.rowStart, rowEnd: source.rowEnd, start: line.sourceStart, end: line.sourceEnd, words: source.words) != nil
+                else {
+                    throw ScriptError.invalid("ElevenLabs did not say when each word is spoken, so this part of the line could not be cut out. The voice it had is kept.")
+                }
             }
             take = DubTake(id: id, source: source, speakerKey: line.speakerKey, text: source.text,
                 voice: line.voice, model: settings.model, settingsHash: DubTake.settingsHash(settings),
@@ -147,25 +210,36 @@ actor DubTakeStore {
             guard Self.hasAudio(converted) else { throw ScriptError.invalid("ElevenLabs returned an empty take.") }
             // Re-check removal after the network/ffmpeg awaits, before publishing anything.
             _ = try await database.dubVideoHash(source.videoID)
-            try Data(contentsOf: converted).write(to: folder.appendingPathComponent(take.audioFile), options: .atomic)
-            // Words from Nano are not a review: taken back there, they must not return.
-            do { try await database.upsertDubTake(take, keepsReview: line.wordsEdit == nil) }
-            catch {
-                try? FileManager.default.removeItem(at: folder.appendingPathComponent(take.audioFile))
-                throw error
+            if isAside {
+                take.audioFile = converted.lastPathComponent
+                take.audioFile = try await database.keepDubTakeVersion(take)
+            } else {
+                try Data(contentsOf: converted).write(to: folder.appendingPathComponent(take.audioFile), options: .atomic)
+                // Words from Nano are not a review: taken back there, they must not return.
+                do { try await database.upsertDubTake(take, keepsReview: line.wordsEdit == nil) }
+                catch {
+                    try? FileManager.default.removeItem(at: folder.appendingPathComponent(take.audioFile))
+                    throw error
+                }
+                do { try await database.keepDubTakeVersion(take) }
+                catch { ErrorLog.record("Dub", "Could not keep a copy of a paid voice: \(error.localizedDescription)") }
             }
             hit = false
         }
         // Scheduling never waits for Drive; uploads keep their captured profile
         // context even if the user switches profiles while they run.
-        await DubTakeDrive.shared.enqueue(take, database: database)
+        if !isAside, take.audioFile != earlier?.audioFile, take.audioFile != wanted?.audioFile { await DubTakeDrive.shared.enqueue(take, database: database) }
         let full = Self.fullSpan(line, source: source)
         let range = DubTakeCutter.timeRange(text: take.text, alignment: take.alignment,
             rowStart: source.rowStart, rowEnd: source.rowEnd, start: line.sourceStart, end: line.sourceEnd, words: source.words)
         guard full || range != nil else { return nil }
         if hit { ElevenLabsDubUsage.current?.reuse(characters: line.text.count) }
-        let name = DubTake.digest([take.id, take.text, take.driveFileID ?? "", String(line.sourceStart), String(line.sourceEnd),
-            full ? "full" : range.map { "\($0.lowerBound):\($0.upperBound)" } ?? ""]) + ".caf"
+        // Named after the sound itself: what older documents, sped-up and paced
+        // copies were cut from is never another voice under the same name.
+        let sound = SHA256.hash(data: try Data(contentsOf: folder.appendingPathComponent(take.audioFile), options: .mappedIfSafe))
+            .map { String(format: "%02x", $0) }.joined()
+        let name = DubTake.digest([take.id, take.text, sound, String(line.sourceStart), String(line.sourceEnd),
+            full ? "full" : range.map { "\($0.lowerBound):\($0.upperBound)" } ?? ""] ) + ".caf"
         let output = directory.appendingPathComponent(name)
         if !Self.hasAudio(output) {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -183,8 +257,44 @@ actor DubTakeStore {
         }
         var result = line
         result.takeID = take.id
+        result.takeReading = take.alignment?.reading
         result.takeIsOverride = source.rowStart != line.takeSource?.rowStart || source.rowEnd != line.takeSource?.rowEnd
         return (result, output)
+    }
+
+    /// The voices these words have on this Mac, the first one made first,
+    /// and which of them the line says now.
+    @concurrent
+    nonisolated static func readings(of line: DubLine, versions: [DubTake], folder: URL,
+                                     settings: ElevenLabsSettings) async -> [DubTake] {
+        guard ElevenLabsVoices.isElevenLabs(line.voice), let source = requestSource(line) else { return [] }
+        var known: Set<String?> = []
+        return versions.filter {
+            matches($0, source: source, voice: line.voice, settings: settings) && hasAudio(folder.appendingPathComponent($0.audioFile))
+                && known.insert($0.alignment?.reading).inserted
+        }.reversed()
+    }
+
+    /// Puts one of a line's own voices back in its place. Free.
+    func use(_ version: DubTake, database: Database) async throws {
+        let folder = await database.dubTakesDirectory
+        let lock = folder.path + "/" + version.id
+        try await acquire(lock)
+        defer { release(lock) }
+        try Task.checkCancellation()
+        guard let current = try await database.fetchDubTakes(videoID: version.source.videoID).first(where: { $0.id == version.id }) else {
+            throw ScriptError.invalid("The line's voice was removed.")
+        }
+        if Self.hasAudio(folder.appendingPathComponent(current.audioFile)) { try await database.keepDubTakeVersion(current) }
+        let voice = try Data(contentsOf: folder.appendingPathComponent(version.audioFile))
+        var take = version
+        take.audioFile = version.id + ".caf"
+        take.edited = current.edited
+        take.speakerKey = current.speakerKey
+        take.driveFileID = nil
+        try voice.write(to: folder.appendingPathComponent(take.audioFile), options: .atomic)
+        try await database.upsertDubTake(take)
+        await DubTakeDrive.shared.enqueue(take, database: database)
     }
 
     nonisolated static func hasAudio(_ url: URL) -> Bool {

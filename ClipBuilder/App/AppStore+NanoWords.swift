@@ -18,12 +18,25 @@ extension AppStore {
         return false
     }
 
-    /// The transcript's translation again.
-    func nanoForgetWords(_ lines: [NanoDubWords.Line], passage: UUID) {
+    /// The words the lines had before the user or a fit changed them: the
+    /// AI's, or the transcript's translation where there are none, or when
+    /// `transcript` asks for it.
+    func nanoForgetWords(_ lines: [NanoDubWords.Line], passage: UUID, transcript: Bool = false) {
         // What is being typed on this card goes too; another card's is saved.
         if nano.wordsDraft?.passage == passage, nano.wordsDraft?.language == nano.language { nano.wordsDraft = nil }
         guard nanoSaveWords() else { return }
-        nanoSaveLineEdits(Dictionary(lines.filter { $0.edit != nil }.map { ($0.id, nil) }, uniquingKeysWith: { first, _ in first }))
+        nanoSaveLineEdits(Dictionary(lines.compactMap { line -> (String, DubLineEdits.Edit?)? in
+            // Back from the transcript's: it has no edit of its own now.
+            guard var edit = line.edit ?? (transcript ? nil : line.kept.map {
+                DubLineEdits.Edit(text: $0, base: DubTakeCutter.normalized(line.base), translated: $0)
+            }) else { return nil }
+            guard transcript || edit.translated != nil else { return (line.id, nil) }
+            edit.text = edit.translated ?? edit.text
+            edit.shortened = nil
+            edit.lengthened = nil
+            edit.usesTranscript = transcript ? true : nil
+            return (line.id, edit)
+        }, uniquingKeysWith: { first, _ in first }))
     }
 
     @discardableResult
@@ -75,7 +88,8 @@ extension AppStore {
                 let changes: [String: DubLineEdits.Edit?] = Dictionary(long.compactMap { line in
                     guard let text = texts[line.id], self.nano.lineEdits[line.id] == before[line.id] else { return nil }
                     return (line.id, DubLineEdits.Edit(text: text, base: DubTakeCutter.normalized(line.base),
-                                                      shortened: longer ? nil : true, lengthened: longer ? true : nil))
+                                                      shortened: longer ? nil : true, lengthened: longer ? true : nil,
+                                                      translated: line.translated))
                 }, uniquingKeysWith: { first, _ in first })
                 self.nanoSaveLineEdits(changes)
                 log("\(longer ? "Lengthened" : "Shortened") \(changes.count) line\(changes.count == 1 ? "" : "s")")

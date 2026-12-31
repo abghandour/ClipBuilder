@@ -31,6 +31,10 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
     case talkingHead
     /// Nano: whether each passage makes sense in one of the reel's languages.
     case passageCheck
+    /// Terms and names a translator would get wrong, for the profile's Dub Words.
+    case dubWords
+    /// Nano step 4: a dub's voices, or one line said again, to hear before lip sync.
+    case dubVoices
 
     var postsNotice: Bool { self == .overlayTemplate || self == .criticBrief || self == .generateImage }
     /// Routine cycles finish quietly; the outcome goes to the activity log only.
@@ -88,6 +92,8 @@ nonisolated enum AppJobKind: String, CaseIterable, Sendable {
         case .voiceOver: "Voice Over"
         case .talkingHead: "Talking Head"
         case .passageCheck: "Passage Check"
+        case .dubWords: "Dub Words"
+        case .dubVoices: "Dub Voices"
         }
     }
 
@@ -144,6 +150,7 @@ nonisolated enum AppJobResult: Equatable, Sendable {
     case report(AIReportRecord)
     case generatedImage(GeneratedImage)
     case dub(DubReview)
+    case dubWords([DubWord])
     case favorites(candidates: [SceneRecord], proposals: [SceneCurator.Proposal], provenance: AIProvenance?)
     case soundbites(video: VideoRecord, items: [SoundbiteFinder.Soundbite], provenance: AIProvenance?)
     case duplicateReport(videos: [VideoRecord], groups: [DuplicateFinder.Group], provenance: AIProvenance?)

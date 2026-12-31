@@ -4646,11 +4646,23 @@ actor WizardEngine {
             for target in targets {
                 guard let code = target.dubLanguage, translates else { overlayWords[target] = words; continue }
                 let file = DubOverlayTranslation.file(database: database.path)
-                let known = DubOverlayTranslation.remembered(texts: words, language: code, in: DubOverlayTranslation.load(file)) != nil
+                let stored = DubOverlayTranslation.load(file)
+                let known = DubOverlayTranslation.remembered(texts: words, language: code, in: stored) != nil
+                let missing = DubOverlayTranslation.missingSlots(texts: words, language: code, in: stored)
+                let sequence = DubOverlayTranslation.nextSequence()
                 let translated = try await DubOverlayTranslation.translate(words, language: code, database: database.path,
                                                                            ai: ai, log: emit)
                 overlayWords[target] = translated
-                if !known, translated != words { fresh[code] = translated }
+                if !known, translated != words {
+                    if plan.ownClips(target) == nil { fresh[code] = translated } else {
+                        // Nano has no Dub Review to keep them: its title field shows them.
+                        // Words typed there, saved yet or not, stay.
+                        let entries = missing.filter { slot in translated.indices.contains(slot) && translated[slot] != words[slot] }.map {
+                            DubOverlayTranslation.Entry(original: words[$0], language: code, text: translated[$0], sequence: sequence)
+                        }
+                        await DubOverlayTranslation.rememberLater(entries, file: file, filling: true)
+                    }
+                }
             }
             if !fresh.isEmpty { overlayReview = DubOverlayTexts(originals: words, byLanguage: fresh) }
         }
@@ -4670,6 +4682,9 @@ actor WizardEngine {
             var languagePlan = plan.version(target)
             if let code = target.dubLanguage, languageOptions.includeHeadline, DubOverlayTranslation.translates(base),
                let headline = plan.headline, !headline.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let file = DubOverlayTranslation.file(database: database.path)
+                let known = DubOverlayTranslation.remembered(texts: [headline], language: code, in: DubOverlayTranslation.load(file)) != nil
+                let sequence = DubOverlayTranslation.nextSequence()
                 let translated: [String]
                 do {
                     translated = try await DubOverlayTranslation.translate([headline], language: code, database: database.path,
@@ -4680,9 +4695,10 @@ actor WizardEngine {
                     languagePlan.headline = words
                     // Kept, so making the reel again says the same title and
                     // Nano's Title section shows it.
-                    let file = DubOverlayTranslation.file(database: database.path)
-                    if DubOverlayTranslation.remembered(texts: [headline], language: code, in: DubOverlayTranslation.load(file)) == nil {
-                        await DubOverlayTranslation.rememberLater([.init(original: headline, language: code, text: words)], file: file)
+                    // One typed there meanwhile, saved yet or not, stays.
+                    if !known {
+                        await DubOverlayTranslation.rememberLater([.init(original: headline, language: code, text: words, sequence: sequence)],
+                                                                  file: file, filling: true)
                     }
                 }
             }
@@ -4713,8 +4729,9 @@ actor WizardEngine {
             prepared.append(item)
         }
 
-        // One review for every dub language, before anything renders.
-        let dubs = prepared.filter(\.target.isDub).compactMap(\.assembly.dubPrepared)
+        // One review for every dub language, before anything renders. Not for
+        // Nano's: its step 4 is where they are heard, and Generate means go.
+        let dubs = prepared.filter { $0.target.isDub && plan.ownClips($0.target) == nil }.compactMap(\.assembly.dubPrepared)
         if !dubs.isEmpty {
             guard let reviewDub else {
                 discardAll()
@@ -5320,7 +5337,7 @@ actor WizardEngine {
                                        engine: engine == .mac ? nil : engine)
             emit(engine == .siri ? "Preparing dub with Siri voices…" : "Preparing dub…")
             let prepared = try await DubPreparation.prepare(document: speechDocument, scenes: Array(sceneMap.values),
-                settings: settings, database: database, ai: ai, speech: .forEngine(settings.engine),
+                settings: settings, database: database, ai: ai, words: profile.dubWords ?? [], speech: .forEngine(settings.engine),
                 onDevice: captionOnDevice, log: emit)
             dubPrepared = prepared
             if reviewsDub, let reviewDub {

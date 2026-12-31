@@ -37,6 +37,25 @@ struct NanoMakeSummaryTests {
         #expect(NanoMakeSummary.detail([], anyMade: false, engine: .mac) == "Tick at least one version.")
     }
 
+    /// Once the voices' price is known it is said, and what is left after them.
+    @Test func theVoicesPriceIsAddedToLipSync() {
+        let price = LipSync.estimateLabel(seconds: 24, model: .sync3)
+        var waiting = paid
+        waiting.voiceCredits = 1420
+        #expect(cost([original, waiting]) == "A\(price.dropFirst()) + 1,420 credits")
+        #expect(cost([waiting], key: false) == "About 1,420 credits")
+        // One dub's price is not everything.
+        #expect(cost([waiting, paid]) == "Lip sync \(LipSync.estimateLabel(seconds: 48, model: .sync3))")
+        #expect(cost([waiting], engine: .mac) == "Lip sync \(price)")
+        #expect(NanoMakeSummary.detail([waiting], anyMade: false, engine: .elevenLabs)
+            == "English, saved to Exports. The voices are made first, then lip sync.")
+        var heard = paid
+        heard.voiceReady = true
+        #expect(cost([heard]) == "Lip sync \(price)")
+        #expect(NanoMakeSummary.detail([heard], anyMade: false, engine: .elevenLabs)
+            == "English, saved to Exports. The voices are ready: only lip sync is left.")
+    }
+
     /// The recipe's length is a target, not this reel's length.
     @Test func theStyleLeavesOutWhatTheVersionsSay() {
         let style = NanoMakeSummary.style([

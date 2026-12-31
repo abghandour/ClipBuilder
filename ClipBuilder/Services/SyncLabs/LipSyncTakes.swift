@@ -161,7 +161,8 @@ nonisolated enum LipSyncTakes {
     static func identity(_ line: DubLine) -> String? {
         line.takeID.map {
             DubTake.digest([$0, line.takeSource?.text ?? "", line.text, line.voice, String(rounded(line.sourceStart)),
-                            String(rounded(line.sourceEnd)), String(line.rate)] + (line.pacing?.made.map { ["paced:" + $0.identity] } ?? []))
+                            String(rounded(line.sourceEnd)), String(line.rate)] + (line.pacing?.made.map { ["paced:" + $0.identity] } ?? [])
+                            + (line.takeReading.map { ["reading:" + $0] } ?? []))
         }
     }
 

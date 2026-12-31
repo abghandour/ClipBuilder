@@ -117,14 +117,10 @@ private struct NanoPreviewStill: View {
             && nano.draftKey == NanoModel.DraftKey(generation: store.profileGeneration, projectID: projectID, videoID: video.id)
     }
 
-    /// What Play makes, and whose voice it has: a dub's is not made yet.
+    /// What Play makes.
     private var note: String {
-        let nano = store.nano
-        guard nano.language != nil else {
-            return nano.roughCutShown && store.nanoRoughCutURL != nil ? "Rough cut: plain framing and cuts. The file is made when you generate."
-                : "Play makes a quick rough cut with plain framing. The file is made when you generate."
-        }
-        return "The rough cut plays the original \(store.nanoLanguageName(nil, video: video)) voice.\nThe \(store.nanoLanguageName(nano.language, video: video)) voice is added when you generate."
+        store.nano.roughCutShown && store.nanoRoughCutURL != nil ? "Rough cut: plain framing and cuts. The file is made when you generate."
+            : "Play makes a quick rough cut with plain framing. The file is made when you generate."
     }
 
     var body: some View {
@@ -139,22 +135,28 @@ private struct NanoPreviewStill: View {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let reel, builtFor?.scope == scope {
                     let aspect = reel.options.renderSettings.aspectRatio
-                    // Room for the chevrons, the strip with its names and the buttons.
-                    let height = max(120, min(geometry.size.height - 240, (geometry.size.width - 60) / max(aspect, 0.1)))
-                    if nano.roughCutShown, let url = store.nanoRoughCutURL {
-                        NanoRoughCutPicture(url: url, playback: roughCut)
-                            .frame(width: height * aspect, height: height)
-                            .frame(width: max(240, height * aspect + 60))
-                    } else {
-                        RecipeStepPreview(recipe: store.nanoRecipe ?? VideoRecipe(id: "nano-reel", name: "Reel", settings: [:]),
-                                          reel: reel, fitting: CGSize(width: height * aspect, height: height))
-                            .frame(width: max(240, height * aspect + 60))
-                    }
-                    NanoRoughCutBar(playback: roughCut)
-                        // Leaving step 4 lets the player and its observers go.
+                    if let language = nano.language {
+                        // The picture on the left, what is said beside it.
+                        let side = max(292, min(geometry.size.width * 0.45, (geometry.size.height - 250) * aspect + 60))
+                        HStack(alignment: .top, spacing: Theme.spaceL) {
+                            VStack(spacing: Theme.spaceS) {
+                                picture(reel, height: max(120, min(geometry.size.height - 250, (side - 60) / max(aspect, 0.1))),
+                                        dub: store.nanoShownVoices(language, video: video)?.heard ?? [])
+                                NanoDubBar(video: video, language: language, playback: roughCut)
+                            }
+                            .frame(width: side)
+                            NanoVoicesList(video: video, language: language, playback: roughCut)
+                        }
                         .onDisappear { roughCut.tearDown() }
-                    Text(note).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        .lineLimit(2, reservesSpace: true)
+                    } else {
+                        // Room for the chevrons, the strip with its names and the buttons.
+                        picture(reel, height: max(120, min(geometry.size.height - 240, (geometry.size.width - 60) / max(aspect, 0.1))), dub: [])
+                        NanoRoughCutBar(playback: roughCut)
+                            // Leaving step 4 lets the player and its observers go.
+                            .onDisappear { roughCut.tearDown() }
+                        Text(note).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                            .lineLimit(2, reservesSpace: true)
+                    }
                 } else if builtFor?.scope != scope {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -170,9 +172,32 @@ private struct NanoPreviewStill: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .task(id: source) { await build(source) }
+        // Another dub's voices stop with it.
+        .onChange(of: nano.language) { roughCut.tearDown() }
+        // A dub opened here first is translated and checked as in step 3.
+        .task(id: "\(nano.contentVideoID ?? 0)|\(nano.language ?? "")") {
+            guard nano.language != nil, nano.contentVideoID == video.id, !store.nanoUnchecked(nano.language).isEmpty else { return }
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            store.nanoCheckPassages()
+        }
         // What is shown is always one of the versions that will be made.
         .onAppear { store.nanoCloseMissingLanguage(video) }
         .onChange(of: store.nanoLanguageTabs(video)) { store.nanoCloseMissingLanguage(video) }
+    }
+
+    @ViewBuilder
+    private func picture(_ reel: RecipeStepReel, height: Double, dub: [DubLine]) -> some View {
+        let aspect = reel.options.renderSettings.aspectRatio
+        if store.nano.roughCutShown, let url = store.nanoRoughCutURL {
+            NanoRoughCutPicture(source: .init(url: url, dub: dub), playback: roughCut)
+                .frame(width: height * aspect, height: height)
+                .frame(width: max(240, height * aspect + 60))
+        } else {
+            RecipeStepPreview(recipe: store.nanoRecipe ?? VideoRecipe(id: "nano-reel", name: "Reel", settings: [:]),
+                              reel: reel, fitting: CGSize(width: height * aspect, height: height))
+                .frame(width: max(240, height * aspect + 60))
+        }
     }
 
     /// Any of the video's scenes: the steps read its file and set its times
@@ -254,6 +279,9 @@ private struct NanoPreviewPanel: View {
         // Per profile too: two profiles can each have a video with this id.
         .task(id: "\(store.profileGeneration):\(video.id)") { store.nanoLoadTitleTranslations() }
         .task(id: key) { await store.nanoFindMade(video, key: key) }
+        .task(id: picked.compactMap(\.dubLanguage).compactMap { store.nanoVoicesKey($0, video: video) }) {
+            await store.nanoReadVoices(picked.compactMap(\.dubLanguage).compactMap { store.nanoVoicesKey($0, video: video) })
+        }
         // Checked again when the app comes forward: the key is added in Settings.
         // Off reads nothing: a keychain read can raise a password prompt.
         .task(id: "\(syncs)|\(scenePhase)") { if syncs { await readKey() } }
@@ -274,7 +302,8 @@ private struct NanoPreviewPanel: View {
     /// Its lines are lip-synced or made as they would be said now, so its
     /// voices are paid for too.
     private func voiceReady(_ target: LanguageTarget, made: [LanguageTarget: GeneratedVideoRecord], key: AppStore.NanoMadeKey) -> Bool {
-        made[target] != nil || store.nanoLipSyncOwed(key, languages: [target]).map { $0 < 0.05 } ?? false
+        made[target] != nil || store.nanoVoices(target.dubLanguage, video: video)?.isReady == true
+            || store.nanoLipSyncOwed(key, languages: [target]).map { $0 < 0.05 } ?? false
     }
 
     private func version(_ target: LanguageTarget, options: WizardOptions, made: [LanguageTarget: GeneratedVideoRecord],
@@ -283,7 +312,8 @@ private struct NanoPreviewPanel: View {
             name: store.nanoLanguageName(target.dubLanguage, video: video), isDub: target.isDub,
             lipSyncSeconds: options.lipSyncs(target.dubLanguage)
                 ? store.nanoLipSyncOwed(key, languages: [target]) ?? store.nano.reading(target.dubLanguage).seconds : 0,
-            voiceReady: target.isDub && voiceReady(target, made: made, key: key))
+            voiceReady: target.isDub && voiceReady(target, made: made, key: key),
+            voiceCredits: store.nanoVoices(target.dubLanguage, video: video)?.credits)
     }
 
     // MARK: Versions and recipe
@@ -436,7 +466,7 @@ private struct NanoMakeBar: View {
                     }
                 }
                 .font(.callout).lineLimit(1)
-                Text(NanoMakeSummary.detail(versions, anyMade: anyMade, engine: store.dubEngine))
+                Text(NanoMakeSummary.detail(versions, anyMade: anyMade, engine: store.dubEngine, hasLipSyncKey: hasLipSyncKey))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
             HStack(spacing: Theme.spaceS) {
@@ -658,58 +688,152 @@ enum NanoStillScene {
 @MainActor @Observable
 final class NanoRoughCutPlayback {
     private(set) var player: AVPlayer?
-    private(set) var url: URL?
+    private(set) var source: Source?
+    var url: URL? { source?.url }
+    /// The line being played by itself.
+    private(set) var playingLineID: String?
+    /// Why the dub is not heard.
+    private(set) var problem: String?
+    /// The dub, or the original's sound under it.
+    var hearsDub = true {
+        didSet { if let tracks { player?.currentItem?.audioMix = NanoDubSound.mix(tracks, hearsDub: hearsDub) } }
+    }
     private(set) var time: Double = 0
     private(set) var duration: Double = 0
     private(set) var isPlaying = false
     /// Play pressed while the rough cut was still being made: it starts once loaded.
     var playWhenLoaded = false
+    @ObservationIgnored private var tracks: NanoDubSound.Tracks?
+    @ObservationIgnored private var stopAt: Double?
+    @ObservationIgnored private var alone: AVPlayer?
+    @ObservationIgnored private var aloneTask: Task<Void, Never>?
     @ObservationIgnored private var observer: Any?
     @ObservationIgnored private var endObserver: NSObjectProtocol?
 
     /// Let go without leaving step 4 (a profile switch): the observers go
     /// too, without telling observers about properties of an object going away.
     isolated deinit {
+        aloneTask?.cancel()
+        alone?.pause()
         _player?.pause()
         if let observer { _player?.removeTimeObserver(observer) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
     }
 
-    func load(_ url: URL) {
-        guard url != self.url else {
+    /// The rough cut, and the voices heard over it.
+    struct Source: Equatable {
+        var url: URL
+        var dub: [DubLine] = []
+    }
+
+    /// Being put together; a later load or teardown makes it nobody's.
+    private(set) var isLoading = false
+    /// Changed to load what is on screen once more (`retry`).
+    private(set) var attempts = 0
+    @ObservationIgnored private var loadID = 0
+
+    func retry() {
+        problem = nil
+        playWhenLoaded = true
+        attempts += 1
+    }
+
+    func load(_ source: Source) async {
+        loadID += 1
+        let mine = loadID
+        guard source != self.source || player == nil else {
+            isLoading = false
             if playWhenLoaded { playWhenLoaded = false; play() }
             return
         }
-        // Play pressed while it was being made survives the old player going.
-        let wanted = playWhenLoaded
+        isLoading = true
+        defer { if mine == loadID { isLoading = false } }
+        let item: AVPlayerItem
+        var tracks: NanoDubSound.Tracks?
+        do {
+            if source.dub.isEmpty {
+                item = AVPlayerItem(url: source.url)
+                item.audioTimePitchAlgorithm = .timeDomain
+            } else {
+                let made = try await NanoDubSound.item(picture: source.url, lines: source.dub)
+                item = made.item
+                tracks = made.tracks
+            }
+        } catch {
+            guard !Task.isCancelled, mine == loadID else { return }
+            // Never the earlier voices under these lines.
+            tearDown()
+            problem = "The dub could not be played: \(error.localizedDescription)"
+            return
+        }
+        guard !Task.isCancelled, mine == loadID else { return }
+        // Play pressed while it was being made survives the old player going,
+        // and so does the playhead when only a voice changed.
+        let wanted = playWhenLoaded, at = source.url == url ? time : 0
         tearDown()
         playWhenLoaded = wanted
-        self.url = url
-        let item = AVPlayerItem(url: url)
-        item.audioTimePitchAlgorithm = .timeDomain
+        self.source = source
+        self.tracks = tracks
+        item.audioMix = tracks.map { NanoDubSound.mix($0, hearsDub: hearsDub) }
         let player = AVPlayer(playerItem: item)
-        observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self] time in
+        observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.05, preferredTimescale: 600), queue: .main) { [weak self] time in
             Task { @MainActor in
                 guard let self else { return }
                 self.time = time.seconds
                 if let seconds = self.player?.currentItem?.duration.seconds, seconds.isFinite { self.duration = seconds }
+                if let stop = self.stopAt, time.seconds >= stop, self.isPlaying { self.pause() }
             }
         }
         endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
                                                              object: item, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                self?.isPlaying = false
+                self?.pause()
                 self?.seek(to: 0)
             }
         }
         self.player = player
+        if at > 0 { seek(to: at) }
         if playWhenLoaded {
             playWhenLoaded = false
             play()
         }
     }
 
+    /// One line: over the picture when it is on screen, else the voice alone.
+    func play(_ line: DubLine, id: String, overPicture: Bool) {
+        pause()
+        problem = nil
+        if overPicture, player != nil, tracks != nil {
+            hearsDub = true
+            seek(to: line.start)
+            play()
+            stopAt = line.start + line.duration
+            playingLineID = id
+            return
+        }
+        playingLineID = id
+        aloneTask = Task {
+            var line = line
+            line.start = 0
+            do {
+                let item = try await NanoDubSound.item(picture: nil, lines: [line]).item
+                guard !Task.isCancelled else { return }
+                let voice = AVPlayer(playerItem: item)
+                alone = voice
+                voice.play()
+                // Paused or another line: the task is cancelled.
+                try await Task.sleep(for: .seconds(line.duration + 0.15))
+                if playingLineID == id { pause() }
+            } catch {
+                guard !Task.isCancelled else { return }
+                problem = "The line could not be played: \(error.localizedDescription)"
+                playingLineID = nil
+            }
+        }
+    }
+
     func play() {
+        endLine()
         guard let player else { playWhenLoaded = true; return }
         player.setReviewSpeed(PlaybackSpeed.stored())
         player.playImmediately(atRate: Float(PlaybackSpeed.stored()))
@@ -717,8 +841,18 @@ final class NanoRoughCutPlayback {
     }
 
     func pause() {
+        endLine()
         player?.pause()
         isPlaying = false
+    }
+
+    private func endLine() {
+        stopAt = nil
+        playingLineID = nil
+        aloneTask?.cancel()
+        aloneTask = nil
+        alone?.pause()
+        alone = nil
     }
 
     func seek(to seconds: Double) {
@@ -731,13 +865,18 @@ final class NanoRoughCutPlayback {
     }
 
     func tearDown() {
+        loadID += 1
+        isLoading = false
+        endLine()
         player?.pause()
         if let observer { player?.removeTimeObserver(observer) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         observer = nil
         endObserver = nil
         player = nil
-        url = nil
+        source = nil
+        tracks = nil
+        problem = nil
         isPlaying = false
         playWhenLoaded = false
         time = 0
@@ -747,14 +886,18 @@ final class NanoRoughCutPlayback {
 
 /// The rough cut where the still was.
 private struct NanoRoughCutPicture: View {
-    let url: URL
+    private struct Load: Equatable {
+        var source: NanoRoughCutPlayback.Source
+        var attempt: Int
+    }
+    let source: NanoRoughCutPlayback.Source
     let playback: NanoRoughCutPlayback
 
     var body: some View {
         PlayerView(player: playback.player, controlsStyle: .none)
             .background(.black, in: RoundedRectangle(cornerRadius: Theme.mediaRadius))
             .clipShape(RoundedRectangle(cornerRadius: Theme.mediaRadius))
-            .task(id: url) { playback.load(url) }
+            .task(id: Load(source: source, attempt: playback.attempts)) { await playback.load(source) }
             .onDisappear { playback.pause() }
             .accessibilityLabel("Rough cut")
     }

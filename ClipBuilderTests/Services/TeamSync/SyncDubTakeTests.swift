@@ -219,5 +219,15 @@ struct SyncDubTakeTests {
         #expect(try SQLiteConnection(path: b.path.path).query("SELECT text FROM dub_takes WHERE id = ?",
                                                                [.text(english.id)]).first?["text"]?.stringValue == "New wording")
         #expect(await !audioExists(b, english.audioFile))
+        // The voice B had keeps a copy of its own: going back to its words is free.
+        let kept = try await b.database.fetchDubTakeVersions(videoID: videoB)
+        #expect(kept.map(\.text) == [english.text] && kept.map(\.id) == [english.id])
+        #expect(await audioExists(b, try #require(kept.first?.audioFile)))
+        // The take deleted by a teammate takes its copies along.
+        try rawC.execute("DELETE FROM dub_takes WHERE id = ?", [.text(english.id)])
+        try await sync(c)
+        try await sync(b)
+        #expect(try await b.database.fetchDubTakeVersions(videoID: videoB).isEmpty)
+        #expect(await !audioExists(b, try #require(kept.first?.audioFile)))
     }
 }
