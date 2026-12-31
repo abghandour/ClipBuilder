@@ -1,6 +1,6 @@
 # Better dubs: words, voice and lip sync
 
-December 30, 2026. Status: parts 1, 2 and 4 built and reviewed by Neon (six rounds, the last one clean). Part 3 run December 30, 2026 (615 credits); its three ideas became switches (part 5), built and reviewed by Neon (5, 2, 0 findings). The two voice switches are not yet tried with paid voices.
+December 30, 2026. Status: parts 1, 2 and 4 built and reviewed by Neon (six rounds, the last one clean). Part 3 run December 30, 2026 (615 credits); its three ideas became switches (part 5), built and reviewed by Neon (5, 2, 0 findings). The two voice switches were tried with paid voices on December 31, 2026 (593 credits estimated, 285 charged) and the user accepted them as they are.
 
 Pictures in `/Users/abghandour/repos/ClipBuilder/build-debug/review/dub-quality-1230/`: `1-step3-words.png`, `2-step4-before.png`, `3-step4-listen.png`, `4-dub-words.png`. Neon's own step 4 is `neon-step4.png`; my first version is in `first-draft/`.
 
@@ -32,7 +32,7 @@ Pictures in `/Users/abghandour/repos/ClipBuilder/build-debug/review/dub-quality-
 
 ## 5. Only after that, if still needed
 - **Keep room sound: built December 30, 2026.** A switch under Dub (Express, full wizard, recipe editor, Builder) saved in the recipe, and per reel in Nano's step 4. Off by default, free on this Mac, heard in step 4's player. Bursts the voice removal misses (laughs, first words) are held down to the room's level.
-- **Match the conversation and Expressive voices: built December 30, 2026, never tried with paid voices.** Two switches beside it, Eleven v4 only, off by default; per reel in step 4's Delivery menu. The first sends the reel's lines around each one. For the second the AI picks tags once per line and keeps them; a line without one keeps its plain voice, and tags are never in captions. Each way of saying a line is its own kept voice, so going back is free. Builder keeps the choice of a dub but has no switch.
+- **Match the conversation and Expressive voices: built December 30, 2026.** Two switches beside it, Eleven v4 only, off by default; per reel in step 4's Delivery menu. The first sends the reel's lines around each one. For the second the AI picks tags once per line and keeps them; a line without one keeps its plain voice, and tags are never in captions. Each way of saying a line is its own kept voice, so going back is free. Builder keeps the choice of a dub but has no switch.
 - The Eleven v4 estimate stays at one credit a character: ElevenLabs lists it at the price of Multilingual v2 ($0.08 per 1,000). The test was charged half; its pricing page says plans have their own rates.
 - "Sounds like" spellings for names, set per language. Captions keep the real spelling.
 - Transcribing the finished voice to catch wrong words. Short lines and names give false alarms, so listening comes first.
