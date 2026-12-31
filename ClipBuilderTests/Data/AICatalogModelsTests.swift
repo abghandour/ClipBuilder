@@ -48,7 +48,7 @@ struct AICatalogModelsTests {
             #expect(chain.suffix(gemini.count).allSatisfy { $0.provider == "gemini" }, "\(task)")
             for (original, replacement) in zip(gemini, antigravity) {
                 let expected = original.model == "gemini-3.1-pro-preview" ? "gemini-3.1-pro-high"
-                    : ["analysis", "people"].contains(task) ? "gemini-3.8-flash-low" : "gemini-3.8-flash-medium"
+                    : ["analysis", "people", "translate"].contains(task) ? "gemini-3.8-flash-low" : "gemini-3.8-flash-medium"
                 #expect(replacement.model == expected, "\(task)")
             }
         }
