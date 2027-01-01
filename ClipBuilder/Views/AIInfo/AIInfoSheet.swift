@@ -201,7 +201,7 @@ struct AIInfoSheet: View {
                         Text(AIInfoEntry.notRecorded).foregroundStyle(.secondary)
                     }
                     if entry.output?.qualityReport != nil {
-                        Button("View quality report") { showingQuality = true }
+                        Button("What was checked") { showingQuality = true }
                     }
                     if !entry.notes.isEmpty {
                         DisclosureGroup("Result notes") {
@@ -275,8 +275,14 @@ struct AIInfoSheet: View {
             }
             .sheet(isPresented: $showingQuality) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(entry.output?.qualityReport?.summary ?? "Quality report").font(.headline)
-                    ScrollView { Text(entry.output?.qualityJSON ?? "").textSelection(.enabled) }
+                    Text("What was checked").font(.headline)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(entry.output?.qualityReport?.details ?? [], id: \.self) { Label($0, systemImage: "exclamationmark.circle").foregroundStyle(.orange) }
+                            ForEach(entry.output?.qualityReport?.checks ?? [], id: \.self) { Label($0, systemImage: "checkmark.circle") }
+                        }
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     Button("Done") { showingQuality = false }
                 }.padding().frame(width: 500, height: 450)
             }

@@ -271,7 +271,7 @@ extension WizardView {
             FieldCaption(WizardFieldHelp.branding)
             if store.activeProfile.logoPath.isEmpty,
                resolvedBranding.includeWatermark || resolvedBranding.includeOutro {
-                FormCaption("No brand logo is set. Add one in Settings → Profile to use the watermark or outro.", tone: .warning)
+                FormCaption("No brand logo is set. Add one in Settings → Brand to use the watermark or outro.", tone: .warning)
                     .formDependent()
             }
             if resolvedBranding.includeWatermark { watermarkRows }

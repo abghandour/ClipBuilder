@@ -17,6 +17,7 @@ struct RecipesView: View {
         var id: String { kind }
     }
     @State private var confirmDelete: VideoRecipe?
+    @AppStorage("recipes.showsAllSettings") private var showsAll = false
     @State private var compareID: String?
     @State private var seed = 0
     /// The pick both compared posters draw on, planned in a task, not per redraw.
@@ -238,21 +239,31 @@ struct RecipesView: View {
                 }
                 snapshotArea(recipe)
                 HStack(spacing: Theme.spaceS) {
-                    Button { use(recipe, express: true) } label: {
-                        Label("Use in Express", systemImage: WizardMode.express.systemImage).lineLimit(1).fixedSize()
+                    // Nano makes talking videos: a fight recipe starts in Express.
+                    let forNano = NanoVideoFilter.takes(recipe)
+                    Button { if forNano { store.nanoUse(recipe) } else { use(recipe, express: true) } } label: {
+                        Label(forNano ? "Use in Nano" : "Use in Express",
+                              systemImage: (forNano ? WizardMode.nano : .express).systemImage).lineLimit(1).fixedSize()
                     }
-                    Button { use(recipe, express: false) } label: {
-                        Label("Use in AI Wizard", systemImage: WizardMode.full.systemImage).lineLimit(1).fixedSize()
+                    .buttonStyle(.borderedProminent)
+                    Menu("Use In") {
+                        if forNano { Button("Express", systemImage: WizardMode.express.systemImage) { use(recipe, express: true) } }
+                        Button("Full", systemImage: WizardMode.full.systemImage) { use(recipe, express: false) }
                     }
+                    .fixedSize()
                 }
                 .controlSize(.small)
                 .disabled(store.isWizardRunning)
                 Text(recipe.shownDescription).font(.callout).fixedSize(horizontal: false, vertical: true)
-                RecipeChipsRow(chips: RecipeDescription.chips(recipe.settings))
+                whatItSets(recipe)
                 if let compare = store.videoRecipe(id: compareID), compare.id != recipe.id {
                     comparison(recipe, compare)
                 }
-                ingredients(recipe)
+                DisclosureGroup(isExpanded: $showsAll) {
+                    ingredients(recipe).padding(.top, Theme.spaceS)
+                } label: {
+                    Text("All \(RecipeFields.shownKeys(Array(RecipeFields.flattened(recipe.settings).keys)).count) settings")
+                }
             }
             .padding(Theme.spaceM)
         }
@@ -341,6 +352,18 @@ struct RecipesView: View {
         }
         .padding(Theme.spaceS)
         .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: Theme.cardRadius))
+    }
+
+    /// What the recipe sets, in the same few rows Nano shows.
+    private func whatItSets(_ recipe: VideoRecipe) -> some View {
+        let options = RecipeOptions.options(recipe.settings, profile: store.activeProfile)
+        let ending = RecipeStepPlan.Bumpers(options: options, settings: recipe.settings, library: store.bumpers).outro?.displayName
+        let column = NanoRecipeSummary.column(store.recipeRows(recipe.settings), languages: [], ending: ending, languagesNote: nil)
+        return VStack(alignment: .leading, spacing: Theme.spaceS) {
+            Text("What it sets").font(.headline)
+            NanoRecipeRows(rows: column.rows)
+            if let off = column.off { Text(off).font(.caption).foregroundStyle(.secondary) }
+        }
     }
 
     private func ingredients(_ recipe: VideoRecipe) -> some View {

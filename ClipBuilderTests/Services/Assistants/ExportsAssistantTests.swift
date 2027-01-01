@@ -92,7 +92,7 @@ struct ExportsAssistantTests {
         #expect(ExportsAssistant.newestProblem("exports.publish.newest", name: "a.mp4", published: true, publishable: true)
                 == "The newest video, a.mp4, is already on Instagram.")
         #expect(ExportsAssistant.newestProblem("exports.publish.newest", name: "a.mp4", published: false, publishable: false)?
-                    .contains("quality checks") == true)
+                    .contains("no usable file") == true)
         #expect(ExportsAssistant.newestProblem("exports.publish.newest", name: "a.mp4", published: false, publishable: true) == nil)
         #expect(ExportsAssistant.newestProblem("exports.cover.newest", name: "a.mp4", published: true, publishable: false) == nil)
     }

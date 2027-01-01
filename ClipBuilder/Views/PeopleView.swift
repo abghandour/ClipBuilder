@@ -20,6 +20,8 @@ struct PeopleView: View {
     @State private var confirmDelete: PersonRecord?
     @State private var reassignScene: SceneRecord?
     @State private var newPersonName = ""
+    /// The folded sections that were opened.
+    @State private var unfolded: Set<PeopleBucket> = []
     @State private var showGenerateSheet = false
     @State private var mergeRequest: MergeRequest?
     /// Person whose avatar picker sheet is open.
@@ -87,6 +89,8 @@ struct PeopleView: View {
         case uncategorized
         case unknown
         case hidden
+        /// People without a scene; only a section of the list, never picked.
+        case unseen
 
         var label: String {
             switch self {
@@ -95,6 +99,7 @@ struct PeopleView: View {
             case .uncategorized: "Uncategorized"
             case .unknown: "Unknown"
             case .hidden: "Hidden"
+            case .unseen: "Not in any video"
             }
         }
 
@@ -105,6 +110,7 @@ struct PeopleView: View {
             case .uncategorized: "person.crop.circle.dashed"
             case .unknown: "person.fill.questionmark"
             case .hidden: "eye.slash"
+            case .unseen: "video.slash"
             }
         }
 
@@ -125,6 +131,7 @@ struct PeopleView: View {
             visiblePeople.filter { $0.category == nil && !$0.needsConfirmation }
         case .unknown: visiblePeople.filter(\.needsConfirmation)
         case .hidden: hiddenPeople
+        case .unseen: PeopleList.split(visiblePeople) { scenes(for: $0).count }.unseen
         }
     }
 
@@ -134,9 +141,18 @@ struct PeopleView: View {
         let buckets: [PeopleBucket] = bucketFilter == .all
             ? PersonCategory.allCases.map(PeopleBucket.category) + [.uncategorized, .unknown, .hidden]
             : [bucketFilter]
-        return buckets.map { bucket in
+        var sections = buckets.map { bucket in
             (bucket: bucket, people: PersonNameMatcher.rank(people(in: bucket), query: nameQuery))
-        }.filter { !$0.people.isEmpty }
+        }
+        if bucketFilter == .all {
+            // Nobody is listed twice: who is in no video comes after the roles.
+            for index in sections.indices where sections[index].bucket != .hidden {
+                sections[index].people = PeopleList.split(sections[index].people) { scenes(for: $0).count }.seen
+            }
+            let hidden = sections.firstIndex { $0.bucket == .hidden } ?? sections.endIndex
+            sections.insert((.unseen, PersonNameMatcher.rank(people(in: .unseen), query: nameQuery)), at: hidden)
+        }
+        return sections.filter { !$0.people.isEmpty }
     }
 
     private var hasNameQuery: Bool {
@@ -274,6 +290,12 @@ struct PeopleView: View {
         .onReceive(NotificationCenter.default.publisher(for: VoiceProfiles.didChange).receive(on: RunLoop.main)) { _ in
             store.noteVoiceFingerprintsChanged()
         }
+        // The page opens on someone; the first in the list.
+        .task(id: "\(pageVisible)|\(store.profileGeneration)|\(store.scenesVersion)|\(projectPeople.isEmpty)") {
+            guard pageVisible, selectedPeople.isEmpty, store.requestedPersonID == nil,
+                  let first = listSections.first(where: { $0.bucket != .hidden && $0.bucket != .unseen })?.people.first else { return }
+            selectedPersonIDs = [first.id]
+        }
         // Another screen asked for a person (the avatar popover's Open in
         // People): select them once, then forget the request.
         .task(id: store.requestedPersonID) {
@@ -300,7 +322,7 @@ struct PeopleView: View {
                     ToolbarBubbleLabel(text: "Refresh Research", systemImage: "arrow.clockwise.circle")
                 }
                 .disabled(!canResearch)
-                .help("Search the web for the selected people's profile fields and role — or, with nothing selected, propose a role for everyone without one. You review every value before it is saved.")
+                .help("Search the web for the selected people's profile fields and role. You review every value before it is saved.")
                 Button {
                     store.saveAllAvatars()
                 } label: {
@@ -309,6 +331,16 @@ struct PeopleView: View {
                 .disabled(store.people.isEmpty || store.isSavingAvatars)
                 .help(store.isSavingAvatars ? "Saving avatars now. Progress and Stop are in the status bar."
                       : "Crop and save every person's avatar on this Mac, so faces show for files that are not here and the next Asset Sync Refresh shares them. People already saved are skipped.")
+                let withoutRole = Self.researchTargets(selected: [], visible: visiblePeople)
+                if !withoutRole.isEmpty {
+                    Button {
+                        store.researchPeople(withoutRole, reason: "refresh")
+                    } label: {
+                        ToolbarBubbleLabel(text: "Find Roles", systemImage: "person.fill.questionmark")
+                    }
+                    .disabled(!PeopleAssistant.researchAvailable(targets: withoutRole, inFlight: store.personResearchInFlight))
+                    .help("Search the web for what the \(withoutRole.count) people without a role do. You review every value before it is saved.")
+                }
                 if selectedPeople.count > 1 {
                     Button {
                         mergeRequest = MergeRequest(people: selectedPeople)
@@ -421,6 +453,18 @@ struct PeopleView: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
             .help("Find people by name — close spellings count, e.g. 'carlso' finds Carlos")
+            let same = PeopleList.groups(projectPeople.filter { !$0.hidden })
+            // Above the list: the doubles are often in a folded section.
+            if let line = PeopleList.doublesLine(same), let first = same.first {
+                HStack(spacing: Theme.spaceS) {
+                    Label(line, systemImage: "person.2.crop.square.stack").font(.caption).foregroundStyle(.orange).lineLimit(2).help(line)
+                    Spacer(minLength: 0)
+                    Button("Merge…") { mergeRequest = MergeRequest(people: first) }
+                        .controlSize(.small).lineLimit(1).fixedSize()
+                        .help("Make \(first[0].name) one person")
+                }
+                .padding(.horizontal, 12).padding(.bottom, 8)
+            }
             Divider()
             List(selection: $selectedPersonIDs) {
                 // Roles first, then the people still waiting on a confirmed
@@ -428,12 +472,24 @@ struct PeopleView: View {
                 // detections — out of the way but never deleted, so their
                 // identity keeps working.
                 ForEach(listSections, id: \.bucket) { section in
+                    let folds = bucketFilter == .all && (section.bucket == .unseen || section.bucket == .hidden) && !hasNameQuery
+                    let isOpen = unfolded.contains(section.bucket)
                     Section {
-                        ForEach(section.people) { person in
-                            personRow(person)
+                        if !folds || isOpen {
+                            ForEach(section.people) { person in
+                                personRow(person)
+                            }
                         }
                     } header: {
-                        Label(sectionTitle(section.bucket), systemImage: section.bucket.systemImage)
+                        if folds {
+                            Button { if isOpen { unfolded.remove(section.bucket) } else { unfolded.insert(section.bucket) } } label: {
+                                Label("\(sectionTitle(section.bucket)) (\(section.people.count))",
+                                      systemImage: isOpen ? "chevron.down" : "chevron.right")
+                            }
+                            .buttonStyle(.borderlessHover)
+                        } else {
+                            Label(sectionTitle(section.bucket), systemImage: section.bucket.systemImage)
+                        }
                     }
                 }
             }
@@ -472,13 +528,18 @@ struct PeopleView: View {
         case .uncategorized: "Every confirmed person has a category."
         case .unknown: "Every detected person has a confirmed name."
         case .hidden: "Right-click a person and choose Hide to tuck them away here."
+        case .unseen: "Everyone is in a video."
         }
     }
+
+    /// Who is in the list more than once, by name.
+    private var doubles: [Int64: [PersonRecord]] { PeopleList.doubles(projectPeople.filter { !$0.hidden }) }
 
     private func personRow(_ person: PersonRecord) -> some View {
         PersonRow(person: person,
                   sceneCount: scenes(for: person).count,
-                  videoCount: Set(scenes(for: person).map(\.videoID)).count)
+                  videoCount: Set(scenes(for: person).map(\.videoID)).count,
+                  merge: doubles[person.id].map { same in { mergeRequest = MergeRequest(people: same) } })
             .tag(person.id)
             .contextMenu {
                 if selectedPeople.count > 1, selectedPersonIDs.contains(person.id) {
@@ -551,7 +612,7 @@ struct PeopleView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 8) {
                             Text(person.displayName)
-                                .font(.headline)
+                                .font(.headline).lineLimit(1).help(person.displayName)
                             Picker("Category", selection: Binding(
                                 get: { person.category },
                                 set: { store.setPersonCategory(person, category: $0) })
@@ -568,9 +629,11 @@ struct PeopleView: View {
                             .fixedSize()
                             .help("File this person under a role — the list groups and filters by it")
                         }
-                        Text("VIP in \(vipVideoCount) videos")
+                        Text([vipVideoCount > 0 ? "VIP in \(vipVideoCount) video\(vipVideoCount == 1 ? "" : "s")" : nil,
+                              PeopleList.reelsLine(PeopleList.reels(store.generatedVideos, sceneIDs: Set(allScenes.map(\.id))))]
+                            .compactMap { $0 }.joined(separator: " · "))
                             .font(.caption).foregroundStyle(.secondary)
-                            .lineLimit(1).fixedSize()
+                            .lineLimit(1)
                             .task(id: "\(person.id)|\(store.videoPeopleVersion)") {
                                 vipVideoCount = 0
                                 let count = (try? await store.database?.vipVideoCount(personID: person.id)) ?? 0
@@ -589,10 +652,15 @@ struct PeopleView: View {
                                 .lineLimit(2)
                         }
                     }
-                    Spacer()
+                    Spacer(minLength: 0)
+                }
+                .padding([.horizontal, .top])
+                // A row of its own: beside the name it pushed both out of a narrow pane.
+                HStack {
                     TextField("Filter by activity (e.g. striking)", text: $searchText)
                         .textFieldStyle(.roundedBorder)
-                        .frame(width: 200)
+                        .frame(maxWidth: 260)
+                    Spacer(minLength: 0)
                     Menu(tagFilter.isEmpty ? "All tags" : tagFilter) {
                         Button("All tags") { tagFilter = "" }
                         Divider()
@@ -843,6 +911,8 @@ private struct PersonRow: View {
     let person: PersonRecord
     let sceneCount: Int
     let videoCount: Int
+    /// Opens the merge of everyone with this name; nil when there is one.
+    var merge: (() -> Void)?
 
     @State private var name = ""
 
@@ -876,7 +946,12 @@ private struct PersonRow: View {
                             .accessibilityLabel("Has a voice fingerprint")
                     }
                 }
-                if !person.descriptor.isEmpty {
+                if let merge {
+                    HStack(spacing: Theme.spaceS) {
+                        Text("In the list more than once").font(.caption).foregroundStyle(.orange).lineLimit(1)
+                        Button("Merge…", action: merge).controlSize(.small).fixedSize()
+                    }
+                } else if !person.descriptor.isEmpty {
                     Text(person.descriptor)
                         .font(.caption2)
                         .foregroundStyle(.tertiary)

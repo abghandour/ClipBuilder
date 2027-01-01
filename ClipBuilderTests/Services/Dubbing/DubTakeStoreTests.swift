@@ -66,7 +66,7 @@ struct DubTakeStoreTests {
         let id = try await temp.seedVideo()
         let payload = try await response(directory: temp.directory.url, alignment: false)
         let stub = ElevenLabsTransportStub([(200, payload)])
-        let store = DubTakeStore(settings: { ElevenLabsSettings() }, client: { stub.client() })
+        let store = DubTakeStore(settings: { ElevenLabsSettings() }, client: { stub.client() }, timing: { _, _ in nil })
         let cache = temp.directory.url.appendingPathComponent("derived")
         #expect(try await store.audio(for: line(videoID: id), database: temp.database, directory: cache) != nil)
         let partial = line(videoID: id, start: 1, end: 4)
@@ -344,27 +344,287 @@ extension DubTakeStoreTests {
         #expect(DubTakeStore.hasAudio(audio))
     }
 
+    /// A line whose voice a teammate bought and this Mac does not have.
+    private func sharedElsewhere(_ temp: TempDatabase, driveID: String? = "unavailable") async throws -> DubLine {
+        let original = line(videoID: try await temp.seedVideo())
+        let source = try #require(original.takeSource), settings = ElevenLabsSettings()
+        let key = DubTake.key(videoHash: try await temp.database.dubVideoHash(source.videoID), source: source,
+            voice: original.voice, settings: settings)
+        try await temp.database.upsertDubTake(DubTake(id: key, source: source, speakerKey: original.speakerKey, text: source.text,
+            voice: original.voice, model: settings.model, settingsHash: DubTake.settingsHash(settings),
+            audioFile: key + ".caf", alignment: nil, edited: false, driveFileID: driveID))
+        return original
+    }
+
     @Test(.enabled(if: FFmpeg.isAvailable))
-    func failedDownloadFallsBackToSynthesis() async throws {
+    func aTeammatesVoiceOutOfReachIsNeverBoughtQuietly() async throws {
+        let temp = try await TempDatabase()
+        let original = try await sharedElsewhere(temp)
+        let payload = try await response(directory: temp.directory.url)
+        let stub = ElevenLabsTransportStub([(200, payload)])
+        func store(_ answer: PaidAgain.Answer) -> DubTakeStore {
+            DubTakeStore(settings: { ElevenLabsSettings() }, client: { stub.client() },
+                         download: { _, _, _ in throw URLError(.notConnectedToInternet) }, askAgain: { _, _ in answer })
+        }
+        await #expect(throws: PaidAgain.Declined.self) {
+            _ = try await store(.stop).audio(for: original, database: temp.database, directory: temp.directory.url)
+        }
+        #expect(await stub.requests.isEmpty)
+        #expect(try await store(.buy).audio(for: original, database: temp.database, directory: temp.directory.url) != nil)
+        #expect(await stub.requests.count == 1)
+        #expect(try await temp.database.fetchDubTakes(videoID: original.takeSource!.videoID).first?.driveFileID == nil)
+    }
+
+    @Test(.enabled(if: FFmpeg.isAvailable), arguments: [true, false])
+    func aLibraryLetGoOfWhileAskingDriveAsksNobody(fails: Bool) async throws {
+        let temp = try await TempDatabase()
+        let original = try await sharedElsewhere(temp), asked = Mutex(0)
+        let voice = temp.directory.url.appendingPathComponent("voice.caf")
+        try await FFmpeg.run(["-y", "-nostdin", "-f", "lavfi", "-i", "sine=duration=4", "-c:a", "pcm_f32le", voice.path])
+        let store = DubTakeStore(settings: { ElevenLabsSettings() }, client: { throw ScriptError.invalid("nothing may be bought") },
+            download: { _, destination, database in
+                database.markLetGo()
+                if fails { throw URLError(.notConnectedToInternet) }
+                try FileManager.default.copyItem(at: voice, to: destination)
+            }, askAgain: { _, _ in asked.withLock { $0 += 1 }; return .buy })
+        await #expect(throws: CancellationError.self) {
+            _ = try await store.audio(for: original, database: temp.database, directory: temp.directory.url)
+        }
+        #expect(asked.withLock { $0 } == 0)
+        let folder = await temp.database.dubTakesDirectory
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    /// The teammate's upload ends while the question is open: Try Again sees it.
+    @Test(.enabled(if: FFmpeg.isAvailable))
+    func tryingAgainSeesAnUploadThatHasEndedSince() async throws {
+        let temp = try await TempDatabase(), database = temp.database
+        let original = try await sharedElsewhere(temp, driveID: nil)
+        let row = try #require(try await database.fetchDubTakes(videoID: original.takeSource!.videoID).first)
+        let voice = temp.directory.url.appendingPathComponent("voice.caf"), asked = Mutex(0)
+        try await FFmpeg.run(["-y", "-nostdin", "-f", "lavfi", "-i", "sine=duration=4", "-c:a", "pcm_f32le", voice.path])
+        let store = DubTakeStore(settings: { ElevenLabsSettings() }, client: { throw ScriptError.invalid("nothing may be bought") },
+            download: { id, destination, _ in
+                #expect(id == "uploaded")
+                try FileManager.default.copyItem(at: voice, to: destination)
+            }, askAgain: { _, _ in
+                guard asked.withLock({ $0 += 1; return $0 }) == 1 else { return .stop }
+                try? await database.setDubTakeDriveFile("uploaded", for: row)
+                return .tryAgain
+            }, isShared: { _ in true })
+        #expect(try await store.audio(for: original, database: database, directory: temp.directory.url) != nil)
+        #expect(asked.withLock { $0 } == 1)
+    }
+
+    /// The video goes while its voice comes down: nobody is asked, nothing is bought.
+    @Test(.enabled(if: FFmpeg.isAvailable))
+    func aVideoRemovedDuringTheDownloadBuysNothing() async throws {
+        let temp = try await TempDatabase(), database = temp.database
+        let original = try await sharedElsewhere(temp), asked = Mutex(0), id = original.takeSource!.videoID
+        let voice = temp.directory.url.appendingPathComponent("voice.caf")
+        try await FFmpeg.run(["-y", "-nostdin", "-f", "lavfi", "-i", "sine=duration=4", "-c:a", "pcm_f32le", voice.path])
+        let stub = ElevenLabsTransportStub([(200, try await response(directory: temp.directory.url))])
+        let store = DubTakeStore(settings: { ElevenLabsSettings() }, client: { stub.client() },
+            download: { _, destination, _ in
+                try FileManager.default.copyItem(at: voice, to: destination)
+                try await database.deleteVideos([id])
+            }, askAgain: { _, _ in asked.withLock { $0 += 1 }; return .buy })
+        await #expect(throws: (any Error).self) {
+            _ = try await store.audio(for: original, database: database, directory: temp.directory.url)
+        }
+        #expect(asked.withLock { $0 } == 0)
+        #expect(await stub.requests.isEmpty)
+    }
+
+    @Test func aDownloadedVoiceIsKeptOnlyForTheWordsItSays() async throws {
+        let temp = try await TempDatabase(), database = temp.database
+        let original = try await sharedElsewhere(temp)
+        let asked = try #require(try await database.fetchDubTakes(videoID: original.takeSource!.videoID).first)
+        let file = await database.dubTakesDirectory.appendingPathComponent(asked.audioFile)
+        // A sync brings a teammate's other words while the sound comes down.
+        var edited = asked
+        edited.text = "Other words."
+        edited.driveFileID = "newer"
+        try await database.upsertDubTake(edited)
+        #expect(try await !database.storeSharedDubTake(asked, sound: Data("old".utf8)))
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        let now = try #require(try await database.fetchDubTakes(videoID: original.takeSource!.videoID).first)
+        #expect(now.text == "Other words.")
+        // Reviewed meanwhile: the same sound.
+        try await database.upsertDubTake({ var reviewed = now; reviewed.edited = true; reviewed.speakerKey = "other"; return reviewed }())
+        #expect(try await database.storeSharedDubTake(now, sound: Data("new".utf8)))
+        #expect(try Data(contentsOf: file) == Data("new".utf8))
+        await database.close()
+        await #expect(throws: CancellationError.self) { _ = try await database.storeSharedDubTake(now, sound: Data("late".utf8)) }
+        #expect(try Data(contentsOf: file) == Data("new".utf8))
+    }
+
+    @Test func aTakesSoundAndRowAreSavedTogetherOrNotAtAll() async throws {
+        let temp = try await TempDatabase(), database = temp.database
+        let original = try await sharedElsewhere(temp)
+        let take = try #require(try await database.fetchDubTakes(videoID: original.takeSource!.videoID).first)
+        let file = await database.dubTakesDirectory.appendingPathComponent(take.audioFile)
+        try await database.publishDubTake(take, sound: Data("first".utf8))
+        #expect(try Data(contentsOf: file) == Data("first".utf8))
+        // The row fails: the sound there was stays.
+        var orphan = take
+        orphan.source.videoID = 999_999
+        await #expect(throws: (any Error).self) { try await database.publishDubTake(orphan, sound: Data("second".utf8)) }
+        #expect(try Data(contentsOf: file) == Data("first".utf8))
+        // Closed: the folder may belong to another library now.
+        await database.close()
+        await #expect(throws: CancellationError.self) { try await database.publishDubTake(take, sound: Data("third".utf8)) }
+        await #expect(throws: CancellationError.self) { try await database.keepDubTakeVersion(take) }
+        #expect(try Data(contentsOf: file) == Data("first".utf8))
+    }
+
+    /// The library is let go of just as the voice is being paid for: it is
+    /// saved there before the library closes.
+    @Test(.enabled(if: FFmpeg.isAvailable))
+    func aVoiceBeingPaidForLandsBeforeTheLibraryCloses() async throws {
+        let temp = try await TempDatabase(), database = temp.database
+        let id = try await temp.seedVideo(), original = line(videoID: id)
+        let stub = ElevenLabsTransportStub([(200, try await response(directory: temp.directory.url))])
+        let path = await database.path, kept = Mutex<Task<Void, Never>?>(nil)
+        let store = DubTakeStore(settings: { ElevenLabsSettings() }, client: {
+            database.markLetGo()
+            kept.withLock { $0 = Task { await database.saved(); await database.close() } }
+            return stub.client()
+        })
+        _ = try? await store.audio(for: original, database: database, directory: temp.directory.url)
+        await kept.withLock { $0 }?.value
+        #expect(await database.isClosed)
+        #expect(await stub.requests.count == 1)
+        let take = try #require(try await Database(path: path).fetchDubTakes(videoID: id).first)
+        #expect(DubTakeStore.hasAudio(await database.dubTakesDirectory.appendingPathComponent(take.audioFile)))
+    }
+
+    @Test(.enabled(if: FFmpeg.isAvailable))
+    func tryingAgainBringsTheTeammatesVoiceForFree() async throws {
+        let temp = try await TempDatabase()
+        let original = try await sharedElsewhere(temp)
+        let voice = temp.directory.url.appendingPathComponent("voice.caf")
+        try await FFmpeg.run(["-y", "-nostdin", "-f", "lavfi", "-i", "sine=duration=4", "-c:a", "pcm_f32le", voice.path])
+        let tries = Mutex(0), asked = Mutex(0)
+        let store = DubTakeStore(settings: { ElevenLabsSettings() }, client: { throw ScriptError.invalid("nothing may be bought") },
+            download: { _, destination, _ in
+                if tries.withLock({ $0 += 1; return $0 }) == 1 { throw URLError(.notConnectedToInternet) }
+                try FileManager.default.copyItem(at: voice, to: destination)
+            }, askAgain: { _, _ in asked.withLock { $0 += 1 }; return .tryAgain })
+        #expect(try await store.audio(for: original, database: temp.database, directory: temp.directory.url) != nil)
+        #expect(asked.withLock { $0 } == 1)
+    }
+
+    @Test(.enabled(if: FFmpeg.isAvailable))
+    func aVoiceNotUploadedYetAsksInATeamOnly() async throws {
+        for shared in [true, false] {
+            let temp = try await TempDatabase()
+            let original = try await sharedElsewhere(temp, driveID: nil)
+            let payload = try await response(directory: temp.directory.url)
+            let stub = ElevenLabsTransportStub([(200, payload)]), asked = Mutex(0)
+            let store = DubTakeStore(settings: { ElevenLabsSettings() }, client: { stub.client() },
+                askAgain: { _, _ in asked.withLock { $0 += 1 }; return .buy }, isShared: { _ in shared })
+            #expect(try await store.audio(for: original, database: temp.database, directory: temp.directory.url) != nil)
+            #expect(asked.withLock { $0 } == (shared ? 1 : 0))
+        }
+    }
+
+    @Test(.enabled(if: FFmpeg.isAvailable))
+    func stoppingKeepsTheVoiceThatWasPaidFor() async throws {
+        let temp = try await TempDatabase()
+        let id = try await temp.seedVideo(), original = line(videoID: id)
+        let payload = try await response(directory: temp.directory.url)
+        let stub = ElevenLabsTransportStub([(200, payload)])
+        let job = Mutex<Task<Void, Error>?>(nil)
+        let store = DubTakeStore(settings: { ElevenLabsSettings() }, client: {
+            // Stop, just as the request leaves.
+            job.withLock { $0?.cancel() }
+            return stub.client()
+        })
+        let gate = AsyncStream<Void>.makeStream()
+        let task = Task {
+            for await _ in gate.stream { break }
+            _ = try await store.audio(for: original, database: temp.database, directory: temp.directory.url)
+        }
+        job.withLock { $0 = task }
+        gate.continuation.yield()
+        _ = try? await task.value
+        #expect(await stub.requests.count == 1)
+        let take = try #require(try await temp.database.fetchDubTakes(videoID: id).first)
+        #expect(DubTakeStore.hasAudio(await temp.database.dubTakesDirectory.appendingPathComponent(take.audioFile)))
+    }
+
+    @Test(.enabled(if: FFmpeg.isAvailable))
+    func thisMacTimesTheWordsElevenLabsDidNot() async throws {
         let temp = try await TempDatabase()
         let id = try await temp.seedVideo()
-        let original = line(videoID: id)
-        let source = try #require(original.takeSource)
-        let settings = ElevenLabsSettings()
-        let key = DubTake.key(videoHash: try await temp.database.dubVideoHash(id), source: source,
-            voice: original.voice, settings: settings)
-        let take = DubTake(id: key, source: source, speakerKey: original.speakerKey, text: source.text,
-            voice: original.voice, model: settings.model, settingsHash: DubTake.settingsHash(settings),
-            audioFile: key + ".caf", alignment: nil, edited: false, driveFileID: "unavailable")
-        try await temp.database.upsertDubTake(take)
-        let stub = ElevenLabsTransportStub([(200, try await response(directory: temp.directory.url))])
-        let takes = DubTakeStore(settings: { settings }, client: { stub.client() }, download: { _, _, _ in
-            throw URLError(.notConnectedToInternet)
-        })
-        let result = try await takes.audio(for: original, database: temp.database, directory: temp.directory.url)
-        #expect(result != nil)
+        let payload = try await response(directory: temp.directory.url, alignment: false)
+        let stub = ElevenLabsTransportStub([(200, payload)])
+        let clock = DubTakeAlignment(characters: "one two three four".map(String.init),
+            starts: (0..<18).map { Double($0) * 0.2 }, ends: (1...18).map { Double($0) * 0.2 })
+        let store = DubTakeStore(settings: { ElevenLabsSettings() }, client: { stub.client() }, timing: { _, _ in clock })
+        let cache = temp.directory.url.appendingPathComponent("derived")
+        #expect(try await store.audio(for: line(videoID: id, start: 1, end: 4), database: temp.database, directory: cache) != nil)
+        #expect(try await store.audio(for: line(videoID: id, start: 0, end: 2), database: temp.database, directory: cache) != nil)
         #expect(await stub.requests.count == 1)
-        #expect(try await temp.database.fetchDubTakes(videoID: id).first?.driveFileID == nil)
+    }
+
+    @Test(.enabled(if: FFmpeg.isAvailable))
+    func theWordsTravelWithoutAClockToo() async throws {
+        let temp = try await TempDatabase()
+        let id = try await temp.seedVideo()
+        let payload = try await response(directory: temp.directory.url, alignment: false)
+        let stub = ElevenLabsTransportStub([(200, payload)])
+        let store = DubTakeStore(settings: { ElevenLabsSettings() }, client: { stub.client() }, timing: { _, _ in nil })
+        #expect(try await store.audio(for: line(videoID: id), database: temp.database, directory: temp.directory.url) != nil)
+        #expect(try await temp.database.fetchDubTakes(videoID: id).first?.alignment?.words != nil)
+    }
+
+    @Test func stopAtTheLimitQuestionBuysNothing() async throws {
+        let temp = try await TempDatabase()
+        let original = line(videoID: try await temp.seedVideo())
+        let stub = ElevenLabsTransportStub([(200, Data())])
+        let store = DubTakeStore(settings: { ElevenLabsSettings() }, client: { stub.client() })
+        let job = Mutex<Task<Void, Error>?>(nil), gate = AsyncStream<Void>.makeStream()
+        let task = Task {
+            for await _ in gate.stream { break }
+            try await PaidLimits.$saved.withValue({ PaidLimits(credits: 1) }) {
+                try await PaidLimits.$ask.withValue({ _, _ in
+                    // Stopped while asked, and answered yes after.
+                    job.withLock { $0?.cancel() }
+                    return .buy
+                }) { _ = try await store.audio(for: original, database: temp.database, directory: temp.directory.url) }
+            }
+        }
+        job.withLock { $0 = task }
+        gate.continuation.yield()
+        await #expect(throws: (any Error).self) { try await task.value }
+        #expect(await stub.requests.isEmpty)
+    }
+
+    @Test(.enabled(if: FFmpeg.isAvailable))
+    func theWordsTravelWithTheVoiceToATeammate() async throws {
+        let mine = try await TempDatabase()
+        var original = line(videoID: try await mine.seedVideo())
+        let key = try #require(DubLineEdits.key(original))
+        let edit = DubLineEdits.Edit(text: original.text, base: "a translation")
+        try DubLineEdits.save([key: edit], file: DubLineEdits.file(database: mine.database.path))
+        original.wordsEdit = edit.text
+        let payload = try await response(directory: mine.directory.url)
+        let stub = ElevenLabsTransportStub([(200, payload)])
+        let store = DubTakeStore(settings: { ElevenLabsSettings() }, client: { stub.client() })
+        _ = try await store.audio(for: original, database: mine.database, directory: mine.directory.url)
+        var take = try #require(try await mine.database.fetchDubTakes(videoID: original.takeSource!.videoID).first)
+        #expect(take.alignment?.words?.edit == edit)
+        // The other Mac knows the recording by another number.
+        let theirs = try await TempDatabase()
+        _ = try await theirs.seedVideo()
+        let other = try await theirs.seedVideo()
+        take.source.videoID = other
+        try await theirs.database.upsertDubTake(take)
+        await DubSharedWords.bringIn(videoIDs: [other], database: theirs.database)
+        let received = DubLineEdits.load(DubLineEdits.file(database: theirs.database.path))
+        #expect(received == [try #require(DubSharedWords.withVideo(take.alignment!.words!.key, other)): edit])
     }
 
     @Test func draftAudioDoesNotMakeTheApplyEstimateFree() async throws {

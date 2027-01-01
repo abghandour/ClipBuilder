@@ -11,6 +11,11 @@ nonisolated struct LipSyncPending: Codable, Equatable, Sendable {
     /// order its keys differently after a relaunch, or differ after an update.
     var body: Data
     var created: Date
+    /// Why the video it brought could not be used. It was paid for, so a new
+    /// request waits for a yes. Optional: older files have none.
+    var rejected: String? = nil
+    /// Counted in Settings › Paid Services: collecting it again costs nothing.
+    var billed: Bool? = nil
 
     /// Sync Labs keeps a key for seven days.
     static let lifetime: TimeInterval = 6 * 24 * 3600

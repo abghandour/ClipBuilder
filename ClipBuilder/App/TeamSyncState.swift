@@ -134,7 +134,10 @@ final class TeamSyncState {
     /// (`AppStore.removeSameLanguageTranslations`).
     var cycleInFlight: Bool { syncing || attaching || automaticCycle != nil || replacingProfile }
     private var profileReplacements = 0
-    var replacingProfile: Bool { profileReplacements > 0 }
+    /// An import replaces the profile, or its library is being replaced or deleted.
+    var replacingProfile: Bool { profileReplacements > 0 || (store?.closingLibrary).map { $0 == store?.activeProfile.profileName } == true }
+    /// A sync, join, leave or import that a library must not be replaced under.
+    var usesLibrary: Bool { syncing || attaching || automaticCycle != nil || leaving || profileReplacements > 0 }
     var titlebarMode: TeamSyncTitlebarMode {
         TeamSyncTitlebarMode.current(configured: !(store?.settings.teamSyncKey.isEmpty ?? true),
                                      attached: attached, signedIn: signedIn, joinPromptsHidden: joinPromptsHidden)
@@ -569,6 +572,24 @@ final class TeamSyncState {
         await coordinator.cancelAndWait()
     }
 
+    /// Before the library's files are replaced: nothing syncs by itself any
+    /// more. Opening the library again starts it anew.
+    func endAutomaticSync() async {
+        generation += 1
+        let mine = generation
+        syncRequested = false
+        automaticCycle?.cancel()
+        stopCadence()
+        await cadenceWork?.value
+        // Another profile opened meanwhile: what runs now is its own.
+        guard generation == mine else { return }
+        await automaticCycle?.value
+        guard generation == mine else { return }
+        await store?.jobs.cancelAndWait(kind: .teamSync)
+        guard generation == mine else { return }
+        await coordinator.cancelAndWait()
+    }
+
     func finishProfileReplacement() {
         profileReplacements -= 1
     }
@@ -592,7 +613,7 @@ final class TeamSyncState {
             defer { if self.cycleToken == token { self.automaticCycle = nil } }
             guard self.generation == captured, let store = self.store, let db = store.database else { return }
             let backlog = (try? await db.initialSyncPending()) ?? false
-            guard self.generation == captured, !self.paused, !self.attaching else { return }
+            guard self.generation == captured, !self.paused, !self.attaching, !self.replacingProfile else { return }
             self.attaching = true
             store.jobs.start(.teamSync, title: backlog ? "Upload and merge team footage" : "Team sync",
                              project: nil, profileGeneration: store.profileGeneration,

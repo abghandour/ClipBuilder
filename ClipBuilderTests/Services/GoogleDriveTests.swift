@@ -277,7 +277,7 @@ struct GoogleDriveTests {
                 if request.url?.path == "/token" { return (Self.token, 200, [:]) }
                 return (Data(body.utf8), status, [:])
             }
-            let client = GoogleDriveClient(auth: try auth(transport), profile: profile, transport: transport)
+            let client = GoogleDriveClient(auth: try auth(transport), profile: profile, transport: transport, pause: { _ in })
             await #expect(throws: expected) { try await client.metadata(id: "missing") }
         }
     }

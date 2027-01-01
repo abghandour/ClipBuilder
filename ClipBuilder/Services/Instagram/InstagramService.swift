@@ -324,7 +324,7 @@ actor InstagramService {
     }
 
     /// Publish a rendered video to the connected account as a Reel. Graph
-    /// API only — needs Settings → Instagram connected with a token carrying
+    /// API only — needs Settings → Accounts connected with a token carrying
     /// instagram_content_publish.
     func publishReel(file: URL, caption: String, shareToFeed: Bool, coverTime: Double? = nil,
                      account username: String, settings: InstagramSettings,
@@ -334,7 +334,7 @@ actor InstagramService {
         }
         guard let provider = await graphProvider(for: username, settings: settings, log: log) else {
             throw InstagramError.fetchFailed(
-                "The Instagram access token is missing from the Keychain — reconnect in Settings → Instagram")
+                "The Instagram access token is missing from the Keychain — reconnect in Settings → Accounts")
         }
         let mediaLease = try await DriveMediaResolver.shared.acquire(file)
         defer { withExtendedLifetime(mediaLease) {} }

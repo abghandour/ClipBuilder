@@ -20,6 +20,10 @@ struct AnalyzeView: View {
     /// Bumped when a layout written while the table is up is dropped, so
     /// the table is built again from its declared widths.
     @State private var columnLayoutToken = 0
+    @State private var search = ""
+    @State private var filter = SourcesList.Filter.all
+    /// Also list the files that are neither on this Mac nor in Drive.
+    @State private var showsUnreachable = false
     /// Projects each source belongs to, for the inspector's Projects row.
     @State private var projectNames: [Int64: [String]] = [:]
     @State private var projectNamesVersion = 0
@@ -198,8 +202,14 @@ struct AnalyzeView: View {
             LanguageReadinessBanner()
             HSplitView {
                 VStack(spacing: 0) {
+                    findBar
                     table
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay {
+                            if !store.videos.isEmpty, tableSummary.videos.isEmpty {
+                                ContentUnavailableView("No matching video", systemImage: "magnifyingglass")
+                            }
+                        }
                     if store.analysisStepBatch != nil || !allMissingSteps.isEmpty {
                         Divider()
                         missingStepsFooter
@@ -900,6 +910,8 @@ struct AnalyzeView: View {
         var runsVersion: Int
         var scenesVersion: Int
         var peopleVersion: Int
+        /// Empty until something is searched: names are read only for that.
+        var peopleNames: [String: String]
         var transcriptCountsVersion: Int
         var passes: [AnalysisPassRecord]
         var unfinishedVideoIDs: Set<Int64>
@@ -907,6 +919,9 @@ struct AnalyzeView: View {
         var projectNamesVersion: Int
         var isHomeProject: Bool
         var previewsVersion: Int
+        var search: String
+        var filter: SourcesList.Filter
+        var showsUnreachable: Bool
     }
 
     private struct TableSummary {
@@ -927,11 +942,17 @@ struct AnalyzeView: View {
         let key = TableKey(storeID: ObjectIdentifier(store),
                            videosVersion: store.videosVersion, runsVersion: store.analysisRunsVersion,
                            scenesVersion: store.scenesVersion, peopleVersion: store.videoPeopleVersion,
+                           peopleNames: search.isEmpty ? [:] : peopleNames,
                            transcriptCountsVersion: store.transcriptCountsVersion,
                            passes: store.analysisPasses, unfinishedVideoIDs: Set(store.analysisCheckpoints.keys),
                            sortOrder: sortOrder, projectNamesVersion: projectNamesVersion, isHomeProject: store.isHomeProject,
-                           previewsVersion: store.analysisPreviewsVersion)
+                           previewsVersion: store.analysisPreviewsVersion,
+                           search: search, filter: filter, showsUnreachable: showsUnreachable)
         return tableMemo(key) { computeTableSummary() }
+    }
+
+    private var peopleNames: [String: String] {
+        Dictionary(store.people.map { ($0.tag, $0.displayName) }, uniquingKeysWith: { first, _ in first })
     }
 
     private func computeTableSummary() -> TableSummary {
@@ -963,7 +984,14 @@ struct AnalyzeView: View {
         }
         // A source that is neither on this Mac nor on Drive has nothing to
         // show or download, so the table leaves it out.
-        let rows = store.videos.filter(\.isReachable).map { SourceRow(video: $0) }
+        let known = search.isEmpty ? [:] : peopleNames
+        let names = store.analysisRuns.reduce(into: [Int64: Set<String>]()) { result, run in
+            if let tags = personTagsByRun[run.id] { result[run.videoID, default: []].formUnion(tags) }
+        }.mapValues { SourcesList.names($0, people: known) }
+        let rows = store.videos.filter {
+            (showsUnreachable || $0.isReachable) && filter.takes($0)
+                && SourcesList.matches($0, people: names[$0.id] ?? [], search: search)
+        }.map { SourceRow(video: $0) }
         return TableSummary(videos: rows.sorted(using: sortOrder), sceneCounts: sceneCounts,
                             batchCounts: batchCounts, transcriptCounts: transcriptCounts,
                             peopleCounts: peopleCounts, qaCounts: store.sceneIndex.qaCountsByVideo,
@@ -1098,6 +1126,46 @@ struct AnalyzeView: View {
         }
     }
 
+    private var findBar: some View {
+        let reachable = store.videos.filter(\.isReachable)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: Theme.spaceS) {
+                FindField(prompt: "Find a file or person", text: $search)
+                Picker("Show", selection: $filter) {
+                    ForEach(SourcesList.Filter.allCases, id: \.self) { item in
+                        Text("\(item.title) \(reachable.count(where: item.takes))").tag(item)
+                    }
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                Spacer(minLength: 0)
+            }
+            if let line = SourcesList.hiddenLine(store.videos.count - reachable.count) {
+                HStack(spacing: 4) {
+                    Text(line).foregroundStyle(.secondary).lineLimit(1)
+                    Button(showsUnreachable ? "Hide Them" : "Show Them") { showsUnreachable.toggle() }
+                        .buttonStyle(.link).lineLimit(1).fixedSize()
+                }
+                .font(.caption)
+            }
+        }
+        .padding(.horizontal, Theme.spaceM).padding(.vertical, Theme.spaceS)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The chips of a row, or their few words where the column is narrow.
+    private func statusSummary(_ video: VideoRecord, _ chips: [AnalysisStepPresentation.Chip], _ summary: TableSummary) -> some View {
+        let status = SourcesList.status(type: video.type, chips: chips, sceneCount: summary.sceneCounts[video.id] ?? 0)
+        return HStack(spacing: 4) {
+            switch status.tone {
+            case .working: ProgressView().controlSize(.mini)
+            case .ready: Image(systemName: "checkmark").foregroundStyle(.green).accessibilityHidden(true)
+            case .attention: EmptyView()
+            }
+            Text(status.text).foregroundStyle(status.tone == .attention ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)).lineLimit(1)
+        }
+        .help(chips.map(\.help).joined(separator: "\n"))
+    }
+
     private func dropAbsurdColumnLayout() {
         let sanitized = SourcesTableColumns.sanitized(columnCustomization)
         // The live NSTableView keeps the widths it laid out, and resetting
@@ -1188,6 +1256,8 @@ struct AnalyzeView: View {
                 // Batch picker, then one chip per step the type expects
                 // (count when done, click to run when missing or outdated),
                 // then the states the chips cannot act on.
+                let chips = AnalysisStepPresentation.chips(chipInputs(video: video, summary: summary))
+                ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) {
                     AnalysisBatchControl(store: store, video: video, compact: true,
                                          compactColor: batches > 0 ? .green : .secondary,
@@ -1197,15 +1267,17 @@ struct AnalyzeView: View {
                                          onDelete: startBatchDeletion)
                     .frame(width: 58, alignment: .leading)
                     AnalysisStepChips(store: store, video: video,
-                                      chips: AnalysisStepPresentation.chips(chipInputs(video: video, summary: summary)),
+                                      chips: chips,
                                       missing: missingStepsOfEveryFile[video.id] ?? [],
                                       run: { runSteps($0, video: video) })
                     coverageControl(video: video, report: summary.coverage[video.id])
                 }
                 .lineLimit(1)
                 .fixedSize()
+                statusSummary(video, chips, summary)
+                }
             }
-            .width(min: 420, ideal: 480)
+            .width(min: 130, ideal: 190)
             .customizationID("status")
         }
         .id(columnLayoutToken)

@@ -1,4 +1,6 @@
+import Darwin
 import Foundation
+import Synchronization
 
 nonisolated struct ProcessResult: Sendable {
     var stdout: Data
@@ -151,6 +153,8 @@ nonisolated enum ProcessRunner {
                         continuation.resume(throwing: CancellationError())
                         return
                     }
+                    live.withLock { $0[ObjectIdentifier(process)] = process }
+                    defer { _ = live.withLock { $0.removeValue(forKey: ObjectIdentifier(process)) } }
                     do {
                         try process.run()
                     } catch {
@@ -328,10 +332,58 @@ nonisolated enum ProcessRunner {
     /// SIGTERM with a SIGKILL escalation if it's ignored (ffmpeg mid-encode).
     private static func terminate(_ process: Process) {
         guard process.isRunning else { return }
+        // An AI tool starts helpers of its own, which outlive it: they are
+        // told first, while it still says which are its.
+        let helpers = descendants(of: process.processIdentifier)
         process.terminate()
+        helpers.forEach { kill($0.pid, SIGTERM) }
         DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            for helper in helpers where startTime(helper.pid) == helper.started { kill(helper.pid, SIGKILL) }
         }
+    }
+
+    /// A process by its number and start: numbers are used again.
+    struct Helper: Equatable, Sendable {
+        var pid: pid_t
+        var started: UInt64
+    }
+
+    static func startTime(_ pid: pid_t) -> UInt64? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+    }
+
+    static func descendants(of pid: pid_t) -> [Helper] {
+        var found: [Helper] = [], waiting = [pid]
+        while let parent = waiting.popLast(), found.count < 500 {
+            var children = [pid_t](repeating: 0, count: 256)
+            let count = Int(proc_listchildpids(parent, &children, Int32(children.count * MemoryLayout<pid_t>.size)))
+            for child in children.prefix(max(0, min(count, children.count))) where child > 0 && !found.contains(where: { $0.pid == child }) {
+                guard let started = startTime(child) else { continue }
+                found.append(.init(pid: child, started: started))
+                waiting.append(child)
+            }
+        }
+        return found
+    }
+
+    private static let live = Mutex<[ObjectIdentifier: Process]>([:])
+
+    /// The app is closing: every tool it started ends now, its helpers too.
+    static func endAll(wait: TimeInterval = 1.5) {
+        let processes = live.withLock { Array($0.values) }.filter(\.isRunning)
+        guard !processes.isEmpty else { return }
+        // Asked for first: once a tool is gone nothing says which were its helpers.
+        let helpers = processes.flatMap { descendants(of: $0.processIdentifier) }
+        func alive() -> [Helper] { helpers.filter { startTime($0.pid) == $0.started } }
+        processes.forEach(terminate)
+        let deadline = Date() + wait
+        while Date() < deadline, processes.contains(where: \.isRunning) || !alive().isEmpty { usleep(50_000) }
+        for process in processes where process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        for helper in alive() { kill(helper.pid, SIGKILL) }
     }
 
     /// Where the app puts tools it installs itself (the static ffmpeg

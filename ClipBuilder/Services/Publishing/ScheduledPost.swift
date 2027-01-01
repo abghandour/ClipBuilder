@@ -154,7 +154,7 @@ nonisolated enum PublishRules {
     static func tokenProblem(_ connection: InstagramConnection, dueAt: Date) -> String? {
         guard connection.tokenFlavor != InstagramTokenFlavor.instagram.rawValue,
               let expires = connection.tokenExpiresAt, expires <= dueAt else { return nil }
-        return "The connection to @\(connection.username) expires before then. Reconnect it in Settings → Instagram."
+        return "The connection to @\(connection.username) expires before then. Reconnect it in Settings → Accounts."
     }
 
     /// The next time a "best time" slot comes round (1 = Monday, local time).

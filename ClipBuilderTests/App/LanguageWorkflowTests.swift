@@ -47,7 +47,7 @@ struct LanguageWorkflowTests {
         #expect(!store.isPipelineRunning)
         #expect(store.pipelineStage == "stopped")
         #expect(store.pipelineDone.isEmpty)
-        #expect(store.currentError?.details.contains("recognizer") == true)
+        #expect(store.currentError?.details.contains("transcribe") == true)
         #expect(store.transcriptionLanguage(for: video) == "pt-BR")
         #expect(try await temp.database.fetchTranscripts(videoID: video.id).isEmpty)
     }
@@ -57,7 +57,7 @@ struct LanguageWorkflowTests {
         let (store, video) = try await fixture(temp)
         store.transcribe(video: video)
         await store.transcriptionTasks[video.id]?.value
-        #expect(store.currentError?.details.contains("recognizer") == true)
+        #expect(store.currentError?.details.contains("transcribe") == true)
         #expect(store.transcribingVideoIDs.isEmpty)
         #expect(try await temp.database.fetchTranscripts(videoID: video.id).isEmpty)
     }
@@ -81,7 +81,7 @@ struct LanguageWorkflowTests {
         let (store, video) = try await fixture(temp)
         store.runMissingAnalysisSteps([video.id: [.transcript, .people]], videos: [video], syncWhenDone: false)
         for _ in 0..<100 where store.currentError == nil { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(store.currentError?.details.contains("recognizer") == true)
+        #expect(store.currentError?.details.contains("transcribe") == true)
         #expect(store.analysisStepBatch == nil)
         #expect(!store.isDetectingPeople)
         #expect(store.transcribingVideoIDs.isEmpty)

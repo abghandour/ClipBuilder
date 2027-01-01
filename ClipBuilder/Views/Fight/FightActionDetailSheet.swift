@@ -4,6 +4,7 @@ struct FightActionDetailSheet: View {
     let video: VideoRecord
     /// Shown as the Fight tab of File Details: no title or Done of its own.
     var embedded = false
+    @Environment(\.openSettings) private var openSettings
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var playback = FightActionPlayback()
@@ -65,8 +66,8 @@ struct FightActionDetailSheet: View {
                         .help(result)
                     Spacer()
                     Button("AI Lessons", systemImage: "graduationcap") {
-                        store.selectSection(.learned)
-                        dismiss()
+                        UserDefaults.standard.set("lessons", forKey: "settings.selectedTab")
+                        openSettings()
                     }.lineLimit(1).fixedSize()
                 }.fixedSize(horizontal: false, vertical: true)
             }

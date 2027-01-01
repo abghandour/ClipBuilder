@@ -880,11 +880,11 @@ actor Analyzer {
     private func coarseMapPass(url: URL, windows: [(start: Double, end: Double)], domain: String,
                                tags: [String: [String]], allTags: Set<String>, instructions: String,
                                provider: String?, model: String?,
-                               done: [AnalysisCheckpoint.WindowResult] = [],
-                               onWindow: (@Sendable (WindowMap) async -> Void)? = nil,
+                               recorder: AnalysisCheckpointRecorder<AnalysisCheckpoint.VisualState>,
                                log: @escaping @Sendable (String) -> Void,
                                progress: @escaping @Sendable (Double, String) -> Void) async throws -> [WindowMap] {
-        try await BoundedConcurrency.map(windows, limit: SmartSampling.coarseConcurrency) { index, window in
+        let done = await recorder.state.coarse
+        return try await BoundedConcurrency.map(windows, limit: SmartSampling.coarseConcurrency) { index, window in
             try Task.checkCancellation()
             // Mapped before the run stopped: the saved answer stands.
             if let saved = done.first(where: { $0.window.matches(window) }) {
@@ -902,7 +902,8 @@ actor Analyzer {
                 let map = Self.parseWindowMap(response.text, window: window, allTags: allTags)
                 log(String(format: "Smart Sampling: %.0f–%.0fs mapped — activity %.0f, %d tag(s)",
                            window.start, window.end, map.activity, map.tags.count))
-                await onWindow?(map)
+                let result = map.checkpointResult
+                await recorder.record { $0.coarse.append(result) }
                 return map
             } catch is CancellationError {
                 throw CancellationError()
@@ -911,6 +912,9 @@ actor Analyzer {
                            error.localizedDescription))
                 return WindowMap(window: window)
             } catch {
+                if await self.leavesOut(window, after: error, provider: provider, model: model, recorder: recorder, log: log) {
+                    return WindowMap(window: window)
+                }
                 // The provider itself is the problem (unreachable, signed
                 // out, out of quota): stop with the checkpoint intact
                 // rather than finish with silent holes in the map.
@@ -927,9 +931,52 @@ actor Analyzer {
     /// resume from its checkpoint.
     nonisolated static func isSkippableWindowError(_ error: Error) -> Bool {
         switch error as? AIError {
-        case .emptyResponse, .providerFailed, .unusableResponse, .promptTooLong: true
+        case .emptyResponse, .unusableResponse, .promptTooLong: true
         default: false
         }
+    }
+
+    /// What to do about a window whose call failed for the provider's own
+    /// reason. The first time, always stop: the run resumes there. A window
+    /// that fails again while the provider answers everything else (a refused
+    /// picture, say) would stop every resume, so it alone is left out, and
+    /// the finished run says so.
+    nonisolated static func leavesOutWindow(_ error: Error, failedBefore: Bool, providerAnswers: Bool) -> Bool {
+        if isSkippableWindowError(error) { return true }
+        switch error as? AIError {
+        case .quotaExhausted, .notAuthenticated, .notConfigured: return false
+        default: return failedBefore && providerAnswers
+        }
+    }
+
+    /// Notes a failed window in the checkpoint and answers whether the run
+    /// goes on without it.
+    private func leavesOut(_ window: (start: Double, end: Double), after error: Error, provider: String?, model: String?,
+                           recorder: AnalysisCheckpointRecorder<AnalysisCheckpoint.VisualState>,
+                           log: @escaping @Sendable (String) -> Void) async -> Bool {
+        let range = AnalysisCheckpoint.Range(window)
+        // Another window already stopped the run: this one only died with it.
+        guard !Task.isCancelled else { return false }
+        let before = await recorder.state.failed?.contains(range) == true
+        let answers = before ? await providerAnswers(provider: provider, model: model) : false
+        guard !Task.isCancelled else { return false }
+        let leaves = Self.leavesOutWindow(error, failedBefore: before, providerAnswers: answers)
+        await recorder.record { state in
+            if leaves { state.leftOut = (state.leftOut ?? []) + [range] }
+            else if !before { state.failed = (state.failed ?? []) + [range] }
+        }
+        if leaves {
+            log(String(format: "%.0f–%.0fs failed twice while the AI answers everything else. Left out: %@",
+                       window.start, window.end, error.localizedDescription))
+        }
+        return leaves
+    }
+
+    /// One short question to the same provider, asked only about a window
+    /// that already stopped an earlier run.
+    private func providerAnswers(provider: String?, model: String?) async -> Bool {
+        (try? await ai.call(prompt: "Reply with the single word: ready", task: .analysis, model: model,
+                            provider: provider, timeout: 90)) != nil
     }
 
     // MARK: - People-only pass
@@ -2297,11 +2344,7 @@ actor Analyzer {
             let maps = try await coarseMapPass(url: video.url, windows: coarse, domain: domain, tags: tags,
                                                allTags: allTags, instructions: instructions,
                                                provider: provider, model: model,
-                                               done: doneCoarse,
-                                               onWindow: { map in
-                                                   let result = map.checkpointResult
-                                                   await recorder.record { $0.coarse.append(result) }
-                                               },
+                                               recorder: recorder,
                                                log: log, progress: progress)
             let before = cleanTags.values.reduce(0) { $0 + $1.count }
             for map in maps {
@@ -2387,6 +2430,9 @@ actor Analyzer {
                                window.start, window.end))
                     return ([:], [])
                 } catch {
+                    if await self.leavesOut(window, after: error, provider: provider, model: model, recorder: recorder, log: log) {
+                        return ([:], [])
+                    }
                     log(String(format: "Breakdown of %.1f–%.1fs failed — %@. Stopping here; Analyze again to resume.",
                                window.start, window.end, error.localizedDescription))
                     throw error

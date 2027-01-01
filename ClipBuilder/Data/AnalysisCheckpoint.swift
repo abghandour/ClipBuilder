@@ -15,6 +15,13 @@ nonisolated struct AnalysisCheckpoint: Codable, Sendable, Equatable {
     var runName: String
     /// The last stage the run reported ("mapping section 12 of 30").
     var stage: String = ""
+    /// "tagging · 0:05" and "tagging · 0:10" are one stage: the clock after
+    /// the dot is no reason to write the checkpoint again.
+    static func isNewStage(_ stage: String, after last: String?) -> Bool {
+        func name(_ stage: String) -> Substring { stage.components(separatedBy: " · ").first.map { $0[...] } ?? "" }
+        return last.map { name($0) != name(stage) } ?? true
+    }
+
     /// The last per-video progress fraction reported.
     var fraction: Double = 0
     /// What stopped the run, for the resume prompt; nil for a plain Stop.
@@ -36,6 +43,28 @@ nonisolated struct AnalysisCheckpoint: Codable, Sendable, Equatable {
     var peoplePassDone: Bool?
     var transcriptDone = false
     var fightScoringDone = false
+    /// Parts of the video the finished run could not look at. Optional so
+    /// older checkpoints still decode.
+    var leftOut: [Range]?
+
+    /// The batch is saved: drop the phase results, keep what was left out.
+    mutating func dropPhaseResults() {
+        leftOut = visual?.leftOut ?? leftOut
+        visual = nil
+    }
+
+    /// "0:00–5:00 and 10:00–15:00 could not be analyzed", nil when all was.
+    static func leftOutNote(_ ranges: [Range]?) -> String? {
+        let parts = Set((ranges ?? []).map { "\(clock($0.start))–\(clock($0.end))" })
+        guard !parts.isEmpty else { return nil }
+        let ordered = (ranges ?? []).sorted { $0.start < $1.start }.map { "\(clock($0.start))–\(clock($0.end))" }
+        var seen = Set<String>()
+        return "\(ordered.filter { seen.insert($0).inserted }.formatted(.list(type: .and))) could not be analyzed"
+    }
+
+    private static func clock(_ seconds: Double) -> String {
+        String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60)
+    }
 
     var percent: Int { Int((fraction * 100).rounded()) }
 
@@ -128,6 +157,11 @@ nonisolated struct AnalysisCheckpoint: Codable, Sendable, Equatable {
         var wide: Wide?
         var coarse: [WindowResult] = []
         var dense: [WindowResult] = []
+        /// Windows whose call failed and stopped a run: failing again while
+        /// the provider answers other questions leaves them out.
+        var failed: [Range]?
+        /// Windows the run goes on without, for the finished notice.
+        var leftOut: [Range]?
 
         func coarseResult(for window: (start: Double, end: Double)) -> WindowResult? {
             coarse.first { $0.window.matches(window) }

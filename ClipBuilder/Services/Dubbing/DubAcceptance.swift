@@ -29,15 +29,13 @@ nonisolated enum DubAcceptance {
         !lines.isEmpty && lines.allSatisfy { line in key(line).map(accepted.contains) ?? false }
     }
 
-    /// Beside the profile's database, local to this Mac.
+    /// In the library's own folder, local to this Mac.
     static func file(database: URL) -> URL {
-        database.deletingLastPathComponent().appendingPathComponent("dub_accepted.json")
+        LibraryFiles.url("dub_accepted.json", database: database)
     }
 
     static func load(_ file: URL) -> Set<String> {
-        guard let data = try? Data(contentsOf: file),
-              let keys = try? JSONDecoder().decode([String].self, from: data) else { return [] }
-        return Set(keys)
+        Set(KeptFile.read([String].self, from: file) ?? [])
     }
 
     /// Oldest keys are dropped first once the list is long.
@@ -46,10 +44,10 @@ nonisolated enum DubAcceptance {
     static func remember(_ lines: [DubLine], file: URL) throws {
         let new = keys(lines)
         guard !new.isEmpty else { return }
-        var stored = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
+        var stored = KeptFile.read([String].self, from: file) ?? []
         let known = Set(stored)
         stored += new.subtracting(known).sorted()
         if stored.count > limit { stored.removeFirst(stored.count - limit) }
-        try JSONEncoder().encode(stored).write(to: file, options: .atomic)
+        try KeptFile.write(stored, to: file)
     }
 }

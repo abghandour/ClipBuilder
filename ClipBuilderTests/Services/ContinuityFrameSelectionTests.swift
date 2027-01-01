@@ -29,4 +29,24 @@ struct ContinuityFrameSelectionTests {
         let frame = try #require(ContinuityFrameSelection.containingFrame(times: times, time: 1 - 0.001))
         #expect(frame == rate - 1)
     }
+
+    /// More reads at once than the Mac has cores: they took every thread
+    /// tasks run on and waited for each other for good (January 1, 2027).
+    @Test(.enabled(if: FixtureVideo.integrationsAvailable), .timeLimit(.minutes(3)))
+    func manyReadsAtOnceAllFinish() async throws {
+        let directory = try TempDirectory()
+        let video = try await FixtureVideo.make(in: directory.url, silent: true)
+        let times = try await withThrowingTaskGroup(of: Double.self) { group in
+            for _ in 0..<64 { group.addTask { try await ContinuityFrameSelection.assetHoldTime(video, time: 1.01) } }
+            return try await group.reduce(into: [Double]()) { $0.append($1) }
+        }
+        #expect(times.count == 64)
+        #expect(times.allSatisfy { abs($0 - 1) < 0.001 })
+
+        let stopped = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await ContinuityFrameSelection.assetHoldTime(video, time: 1.01)
+        }
+        await #expect(throws: (any Error).self) { try await stopped.value }
+    }
 }

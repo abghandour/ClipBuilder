@@ -80,6 +80,8 @@ extension Database {
         guard take.audioFile == URL(fileURLWithPath: take.audioFile).lastPathComponent else {
             throw ScriptError.invalid("A dub take must reference an audio leaf name.")
         }
+        // Its folder may be another library's by now.
+        guard !connection.isClosed else { throw CancellationError() }
         let folder = dubTakesDirectory, audio = folder.appendingPathComponent(take.audioFile)
         let bytes = try Data(contentsOf: audio, options: .mappedIfSafe)
         guard !bytes.isEmpty else { throw ScriptError.invalid("The voice to keep is empty.") }
@@ -129,6 +131,40 @@ extension Database {
     }
 
     /// `keepsReview` false: words that are no review replace reviewed ones.
+    /// The downloaded sound of a teammate's take, only while its row is still
+    /// the one it was downloaded for: a sync can bring other words meanwhile.
+    /// False when it is not; a review or another speaker changes no sound.
+    func storeSharedDubTake(_ take: DubTake, sound: Data) throws -> Bool {
+        guard !connection.isClosed else { throw CancellationError() }
+        guard !take.audioFile.isEmpty, take.audioFile == URL(fileURLWithPath: take.audioFile).lastPathComponent else {
+            throw ScriptError.invalid("A dub take must reference an audio leaf name.")
+        }
+        guard (try? dubVideoHash(take.source.videoID)) != nil,
+              let now = try fetchDubTakes(videoID: take.source.videoID).first(where: { $0.id == take.id }),
+              now.text == take.text, now.audioFile == take.audioFile, now.alignment == take.alignment,
+              now.driveFileID == take.driveFileID else { return false }
+        try FileManager.default.createDirectory(at: dubTakesDirectory, withIntermediateDirectories: true)
+        try sound.write(to: dubTakesDirectory.appendingPathComponent(take.audioFile), options: .atomic)
+        return true
+    }
+
+    /// A take's sound and its row, in one step: the library cannot close
+    /// between them. Without the row the sound there was comes back.
+    func publishDubTake(_ take: DubTake, sound: Data, keepsReview: Bool = true) throws {
+        guard !connection.isClosed else { throw CancellationError() }
+        guard !take.audioFile.isEmpty, take.audioFile == URL(fileURLWithPath: take.audioFile).lastPathComponent else {
+            throw ScriptError.invalid("A dub take must reference an audio leaf name.")
+        }
+        let file = dubTakesDirectory.appendingPathComponent(take.audioFile)
+        let before = try? Data(contentsOf: file)
+        try FileManager.default.createDirectory(at: dubTakesDirectory, withIntermediateDirectories: true)
+        try sound.write(to: file, options: .atomic)
+        do { try upsertDubTake(take, keepsReview: keepsReview) } catch {
+            if let before { try? before.write(to: file, options: .atomic) } else { try? FileManager.default.removeItem(at: file) }
+            throw error
+        }
+    }
+
     func upsertDubTake(_ take: DubTake, keepsReview: Bool = true) throws {
         guard !take.audioFile.isEmpty, take.audioFile == URL(fileURLWithPath: take.audioFile).lastPathComponent else {
             throw ScriptError.invalid("A dub take must reference an audio leaf name.")

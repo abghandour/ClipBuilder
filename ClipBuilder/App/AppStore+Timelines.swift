@@ -541,12 +541,17 @@ extension AppStore {
                                                            timeline: openTimeline?.name)
         builderRenderTask = Task {
             do {
-                let result = try await renderer.render(document: document, scenes: scenes,
-                                                       profile: profile, database: database,
-                                                       centerStageCamera: WizardDefaults.fallbackFramingCamera,
-                                                       projectID: projectID,
-                                                       outputName: outputName,
-                                                       emit: logSink(\.builderLog))
+                let lipSync = await LipSyncService().saved(for: document, scenes: scenes, database: database,
+                                                           sharing: .drive(database), log: logSink(\.builderLog))
+                try Task.checkCancellation()
+                let result = try await LipSyncTakes.$current.withValue(lipSync.takes) {
+                    try await renderer.render(document: document, scenes: scenes,
+                                              profile: profile, database: database,
+                                              centerStageCamera: WizardDefaults.fallbackFramingCamera,
+                                              projectID: projectID,
+                                              outputName: outputName,
+                                              emit: logSink(\.builderLog))
+                }
                 appendLog(\.builderLog, ["Done: \(result.url.lastPathComponent) (\(result.duration.timecode))"])
                 finishedBuilderRender = FinishedRender(url: result.url, duration: result.duration)
             } catch is CancellationError {
@@ -609,7 +614,9 @@ extension AppStore {
         let profile = activeProfile
         let renderer = multitrackRenderer
         do {
-            let result = try await MediaWorkScheduler.$priority.withValue(priority) {
+            // Measured on the whole timeline: a slice cuts clips and lines short.
+            let lipSync = await LipSyncService().saved(for: builder.document, scenes: scenes, database: database)
+            let result = try await LipSyncTakes.$current.withValue(lipSync.takes) { try await MediaWorkScheduler.$priority.withValue(priority) {
                 try await renderer.render(document: document, scenes: scenes,
                                           profile: profile, database: database,
                                           centerStageCamera: WizardDefaults.fallbackFramingCamera,
@@ -617,7 +624,7 @@ extension AppStore {
                                           continuity: renderWindow.continuity, stayTransitions: renderWindow.stayTransitions,
                                           dubState: dubState,
                                           emit: logSink(\.builderLog, channel: "builder-preview"))
-            }
+            } }
             appendLog(\.builderLog, ["Exact preview ready: \(result.duration.timecode)"], channel: "builder-preview")
             return result.url
         } catch is CancellationError {

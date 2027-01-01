@@ -597,6 +597,11 @@ private struct NanoFinishedPanel: View {
                     }
                     // Every language's, so a dub's shows while the original is watched.
                     ForEach(versions) { version in
+                        if let missing = ReelPart.warning(version.qualityReport?.missing ?? []) {
+                            NanoMissingNotice(text: missing, language: versions.count > 1 ? OutputLanguageGroups.languageName(version) : nil,
+                                              again: store.nanoCanMakeAgain(version) ? { store.nanoMakeAgain(version) } : nil,
+                                              making: store.nanoIsRetryingLipSync(version), blocked: store.nanoRetryIsBlocked)
+                        }
                         if let report = version.qualityReport?.lipSync, report.warning != nil {
                             LipSyncReportNotice(report: report, language: versions.count > 1 ? OutputLanguageGroups.languageName(version) : nil,
                                                 retrying: store.nanoIsRetryingLipSync(version), blocked: store.nanoRetryIsBlocked,

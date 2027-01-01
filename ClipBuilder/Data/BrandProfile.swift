@@ -121,6 +121,12 @@ nonisolated struct BrandProfile: Codable, Sendable, Hashable, Identifiable {
     var criticBriefUse: CriticBriefUse = .automatic
     /// Last successful Instagram publish target for this profile.
     var instagramPublishAccount: String?
+    /// Language code to the account its reels go to, from what was published before.
+    var instagramAccountByLanguage: [String: String]?
+    /// What works in this profile's Instagram posts (`PostRules`); on this Mac only.
+    var postRules: [PostRule]?
+    /// True leaves them out of suggestions and titles.
+    var postRulesOff: Bool?
     /// Instagram usernames (lowercased) this profile does not use. Local to
     /// this Mac, like the connections themselves.
     var hiddenInstagramAccounts: [String]?
@@ -198,6 +204,9 @@ nonisolated struct BrandProfile: Codable, Sendable, Hashable, Identifiable {
         case houseStyleProvenance = "house_style_provenance"
         case criticBriefUse = "critic_brief_use"
         case instagramPublishAccount = "instagram_publish_account"
+        case instagramAccountByLanguage = "instagram_account_by_language"
+        case postRules = "post_rules"
+        case postRulesOff = "post_rules_off"
         case hiddenInstagramAccounts = "hidden_instagram_accounts"
         case miniInstructions = "mini_instructions"
         case expressPresets = "express_presets"
@@ -219,6 +228,9 @@ nonisolated struct BrandProfile: Codable, Sendable, Hashable, Identifiable {
         learnedSharing = try container.decodeIfPresent(LearnedSharing.self, forKey: .learnedSharing) ?? LearnedSharing()
         criticBriefUse = try container.decodeIfPresent(CriticBriefUse.self, forKey: .criticBriefUse) ?? .automatic
         instagramPublishAccount = try container.decodeIfPresent(String.self, forKey: .instagramPublishAccount)
+        instagramAccountByLanguage = try container.decodeIfPresent([String: String].self, forKey: .instagramAccountByLanguage)
+        postRules = try container.decodeIfPresent([PostRule].self, forKey: .postRules)
+        postRulesOff = try container.decodeIfPresent(Bool.self, forKey: .postRulesOff)
         hiddenInstagramAccounts = try container.decodeIfPresent([String].self, forKey: .hiddenInstagramAccounts)
         miniInstructions = try container.decodeIfPresent(String.self, forKey: .miniInstructions)
         expressPresets = try container.decodeIfPresent([MiniWizardPreset].self, forKey: .expressPresets)
@@ -673,23 +685,18 @@ nonisolated enum ProfileStore {
             at: profilesDirectory, includingPropertiesForKeys: nil)) ?? []
         return files
             .filter { $0.pathExtension.lowercased() == "json" }
-            .compactMap { url in
-                guard let data = try? Data(contentsOf: url) else { return nil }
-                return try? JSONDecoder().decode(BrandProfile.self, from: data)
-            }
+            .compactMap { KeptFile.read(BrandProfile.self, from: $0) }
             .sorted { $0.profileName.localizedCaseInsensitiveCompare($1.profileName) == .orderedAscending }
     }
 
     static func load(name: String) -> BrandProfile? {
-        guard let data = try? Data(contentsOf: profileURL(name: name)) else { return nil }
-        return try? JSONDecoder().decode(BrandProfile.self, from: data)
+        KeptFile.read(BrandProfile.self, from: profileURL(name: name))
     }
 
     static func save(_ profile: BrandProfile) throws {
-        try FileManager.default.createDirectory(at: profilesDirectory, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(profile).write(to: profileURL(name: profile.profileName), options: .atomic)
+        try KeptFile.write(encoder.encode(profile), to: profileURL(name: profile.profileName))
     }
 
     static func delete(name: String) throws {

@@ -86,6 +86,8 @@ struct VoicePickerPopover<PersonAvatar: View>: View {
     @State private var player = VoicePreviewPlayer()
     /// The user's own phrase, kept per profile; empty means the standard one.
     @State private var customPhrase = ""
+    /// Play says the phrase, which can cost credits, instead of the free sample.
+    @State private var saysPhrase = false
     @FocusState private var focused: Bool
 
     private var sections: VoicePickerRules.Sections { opened.map { latest.keepingPlaces(of: $0) } ?? latest }
@@ -142,13 +144,20 @@ struct VoicePickerPopover<PersonAvatar: View>: View {
         .onDisappear { player.stop() }
     }
 
+    private var hasSamples: Bool { sections.all.contains { ElevenLabsVoices.isElevenLabs($0.id) } }
+
     /// What the play buttons say, and what a preview costs.
     private func phraseBar(_ preview: VoicePreview) -> some View {
         VStack(alignment: .leading, spacing: Theme.spaceXS) {
             HStack(spacing: Theme.spaceS) {
                 Image(systemName: "quote.bubble").foregroundStyle(.secondary).accessibilityHidden(true)
+                if hasSamples {
+                    Toggle("Say my phrase", isOn: $saysPhrase).toggleStyle(.checkbox).lineLimit(1).fixedSize()
+                        .help("Off, play is the voice's own sample, which is free")
+                }
                 TextField("Phrase to hear", text: $customPhrase, prompt: Text(preview.samplePhrase))
                     .textFieldStyle(.roundedBorder)
+                    .disabled(hasSamples && !saysPhrase)
                     .accessibilityLabel("Phrase the play buttons speak")
                     .help("Type your own phrase. It is remembered for this profile; leave it empty for the standard one")
                 if !customPhrase.isEmpty {
@@ -162,8 +171,7 @@ struct VoicePickerPopover<PersonAvatar: View>: View {
                     .font(.caption).foregroundStyle(.red)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
             } else {
-                Text(["Play speaks this phrase in a voice. Space plays the highlighted one.", preview.note]
-                        .compactMap { $0 }.joined(separator: " "))
+                Text(VoicePreview.caption(hasSamples: hasSamples, saysPhrase: saysPhrase, note: preview.note))
                     .font(.caption).foregroundStyle(.secondary)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
             }
@@ -171,9 +179,22 @@ struct VoicePickerPopover<PersonAvatar: View>: View {
         .padding(.horizontal, Theme.spaceL).padding(.vertical, Theme.spaceM)
     }
 
+    /// The voice's own free sample first. The phrase, which may cost
+    /// credits, only when asked for, or for a voice without a sample.
     private func togglePreview(_ id: String) {
         guard let preview else { return }
         highlighted = id
+        guard !saysPhrase, ElevenLabsVoices.isElevenLabs(id) else { return sayPhrase(id) }
+        player.toggle(id, phrase: VoicePreview.phrase(custom: customPhrase, sample: preview.samplePhrase)) { id, _ in
+            guard let url = VoiceSampleCache.sample(of: id, in: try await ElevenLabsVoiceCache.shared.voices()) else {
+                throw ScriptError.invalid("This voice has no free sample. Turn on “Say my phrase” to hear it.")
+            }
+            return try await VoiceSampleCache.download(url)
+        }
+    }
+
+    private func sayPhrase(_ id: String) {
+        guard let preview else { return }
         player.toggle(id, phrase: VoicePreview.phrase(custom: customPhrase, sample: preview.samplePhrase),
                       synthesize: preview.synthesize)
     }
@@ -485,6 +506,12 @@ struct VoicePreview {
     nonisolated static func standardPhrase(brand: String) -> String {
         let brand = brand.trimmingCharacters(in: .whitespacesAndNewlines)
         return brand.isEmpty ? "Hello, this is how I sound." : "Hello from \(brand)"
+    }
+
+    /// Under the phrase: what play does now, and what it costs.
+    nonisolated static func caption(hasSamples: Bool, saysPhrase: Bool, note: String?) -> String {
+        if hasSamples, !saysPhrase { return "Play is the voice's own sample, free. Space plays the highlighted one." }
+        return ["Play speaks this phrase in a voice. Space plays the highlighted one.", note].compactMap { $0 }.joined(separator: " ")
     }
 
     nonisolated static func phraseKey(profileName: String) -> String { "voicePreviewPhrase.\(profileName)" }

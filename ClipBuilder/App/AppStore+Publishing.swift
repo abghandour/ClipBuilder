@@ -11,10 +11,17 @@ extension AppStore {
             return "Connect an Instagram account first."
         }
         if video.qualityReport?.verdict == .blocked {
-            return "This reel failed the release-quality gate. Render a corrected version first."
+            return "This reel's file can't be posted. Make it again."
         }
         if dueAt <= now { return "Choose a time in the future." }
         return PublishRules.captionProblem(caption) ?? PublishRules.tokenProblem(connection, dueAt: dueAt)
+    }
+
+    /// The next reel in this language starts on the same account.
+    func rememberPublishAccount(_ username: String, language: String?) {
+        guard let language, activeProfile.instagramAccountByLanguage?[language] != username else { return }
+        activeProfile.instagramAccountByLanguage = (activeProfile.instagramAccountByLanguage ?? [:]).merging([language: username]) { $1 }
+        saveActiveProfile()
     }
 
     func scheduleReel(video: GeneratedVideoRecord, caption: String, shareToFeed: Bool,
@@ -35,9 +42,9 @@ extension AppStore {
 
     func youTubeProblem(video: GeneratedVideoRecord, title: String, description: String,
                         dueAt: Date?, now: Date = Date()) -> String? {
-        if youTube.channel(profile: activeProfile.profileName) == nil { return "Connect YouTube in Settings → Social first." }
+        if youTube.channel(profile: activeProfile.profileName) == nil { return "Connect YouTube first." }
         if video.qualityReport?.verdict == .blocked {
-            return "This reel failed the release-quality gate. Render a corrected version first."
+            return "This reel's file can't be posted. Make it again."
         }
         if let dueAt, dueAt <= now { return "Choose a time in the future." }
         return PublishRules.youTubeProblem(title: title, description: description)

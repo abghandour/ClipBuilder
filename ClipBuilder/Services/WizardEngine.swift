@@ -2587,7 +2587,7 @@ actor WizardEngine {
             findings += awayFindings
             if !awayFindings.isEmpty { emit("Gaze: \(awayFindings.count) planned clip(s) have the person looking away") }
             if report.verdict != .publishable || !templateFindings.isEmpty || !awayFindings.isEmpty {
-                emit("Plan quality check: \(report.summary) — asking the planner to fix:")
+                emit("Plan quality check: \(report.logSummary) — asking the planner to fix:")
                 findings.forEach { emit("  • \($0)") }
                 let retryPrompt = prompt + """
 
@@ -2623,18 +2623,18 @@ actor WizardEngine {
                     if !regresses,
                        retryReport.score + (retryFindings.isEmpty ? 0 : -10) - 5 * gazeFindings(retryPlan).count
                         >= report.score + (templateFindings.isEmpty ? 0 : -10) - 5 * awayFindings.count {
-                        emit("Re-plan accepted: \(retryReport.summary)")
+                        emit("Re-plan accepted: \(retryReport.logSummary)")
                         plan = retryPlan
                         response = retry.response
                         acceptedAttempt = 1
                     } else {
-                        emit("Re-plan scored worse (\(retryReport.summary)) — keeping the first plan")
+                        emit("Re-plan scored worse (\(retryReport.logSummary)) — keeping the first plan")
                     }
                 } else {
                     emit("Re-plan failed to produce a usable plan — keeping the first plan")
                 }
             } else {
-                emit("Plan quality check: \(report.summary)")
+                emit("Plan quality check: \(report.logSummary)")
             }
         }
         recorder.accept(plan == nil ? nil : acceptedAttempt)
@@ -5584,6 +5584,8 @@ actor WizardEngine {
         }
         // Even generated title/outro videos wait for the approved dub review.
         try await materializeCards(prepared)
+        // Opened in Timelines, a version made without lip sync stays without it.
+        if options.lipSync != true, prepared.document.dub?.enabled == true { prepared.document.dub?.lipSync = false }
         // Lip sync paid for before short lines were paced is not bought again for the pacing alone.
         if options.lipSync == true, prepared.document.dub?.enabled == true,
            prepared.document.dubLines?.contains(where: { $0.pacing?.made != nil }) == true {
@@ -5668,6 +5670,8 @@ actor WizardEngine {
                     emit("Lip sync: \(lipSyncTakes.count) of \(requests.count) clips use lip-synced picture")
                 } catch is CancellationError {
                     throw CancellationError()
+                } catch let declined as PaidAgain.Declined {
+                    throw declined
                 } catch {
                     try Task.checkCancellation()
                     emit("Lip sync skipped, the reel is made without it: \(error.localizedDescription)")
@@ -5678,7 +5682,9 @@ actor WizardEngine {
         }
         // Review flags: every framing fallback the extraction and compositor renders hit.
         let framingFallbacks = RenderFramingFallbackCollector()
-        let extracted = try await LipSyncTakes.$current.withValue(lipSyncTakes) {
+        // What the reel ends up without, whichever step lost it.
+        let losses = RenderLosses()
+        let extracted = try await RenderLosses.$current.withValue(losses) { try await LipSyncTakes.$current.withValue(lipSyncTakes) {
           try await RenderFramingFallbackCollector.$current.withValue(framingFallbacks) {
             try await WizardTiming.measure("extract clips", emit: emit) {
                 try await BoundedConcurrency.map(jobs, limit: FFmpeg.jobLimit) { position, job in
@@ -5704,7 +5710,7 @@ actor WizardEngine {
                 }
             }
           }
-        }
+        } }
 
         for url in extracted {
             if clipURLs.count > clipTransitions.count && !clipURLs.isEmpty {
@@ -5747,11 +5753,11 @@ actor WizardEngine {
             try await WizardTiming.measure("compositor", emit: emit) {
                 // The normalized clips are already output-format files: the
                 // compositor copies them as segments instead of encoding again.
-                let result = try await RenderFramingFallbackCollector.$current.withValue(framingFallbacks) {
+                let result = try await RenderLosses.$current.withValue(losses) { try await RenderFramingFallbackCollector.$current.withValue(framingFallbacks) {
                     try await MultitrackRenderer(render: render).render(document: compositorDocument, scenes: brollScenes,
                         profile: profile, database: database, preview: true,
                         prerenderedSources: Set(clipURLs.map(\.path)), emit: emit)
-                }
+                } }
                 defer { try? FileManager.default.removeItem(at: result.url) }
                 try FileManager.default.copyItemReplacing(at: result.url, to: assembled)
                 reelClock = result.clock ?? .identity
@@ -5815,6 +5821,10 @@ actor WizardEngine {
                                               volume: plan.musicVolume)
             }
         } else {
+            if let musicName = plan.musicName {
+                losses.note(.music)
+                emit("Music '\(musicName)' is not in the music library; the reel is made without it")
+            }
             try FileManager.default.copyItemReplacing(at: assembled, to: outputURL)
         }
         if let polish = document.renderSettings.speechPolish, polish.enabled {
@@ -5830,7 +5840,9 @@ actor WizardEngine {
                                                             duration: finalDuration, options: options))
         }
         quality.lipSync = lipSyncReport
-        emit("Quality gate: \(quality.summary)")
+        quality.missing = losses.missing
+        if let missing = ReelPart.warning(losses.missing ?? []) { emit(missing) }
+        emit("Checked: \(quality.logSummary)")
         for warning in quality.warnings { emit("Quality warning: \(warning)") }
         for failure in quality.failures { emit("Quality failure: \(failure)") }
         let reviewFlags = await Self.reviewFlags(document: document, sceneMap: sceneMap, quality: quality,
@@ -6185,6 +6197,7 @@ actor WizardEngine {
             } catch {
                 if error is CancellationError { throw error }
                 try Task.checkCancellation()
+                RenderLosses.note(.captions)
                 emit("Captions: could not read \(scene.videoFilename) (\(error)) — skipping captions")
                 sourceSegments = []
             } }
@@ -6211,9 +6224,10 @@ actor WizardEngine {
             if captionPlan.usedPageFallback { emit("Captions: over 400 inputs; using static page overlays for this clip") }
             let cache = CaptionPNGCache(renderers: renderers, directory: scratch)
             for overlay in captionPlan.overlays {
-                // One caption that fails to rasterize is skipped, as before.
+                // One caption that fails to rasterize is skipped, and the reel says so.
                 guard let rendered = try? await cache.rendered(overlay.raster) else {
                     try Task.checkCancellation()
+                    RenderLosses.note(.captions)
                     continue
                 }
                 let (x, y) = cache.renderer(styleID: overlay.raster.styleID)

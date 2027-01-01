@@ -199,7 +199,7 @@ nonisolated enum ReviewFlagBuilder {
                 flags.append(ReviewFlag(id: flagID(kind: .qualityWarning, origin: nil, time: 0, detail: failure),
                                         kind: .qualityWarning, time: 0, severity: .warning, message: failure))
             }
-            for warning in quality.warnings {
+            for warning in quality.warnings where !ReelQualityReport.isOpeningRule(warning) {
                 flags.append(ReviewFlag(id: flagID(kind: .qualityWarning, origin: nil, time: 0, detail: warning),
                                         kind: .qualityWarning, time: 0, severity: .info, message: warning))
             }

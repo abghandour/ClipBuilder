@@ -15,7 +15,7 @@ nonisolated enum TeamProfileDocument {
         "learned_layout_preference", "taste_rubric", "taste_categories", "house_style", "critic_brief_use",
         "editing", "ai_routing", "default_render_settings", "buzz_sources", "buzz_extra_sources", "mini_instructions", "express_presets",
         "wizard_presets", "team_drive_folder_id", "team_drive_folder_name", "video_recipes", "starters_version",
-        "default_speaker_key", "recipe_dubs_version",
+        "default_speaker_key", "recipe_dubs_version", "dub_words",
     ]
 
     /// Keys added to the document by later builds. A profile from before
@@ -24,7 +24,7 @@ nonisolated enum TeamProfileDocument {
     /// edit that clears it.
     static let laterKeys: Set<String> = [
         "editing", "express_presets", "wizard_presets", "video_recipes", "starters_version",
-        "recipe_dubs_version", "team_drive_folder_id", "team_drive_folder_name",
+        "recipe_dubs_version", "team_drive_folder_id", "team_drive_folder_name", "dub_words",
     ]
 
     static func encode(_ profile: BrandProfile) throws -> String {
@@ -55,6 +55,17 @@ nonisolated enum TeamProfileDocument {
             }?.exemplarFrames ?? []
         }
         return result
+    }
+
+    /// The team's words, then this Mac's for terms the team has none for.
+    private static func joinedWords(team: SyncJSON?, own: SyncJSON?) -> SyncJSON? {
+        guard case .array(let team)? = team, case .array(let own)? = own else { return team }
+        func term(_ word: SyncJSON) -> String? {
+            guard case .object(let fields) = word else { return nil }
+            return fields["term"]?.string.map(DubWord.plain)
+        }
+        let known = Set(team.compactMap(term))
+        return .array(team + own.filter { term($0).map { !known.contains($0) } ?? false })
     }
 
     /// What adopting the synced document gave: the profile to save, and
@@ -104,6 +115,10 @@ nonisolated enum TeamProfileDocument {
         // The team folder's id and name are one choice: taken together or not at all.
         let folder: Set<String> = ["team_drive_folder_id", "team_drive_folder_name"]
         if folder.contains(where: { !absent(current[$0]) }) { notHere.subtract(folder) }
+        // Dub Words kept on this Mac before they were shared, while a teammate
+        // shared theirs: not an edit that fights the team's, both are kept.
+        let sharesFirstWords = absent(base["dub_words"]) && !absent(current["dub_words"]) && !absent(document["dub_words"])
+        if sharesFirstWords { notHere.insert("dub_words") }
         // Edits here: only the keys this build writes, less those above.
         let editedHere = keys.contains { key in
             !notHere.contains(key) && (current[key] ?? .null) != (base[key] ?? .null)
@@ -137,6 +152,10 @@ nonisolated enum TeamProfileDocument {
             taken = document
             replaced = true
         }
+        // A build without Dub Words leaves the key out; a list emptied here
+        // or by a teammate is [], never nothing.
+        if absent(taken["dub_words"]) { taken["dub_words"] = current["dub_words"] }
+        else if sharesFirstWords { taken["dub_words"] = joinedWords(team: document["dub_words"], own: current["dub_words"]) }
         if !joining {
             // A document from a build without recipes leaves the key out; a
             // build with them writes [] to delete them all, never nothing.
@@ -342,6 +361,12 @@ extension Database {
             // this document. Uploading without it would let every Mac run
             // the pass again over the team's recipes.
             if profile.recipeDubsVersion == nil, saved["recipe_dubs_version"] != nil, saved["recipe_dubs_version"] != .null {
+                try connection.execute("INSERT OR IGNORE INTO sync_profile_adoption(id, baseline_json) VALUES (1, ?)",
+                                       [.text(adoptionBaseline)])
+                return
+            }
+            // And the Dub Words, shared since 1.192.
+            if profile.dubWords == nil, saved["dub_words"] != nil, saved["dub_words"] != .null {
                 try connection.execute("INSERT OR IGNORE INTO sync_profile_adoption(id, baseline_json) VALUES (1, ?)",
                                        [.text(adoptionBaseline)])
                 return

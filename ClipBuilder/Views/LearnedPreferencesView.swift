@@ -29,7 +29,6 @@ struct LearnedPreferencesView: View {
     @State private var editing = false
     private var busy: Bool { editing || store.jobs.running.contains { $0.kind == .publishLessons } }
     @State private var status = ""
-    @State private var modelsToken = UUID()
     /// Only the newest reload may publish; older results are dropped.
     @State private var reloadGeneration = 0
     /// The profile a lesson sheet was opened on; a switch closes it.
@@ -58,7 +57,6 @@ struct LearnedPreferencesView: View {
                 if document != nil && remote == nil && !onboarding.isComplete {
                     onboardingCard
                 }
-                ReelModelsLearnedSection(reloadToken: modelsToken)
                 FightScoringLessonsSection().id(store.profileGeneration)
                 if let document {
                     ForEach(document.sections) { section in
@@ -165,6 +163,11 @@ struct LearnedPreferencesView: View {
                 Button("What the AI reads…", action: showPreview)
                     .buttonStyle(.bordered)
                     .help("The learning available to the Wizard, the last plan prompt it sent, and the document that leaves this Mac")
+                if !pageVisible {
+                    Button("Content Gaps…", systemImage: "checklist") { showGapReport = true }
+                        .lineLimit(1).fixedSize()
+                        .help("See what to post next and what is blocking output")
+                }
                 syncState
             }
             if let job = store.jobs.latest(.publishLessons) {
@@ -188,7 +191,8 @@ struct LearnedPreferencesView: View {
                 .pickerStyle(.segmented)
                 .help("Choose whose learning to review below")
             }
-            sharingPanel
+            // A team already shares lessons through its sync.
+            if !store.teamSync.attached { sharingPanel }
         }
         .onAppear { if hasHome && !hasNickname { sharingExpanded = true } }
     }
@@ -384,7 +388,7 @@ struct LearnedPreferencesView: View {
                         if section.kind == .style && local {
                             Text(store.activeProfile.useLearnedEditingDefaults
                                  ? "Hook and layout are learned defaults: opening Instagram → Editing performance may update them from your results."
-                                 : "Hook and layout are stored but not used until Learned editing defaults is on in Settings → Profile.")
+                                 : "Hook and layout are stored but not used until Learned editing defaults is on in Settings → Brand.")
                                 .font(.caption).foregroundStyle(.tertiary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -736,7 +740,6 @@ struct LearnedPreferencesView: View {
             if !selectedContributor.isEmpty, !visibleContributors.contains(where: { $0.contributor == selectedContributor }) {
                 selectedContributor = ""
             }
-            modelsToken = UUID()
         } catch {
             guard generation == reloadGeneration else { return }
             status = error.logged()

@@ -126,7 +126,7 @@ struct YouTubePage<Content: View>: View {
             } else {
                 ContentUnavailableView {
                     Label("YouTube Is Not Connected", systemImage: "play.rectangle")
-                } description: { Text("Connect the channel \(profile) posts to in Settings → Social.") } actions: {
+                } description: { Text("Connect the channel \(profile) posts to in Settings → Accounts.") } actions: {
                     Button("Open Settings…") {
                         settingsTab = "publishing"
                         openSettings()

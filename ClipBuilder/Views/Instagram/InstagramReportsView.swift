@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// performance, commenters & community rankings, audience demographics.
 struct InstagramReportsView: View {
     @Environment(AppStore.self) private var store
+    @Environment(\.openSettings) private var openSettings
 
     enum Page: String, CaseIterable, Identifiable {
         case overview = "Overview"
@@ -79,7 +80,7 @@ struct InstagramReportsView: View {
         ContentUnavailableView {
             Label("Reports need the connected account", systemImage: "chart.bar.xaxis")
         } description: {
-            Text("Reports use the official Instagram API — account insights, per-post metrics, comments and demographics are only available for your own connected account.\n\nConnect @\(account.username) in Settings → Instagram (Own Account), then press Refresh.")
+            Text("Reports use the official Instagram API — account insights, per-post metrics, comments and demographics are only available for your own connected account.\n\nConnect @\(account.username) in Settings → Accounts (Own Account), then press Refresh.")
         } actions: {
             SettingsLink { Text("Open Settings…") }
                 .buttonStyle(.borderedProminent)
@@ -91,7 +92,7 @@ struct InstagramReportsView: View {
             Label("No report data yet", systemImage: "chart.bar.xaxis")
         } description: {
             if PeaceGrapplerImporter.historyBelongs(to: account.username) {
-                Text("Press Refresh to fetch @\(account.username)'s posts, insights and comments. To see history from before today, import the peace-grappler reports in Settings → Instagram → Report History.")
+                Text("Press Refresh to fetch @\(account.username)'s posts, insights and comments. To see history from before today, import the older reports in Settings → Accounts → Report History.")
             } else {
                 Text("Press Refresh to fetch @\(account.username)'s posts, insights and comments.")
             }
@@ -126,6 +127,9 @@ struct InstagramReportsView: View {
                    !store.isImportingPeaceGrappler {
                     importBanner
                 }
+                if let through = report.numbersThrough, ReportFreshness.isOld(through, period: report.period, now: Date()) {
+                    oldNumbersBanner(through, account: account)
+                }
                 switch page {
                 case .overview: overview(report)
                 case .posts: posts(report)
@@ -149,7 +153,7 @@ struct InstagramReportsView: View {
                 .font(.title2)
                 .foregroundStyle(Theme.instagramTint)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Months of history are waiting in the peace-grappler reports")
+                Text("Months of older numbers can be imported")
                     .font(.subheadline.weight(.semibold))
                 Text("The Instagram API only reaches back ~30 days for account insights. Importing the committed reports adds follower growth since April, per-post metric history, monthly commenter rankings, demographics, and the daily AI reel analyses.")
                     .font(.caption)
@@ -159,10 +163,37 @@ struct InstagramReportsView: View {
             Spacer()
             Button("Import History") { store.importPeaceGrapplerReports() }
                 .buttonStyle(.borderedProminent)
-                .help("Reads the peace-grappler checkout (Settings → Instagram → Report History sets the folder) — safe to run again, live data always wins")
+                .help("Reads the reports folder (Settings → Accounts → Report History sets the folder) — safe to run again, live data always wins")
         }
         .padding(Theme.spaceL)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: Theme.cardRadius))
+    }
+
+    private func oldNumbersBanner(_ through: Date, account: IGAccountRecord) -> some View {
+        let signedOut = store.instagramAccountsToReconnect.contains { $0.caseInsensitiveCompare(account.username) == .orderedSame }
+        return HStack(spacing: Theme.spaceM) {
+            Image(systemName: "exclamationmark.triangle").font(.title3).foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("These numbers stop on \(ReportFreshness.day(through, now: Date())).").font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(signedOut ? "This account is signed out, so newer posts are missing."
+                     : store.isGraphAccount(account) ? "Newer posts are missing until you refresh."
+                     : "This account is not connected, so newer posts are missing.")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+            if signedOut || !store.isGraphAccount(account) {
+                Button(signedOut ? "Sign In Again…" : "Connect…") {
+                    UserDefaults.standard.set("instagram", forKey: "settings.selectedTab")
+                    openSettings()
+                }
+                .buttonStyle(.borderedProminent)
+            } else {
+                Button("Refresh") { store.refreshInstagram(username: account.username) }
+                    .buttonStyle(.borderedProminent).disabled(store.isFetchingInstagram)
+            }
+        }
+        .padding(Theme.spaceM)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: Theme.cardRadius))
     }
 
     private func header(_ report: InstagramReport, account: IGAccountRecord) -> some View {
@@ -341,7 +372,7 @@ struct InstagramReportsView: View {
     private func decisionSummary(_ report: InstagramReport) -> some View {
         let changed = report.overview.kpis.first { $0.delta != nil }
         let topPost = report.posts.topByEngagement.first
-        let nextExperiment = store.igBenchmarks?.topTraits.first
+        let advice = ReportFreshness.advice(store.igBenchmarks?.topTraits ?? [])
         return SectionCard(title: "What to do next", subtitle: "A short read before the detailed metrics") {
             VStack(alignment: .leading, spacing: Theme.spaceM) {
                 LabeledContent("What changed") {
@@ -351,21 +382,21 @@ struct InstagramReportsView: View {
                             if let delta = changed.delta { DeltaText(delta: delta) }
                         }
                     } else {
-                        Text("Refresh to compare this period with the previous one.")
+                        Text("Nothing to compare yet. Numbers from two different days are needed.")
                             .foregroundStyle(.secondary)
                     }
                 }
                 LabeledContent("Why") {
                     if let topPost {
-                        Text("A \(topPost.type.lowercased()) led with \(topPost.engagement.formatted()) engagements.")
+                        Text("Your strongest post was a \(topPost.type.lowercased()) with \(topPost.engagement.formatted()) likes and comments.")
                     } else {
                         Text("There is not enough post data to identify a driver yet.")
                             .foregroundStyle(.secondary)
                     }
                 }
                 LabeledContent("What to post next") {
-                    if let nextExperiment {
-                        Text("Test a reel built around \(nextExperiment).")
+                    if !advice.isEmpty {
+                        Text(advice.prefix(2).joined(separator: " "))
                     } else {
                         Text("Compare the strongest posts to choose one repeatable idea.")
                             .foregroundStyle(.secondary)
@@ -468,7 +499,7 @@ struct InstagramReportsView: View {
 
             if !posts.reelAnalyses.isEmpty {
                 SectionCard(title: "Reel Analyses",
-                            subtitle: "Imported from the peace-grappler daily video-analysis reports — each reel's AI review (score vs the account's 90-day benchmarks at the time)") {
+                            subtitle: "Imported from your daily video reports: each reel's AI review (score vs the account's 90-day benchmarks at the time)") {
                     VStack(alignment: .leading, spacing: Theme.spaceM) {
                         ForEach(posts.reelAnalyses) { analysis in
                             reelAnalysisRow(analysis)
@@ -514,13 +545,10 @@ struct InstagramReportsView: View {
                     Label(line, systemImage: "checkmark.circle").font(.callout)
                 }
             }
-            if !benchmarks.topTraits.isEmpty {
-                Text("Top-quartile reels — " + benchmarks.topTraits.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if !benchmarks.bottomTraits.isEmpty {
-                Text("Bottom-quartile reels — " + benchmarks.bottomTraits.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
+            let advice = ReportFreshness.advice(benchmarks.topTraits)
+            if !advice.isEmpty {
+                Text(advice.joined(separator: " ")).font(.callout).foregroundStyle(.secondary)
+                    .help((["Best quarter"] + benchmarks.topTraits + ["Weakest quarter"] + benchmarks.bottomTraits).joined(separator: "\n"))
             }
         }
     }

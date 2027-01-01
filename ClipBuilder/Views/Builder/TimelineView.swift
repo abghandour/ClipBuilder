@@ -838,7 +838,6 @@ struct TimelineClipBlock: View {
                         }
                     }
                     if clip.wide && !clip.bumper && !clip.isCutaway {
-                        WideBadge(compact: true)
                         if clip.framing != .fixed {
                             Text(clip.framing.label)
                                 .font(.badgeCompact)

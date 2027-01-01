@@ -1,41 +1,17 @@
 import ServiceManagement
 import SwiftUI
 
-/// Settings → Social: where posts go, and what scheduled ones need.
+/// Settings → Accounts: where posts go, and what scheduled ones need.
 struct PublishingSettingsTab: View {
     @Environment(AppStore.self) private var store
-    @AppStorage("settings.selectedTab") private var selectedTab = "profile"
     @AppStorage("publish.youtube.madeForKids") private var madeForKids = false
     @State private var confirmingDisconnect = false
-    @State private var newHandle = ""
 
     private var youTube: YouTubeAccount { store.youTube }
     private var profile: String { store.activeProfile.profileName }
 
     var body: some View {
         Form {
-            Section("Instagram") {
-                let connections = store.settings.instagram.connections
-                LabeledContent(connections.isEmpty ? "Not connected" : "Connected accounts") {
-                    Button(connections.isEmpty ? "Connect…" : connections.contains { $0.needsReconnect() } ? "Reconnect…" : "Manage…") { selectedTab = "instagram" }.lineLimit(1).fixedSize()
-                }
-                ForEach(connections) { connection in
-                    Toggle(isOn: Binding(
-                        get: { store.usesInstagramAccount(connection.username) },
-                        set: { store.setUsesInstagramAccount(connection.username, $0) })) {
-                            Text("Use @\(connection.username) in \(profile)")
-                            if connection.needsReconnect() {
-                                Text("Instagram asks you to connect it again.").foregroundStyle(.orange)
-                            }
-                        }
-                        .help("Off hides the account in this profile, for posting and reports too. Nothing stored is deleted.")
-                }
-                HStack {
-                    TextField("Follow a public account", text: $newHandle, prompt: Text("@handle")).onSubmit(follow)
-                    Button("Follow", action: follow).lineLimit(1).fixedSize()
-                        .disabled(newHandle.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            }
             Section("YouTube") {
                 switch youTube.statuses[profile] ?? .disconnected {
                 case .notConfigured:
@@ -81,12 +57,6 @@ struct PublishingSettingsTab: View {
     private static let youTubeTerms = URL(string: "https://www.youtube.com/t/terms")!
     private static let googlePrivacy = URL(string: "https://policies.google.com/privacy")!
     private static let appPrivacy = URL(string: "https://abghandour.github.io/ClipBuilder/privacy/")!
-
-    private func follow() {
-        guard !newHandle.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        store.addInstagramAccount(handle: newHandle)
-        newHandle = ""
-    }
 
     @ViewBuilder
     private func connectButton(_ title: String) -> some View {
@@ -144,5 +114,40 @@ struct PublishingSettingsSection: View {
         if on, status == .requiresApproval {
             problem = "Allow Clip Builder in System Settings → General → Login Items."
         }
+    }
+}
+
+/// Which Instagram accounts this profile uses, on Instagram's own page.
+struct InstagramAccountChoices: View {
+    @Environment(AppStore.self) private var store
+    @State private var newHandle = ""
+
+    private var profile: String { store.activeProfile.profileName }
+
+    var body: some View {
+        Section("Accounts in \(profile)") {
+            ForEach(store.settings.instagram.connections) { connection in
+                Toggle(isOn: Binding(
+                    get: { store.usesInstagramAccount(connection.username) },
+                    set: { store.setUsesInstagramAccount(connection.username, $0) })) {
+                        Text("Use @\(connection.username) in \(profile)")
+                        if connection.needsReconnect() {
+                            Text("Instagram asks you to connect it again.").foregroundStyle(.orange)
+                        }
+                    }
+                    .help("Off hides the account in this profile, for posting and reports too. Nothing stored is deleted.")
+            }
+            HStack {
+                TextField("Follow a public account", text: $newHandle, prompt: Text("@handle")).onSubmit(follow)
+                Button("Follow", action: follow).lineLimit(1).fixedSize()
+                    .disabled(newHandle.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+    }
+
+    private func follow() {
+        guard !newHandle.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        store.addInstagramAccount(handle: newHandle)
+        newHandle = ""
     }
 }

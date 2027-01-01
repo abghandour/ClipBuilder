@@ -26,6 +26,16 @@ struct ProjectLanguagesSheet: View {
                 languageList("Caption and translation targets", values: $languages.captions,
                              choices: ["en", "pt", "es", "fr", "de", "it", "ja", "ko", "zh", "ar", "hi", "ru"])
                 languageList("Dub targets", values: $languages.dub, choices: dubChoices)
+                // Here too: the notice in Sources may have been hidden.
+                if project.id == store.activeProjectID, let missing = LanguageReadiness.summary(store.languageAssets) {
+                    Section("On this Mac") {
+                        HStack(spacing: Theme.spaceS) {
+                            Label(missing, systemImage: "exclamationmark.triangle").symbolRenderingMode(.multicolor).lineLimit(2).help(missing)
+                            Spacer(minLength: Theme.spaceS)
+                            LanguageReadinessFixes { dismiss() }
+                        }
+                    }
+                }
                 Section("Transcripts") {
                     Toggle("Proofread new transcripts", isOn: Binding(
                         get: { languages.proofreadNewTranscripts ?? true },

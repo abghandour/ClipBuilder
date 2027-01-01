@@ -1411,7 +1411,7 @@ struct ManualBuildSheet: View {
                             .foregroundStyle(.secondary)
                     }
                 } else {
-                    Text("No brand assets set — add a logo or Instagram handle in Settings → Profile to get an outro card.")
+                    Text("No brand assets set — add a logo or Instagram handle in Settings → Brand to get an outro card.")
                         .foregroundStyle(.orange)
                 }
                 Spacer()

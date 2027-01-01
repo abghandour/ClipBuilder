@@ -185,7 +185,7 @@ struct GoogleDriveBrowserSheet: View {
                                 .monospacedDigit()
                         }
                         Text(
-                            file.modifiedTime.flatMap { ISO8601DateFormatter().date(from: $0) }?.formatted(
+                            AssetSyncEntry.date(file.modifiedTime)?.formatted(
                                 date: .abbreviated, time: .omitted) ?? ""
                         )
                         .foregroundStyle(.secondary)

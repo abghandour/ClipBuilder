@@ -81,8 +81,16 @@ nonisolated final class SQLiteConnection {
     }
 
     deinit {
-        sqlite3_close_v2(handle)
+        close()
     }
+
+    /// Ends the connection; anything asked of it after fails.
+    func close() {
+        sqlite3_close_v2(handle)
+        handle = nil
+    }
+
+    var isClosed: Bool { handle == nil }
 
     /// The extended result code pins down failures the base message lumps
     /// together — e.g. which WAL shared-memory step raised "disk I/O error".

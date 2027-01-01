@@ -99,6 +99,22 @@ scripts/bless.sh <version> "<name>" --dry-run   # checks + plan, nothing publish
 scripts/bless.sh <version> "<name>"             # 5–10 min, background or long timeout
 ```
 
+**One short real try first.** Before blessing, install the beta and go
+through this once on real footage, without paid services unless the user
+agrees (about ten minutes):
+
+1. Open the beta; the library and the last project are there.
+2. Nano: pick a transcribed video, Suggest, make one reel in the spoken
+   language. Watch it to the end: sound, captions, title.
+3. If dubs or lip sync changed: make the same reel with a voice already
+   bought, so nothing is charged (the confirmation must say so).
+4. Exports: the card shows the reel; open Publish and close it without posting.
+5. Open the made reel in Timelines and export it again.
+6. Quit while something runs: the app asks first.
+7. `find "/Applications/Clip Builder Beta.app" -name "*.profraw"` prints nothing.
+
+Say in the report which steps were done and which were not.
+
 The user picks the name; never invent one. One to three words of letters,
 digits and hyphens, never reused (`ReleaseNames.json`). The script needs a
 clean main equal to origin, the tag published on GitHub, and an unlocked

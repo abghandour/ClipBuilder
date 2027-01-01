@@ -59,10 +59,16 @@ final class GoogleDriveTransfers {
     @ObservationIgnored private var contexts: [String: Context] = [:]
     @ObservationIgnored private var tasks: [UUID: Task<URL, Error>] = [:]
     @ObservationIgnored private var reconnectWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+    /// Who waits for a download the app started by itself; none for one the user resumed.
+    @ObservationIgnored private let waits = SharedWaits<URL>()
     @ObservationIgnored private var offlineRetries: [UUID: Task<Void, Never>] = [:]
     /// Fetches whose caller went away; they leave the list once their task ends.
     @ObservationIgnored private var abandoned: Set<UUID> = []
     @ObservationIgnored private var signIns: [String: GoogleDriveSignIn] = [:]
+
+    /// The last attach or detach of each profile. They run one after the
+    /// other, so none ever puts back what a later one has replaced.
+    @ObservationIgnored private var lastChange: [String: Task<Void, Never>] = [:]
 
     struct Context {
         var database: Database
@@ -74,8 +80,24 @@ final class GoogleDriveTransfers {
     init(auth: GoogleDriveAuth = GoogleDriveAuth()) { self.auth = auth }
 
     func attach(profile: BrandProfile, database: Database, client suppliedClient: GoogleDriveClient? = nil) async {
+        await inOrder(profile.profileName) { await self.attachNow(profile: profile, database: database, client: suppliedClient) }
+    }
+
+    private func inOrder(_ profile: String, _ change: @escaping @MainActor () async -> Void) async {
+        let previous = lastChange[profile]
+        let task = Task {
+            await previous?.value
+            await change()
+        }
+        lastChange[profile] = task
+        await task.value
+    }
+
+    private func attachNow(profile: BrandProfile, database: Database, client suppliedClient: GoogleDriveClient?) async {
+        // A library closed while its project was still loading stays let go of.
+        guard !database.isLetGo else { return }
         let name = profile.profileName
-        if var context = contexts[name], context.database.path == database.path {
+        if var context = contexts[name], context.database === database {
             // Same profile database, but Settings may have edited the profile in
             // place (Input folder): new transfers must use the current folder.
             // Running transfers keep the store they started with.
@@ -105,9 +127,13 @@ final class GoogleDriveTransfers {
         await DriveMediaResolver.shared.register(database: database, profile: name)
         await refreshState(profile: name)
         // Reading the opt-in setting does not initialize or run sync for an unset profile.
-        assetHomes[name] = nil
-        if let json = try? await database.driveSetting("assetHome"), !json.isEmpty {
-            assetHomes[name] = await AssetSyncHome.restore(json: json, database: database)
+        // One that is syncing goes on, with its Stop, when the profile is opened again.
+        if assetHomes[name]?.isRefreshing != true {
+            assetHomes[name] = nil
+            if let json = try? await database.driveSetting("assetHome"), !json.isEmpty {
+                let home = await AssetSyncHome.restore(json: json, database: database)
+                if assetHomes[name]?.isRefreshing != true { assetHomes[name] = home }
+            }
         }
         if let json = try? await database.driveSetting("transferQueue"),
             let saved = try? JSONDecoder().decode([DriveTransfer].self, from: Data(json.utf8))
@@ -128,6 +154,44 @@ final class GoogleDriveTransfers {
                 jobs.append(job)
             }
             if restorable.count != saved.count { await persist(profile: name) }
+        }
+    }
+
+    /// Lets go of a profile whose library is about to be replaced or deleted,
+    /// ends its transfers and asset sync, and closes its connection and `others`.
+    func detach(profile: String, closing others: [Database] = []) async {
+        await inOrder(profile) { await self.detachNow(profile: profile, closing: others) }
+    }
+
+    private func detachNow(profile: String, closing others: [Database]) async {
+        let home = assetHomes.removeValue(forKey: profile)
+        // Gone first: nothing of this profile starts again from here on.
+        let context = contexts.removeValue(forKey: profile)
+        home?.stop()
+        // The open one is usually in `others` too: waited for and closed once.
+        var seen: Set<ObjectIdentifier> = []
+        let databases = (others + (context.map { [$0.database] } ?? [])).filter { seen.insert(ObjectIdentifier($0)).inserted }
+        databases.forEach { $0.markLetGo() }
+        for database in databases {
+            await DubTakeDrive.shared.unregister(database: database)
+            await LipSyncTakeDrive.shared.unregister(database: database)
+            await VoiceTakeDrive.shared.unregister(database: database)
+        }
+        let own = jobs.filter { $0.profile == profile }.map(\.id)
+        let running = own.compactMap { tasks[$0] }
+        for id in own { stop(id) }
+        for task in running { _ = await task.result }
+        // A sync stops at its next step; one that hangs does not block this for good.
+        let limit = ContinuousClock.now + .seconds(10)
+        while let home, home.isRefreshing, .now < limit { try? await Task.sleep(for: .milliseconds(20)) }
+        // One that failed offline while it was stopping has set itself a new try.
+        for job in jobs where job.profile == profile { offlineRetries.removeValue(forKey: job.id)?.cancel() }
+        jobs.removeAll { $0.profile == profile }
+        for database in databases {
+            await DriveMediaResolver.shared.unregister(database)
+            // A voice already paid for still lands in it.
+            await database.saved()
+            await database.close()
         }
     }
 
@@ -259,12 +323,14 @@ final class GoogleDriveTransfers {
     }
 
     func fetch(_ media: DriveMedia, profile: String, name: String? = nil) async throws -> URL {
-        if let existing = jobs.first(where: {
+        while let existing = jobs.first(where: {
             $0.profile == profile && $0.media?.id == media.id && $0.operation == .fetch && tasks[$0.id] != nil
-        }),
-            let task = tasks[existing.id]
-        {
-            return try await task.value
+        }), let task = tasks[existing.id] {
+            guard abandoned.contains(existing.id) else { return try await wait(for: task, of: existing.id) }
+            // The last one waiting just left: it is stopping, and a new one continues from its file.
+            _ = await task.result
+            try Task.checkCancellation()
+            if tasks[existing.id] != nil { await Task.yield() }
         }
         // A stopped or failed fetch of the same file is superseded: the new
         // one resumes from the same partial file, so the old row would only
@@ -281,14 +347,15 @@ final class GoogleDriveTransfers {
         jobs.append(job)
         start(job.id)
         guard let task = tasks[job.id] else { throw GoogleDriveError.notFound }
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            Task { @MainActor in self.abandon(job.id) }
-        }
+        waits.open(job.id)
+        return try await wait(for: task, of: job.id)
     }
 
-    /// The caller that asked for this fetch was cancelled (the view that
+    private func wait(for task: Task<URL, Error>, of id: UUID) async throws -> URL {
+        try await waits.wait(for: task, of: id) { self.abandon(id) }
+    }
+
+    /// Everyone who asked for this fetch was cancelled (the view that
     /// needed the file is gone, or its work was stopped). Nobody chose to
     /// stop this transfer, so it leaves no stopped row behind. The partial
     /// file stays, and the next fetch of the same media continues from it.
@@ -429,6 +496,7 @@ final class GoogleDriveTransfers {
         let task = Task<URL, Error> {
             defer {
                 tasks[id] = nil
+                waits.close(id)
                 abandoned.remove(id)
                 assetWork[id] = nil
                 pumpUploads()

@@ -19,11 +19,11 @@ struct WizardModeTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        #expect(WizardMode.remembered(profileName: "First", defaults: defaults) == .express)
+        #expect(WizardMode.remembered(profileName: "First", defaults: defaults) == .nano)
         WizardMode.express.remember(profileName: "First", defaults: defaults)
         #expect(defaults.string(forKey: "wizard.mode.First") == "express")
         #expect(WizardMode.remembered(profileName: "First", defaults: defaults) == .express)
-        #expect(WizardMode.remembered(profileName: "Second", defaults: defaults) == .express)
+        #expect(WizardMode.remembered(profileName: "Second", defaults: defaults) == .nano)
 
         WizardMode.full.remember(profileName: "Second", defaults: defaults)
         #expect(defaults.string(forKey: "wizard.mode.Second") == "full")
@@ -42,13 +42,13 @@ struct WizardModeTests {
         #expect(WizardMode.opening([.interview, .interview]) == .full)
     }
 
-    @Test func invalidRememberedModeFallsBackToFull() throws {
+    @Test func invalidRememberedModeFallsBackToNano() throws {
         let suite = "WizardModeTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
         defaults.set("future-mode", forKey: "wizard.mode.Profile")
-        #expect(WizardMode.remembered(profileName: "Profile", defaults: defaults) == .express)
+        #expect(WizardMode.remembered(profileName: "Profile", defaults: defaults) == .nano)
         WizardMode.express.remember(profileName: "Profile", defaults: defaults)
         #expect(WizardMode.remembered(profileName: "Profile", defaults: defaults) == .express)
     }

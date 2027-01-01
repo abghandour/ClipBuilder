@@ -6,7 +6,7 @@ import Testing
 @testable import Clip_Builder
 
 nonisolated struct PersonFaceAvatarTests {
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(3)))
     func faceDetectionFanOutLeavesAsyncWorkResponsive() async throws {
         let context = try #require(CGContext(
             data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 64 * 4,

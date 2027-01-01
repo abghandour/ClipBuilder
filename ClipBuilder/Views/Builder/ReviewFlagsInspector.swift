@@ -62,7 +62,7 @@ struct ReviewFlagsInspector: View {
         case .lowConfidenceSpeaker: "Uncertain speaker"
         case .framingFallback: "Framing fell back"
         case .noTrackingPath: "No tracking path"
-        case .qualityWarning: "Quality gate"
+        case .qualityWarning: "Worth a look"
         }
     }
 }

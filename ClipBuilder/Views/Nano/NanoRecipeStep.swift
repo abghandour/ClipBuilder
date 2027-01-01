@@ -259,15 +259,20 @@ extension AppStore {
     /// The rows of what a recipe sets, with this profile's caption style
     /// names and the people heard in the open video.
     func nanoRecipeRows(_ settings: [String: JSONSetting], video: VideoRecord) -> [NanoRecipeSummary.Row] {
-        let styles = Dictionary((activeProfile.captionStyles ?? []).map { ($0.id.uuidString, $0.name) },
-                                uniquingKeysWith: { first, _ in first })
         let speakers = nano.contentVideoID == video.id
             ? nano.content.roster.map { $0.name.split(separator: " ").first.map(String.init) ?? $0.name } : []
-        let languages = projectLanguages
         // The spoken language as the run resolves it (the user's choice,
         // the active transcript, detection, the project's one language), so
         // step 2 says what step 4 and the render make.
-        let spoken = runSpokenLanguages(videos: [video], languages: languages)
+        return recipeRows(settings, videos: [video], speakers: speakers)
+    }
+
+    /// The same rows away from a video, as Recipes lists them.
+    func recipeRows(_ settings: [String: JSONSetting], videos: [VideoRecord] = [], speakers: [String] = []) -> [NanoRecipeSummary.Row] {
+        let styles = Dictionary((activeProfile.captionStyles ?? []).map { ($0.id.uuidString, $0.name) },
+                                uniquingKeysWith: { first, _ in first })
+        let languages = projectLanguages
+        let spoken = runSpokenLanguages(videos: videos, languages: languages)
         let projectDubs = LanguageTarget.runDubLanguages(from: LanguageTarget.fromProject, fixed: [], project: languages,
                                                          spoken: spoken)
         return NanoRecipeSummary.rows(settings, captionStyles: styles, speakers: speakers,

@@ -135,29 +135,73 @@ nonisolated enum DubLineEdits {
 
     // MARK: Remembered
 
-    /// Beside the profile's database, local to this Mac.
+    /// In the library's own folder, local to this Mac.
     static func file(database: URL) -> URL {
-        database.deletingLastPathComponent().appendingPathComponent("dub_line_edits.json")
+        LibraryFiles.url("dub_line_edits.json", database: database)
     }
 
     static func load(_ file: URL) -> Stored {
-        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) } ?? [:]
+        KeptFile.read(Stored.self, from: file) ?? [:]
     }
 
     private static let writing = Mutex(())
+
+    /// When a line's words were last changed here, or taken back, and whether
+    /// they came with a teammate's voice. Beside the edits, never in them.
+    private struct Mark: Codable {
+        var at: Date
+        var team: Bool?
+        /// Filled in by the AI where there was nothing, not asked for.
+        var isFill: Bool?
+    }
+
+    private static func marksFile(_ file: URL) -> URL {
+        file.deletingLastPathComponent().appendingPathComponent("dub_line_edits_dates.json")
+    }
+
+    private static func marks(_ file: URL) -> [String: Mark] {
+        (try? Data(contentsOf: marksFile(file))).flatMap { try? JSONDecoder().decode([String: Mark].self, from: $0) } ?? [:]
+    }
+
+    struct Received: Sendable {
+        var edit: Edit?
+        var at: Date
+    }
+
+    /// Words that came with a teammate's voices. They fill what this Mac has
+    /// no words for and replace the AI's or the team's older ones; what was
+    /// typed or taken back here stays. A paid voice's words win over ones
+    /// the AI only filled in here, newer or not: they would be bought again.
+    static func receive(_ received: [String: Received], file: URL) throws {
+        try writing.withLock { _ in
+            var stored = load(file), marks = marks(file), changed = false
+            for (key, words) in received where stored[key] != words.edit {
+                let mark = marks[key]
+                if let mark, mark.at >= words.at, mark.isFill != true || words.edit == nil { continue }
+                if let own = stored[key], mark?.team != true, own.isTyped || own.usesTranscript == true || words.edit == nil { continue }
+                stored[key] = words.edit
+                marks[key] = Mark(at: words.at, team: true)
+                changed = true
+            }
+            guard changed else { return }
+            try KeptFile.write(stored, to: file)
+            try JSONEncoder().encode(marks).write(to: marksFile(file), options: .atomic)
+        }
+    }
 
     /// Saves `changes` (nil forgets one) and returns everything stored.
     @discardableResult
     static func save(_ changes: [String: Edit?], unlessChangedFrom before: Stored? = nil, file: URL) throws -> Stored {
         try writing.withLock { _ in
-            var stored: Stored = [:]
-            // A file that cannot be read is not an empty one: the user's words are in it.
-            if FileManager.default.fileExists(atPath: file.path) {
-                stored = try JSONDecoder().decode(Stored.self, from: Data(contentsOf: file))
-            }
+            var stored = load(file), marks = marks(file)
             // Changed since `before` was read: those words are newer.
-            for (key, edit) in changes where before == nil || stored[key] == before?[key] { stored[key] = edit }
-            try JSONEncoder().encode(stored).write(to: file, options: .atomic)
+            for (key, edit) in changes where before == nil || stored[key] == before?[key] {
+                let isFill = stored[key] == nil && marks[key] == nil && edit?.isTranslation == true
+                stored[key] = edit
+                marks[key] = Mark(at: Date(), isFill: isFill ? true : nil)
+            }
+            try KeptFile.write(stored, to: file)
+            try? JSONEncoder().encode(marks).write(to: marksFile(file), options: .atomic)
             return stored
         }
     }

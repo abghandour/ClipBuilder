@@ -202,10 +202,8 @@ struct EffectControlsTests {
         // (captions, tags, overlays, fonts) stay decodable but route to the one Text row.
         #expect(SidebarSection.text.rawValue == "text" && SidebarSection.text.title == "Text")
         let text = SidebarSection.resourceSections.firstIndex(of: .text)!
-        #expect(SidebarSection.resourceSections[text - 1] == .bumpers)
-        #expect(SidebarSection.resourceSections[text + 1] == .images)
-        #expect(SidebarSection.resourceSections.prefix(2) == [.recipes, .screenCrops])
-        #expect(SidebarSection.resourceSections.suffix(2) == [.music, .learned])
+        #expect(SidebarSection.resourceSections[text - 1] == .recipes)
+        #expect(SidebarSection.resourceSections == [.recipes] + ResourceGroup.look.members + ResourceGroup.files.members)
         for legacy in [SidebarSection.captions, .tags, .overlays, .fonts] {
             #expect(!SidebarSection.resourceSections.contains(legacy))
             #expect(legacy.projectDestination == .text)
@@ -225,7 +223,7 @@ struct EffectControlsTests {
         #expect(wizard.map { SidebarSection.projectSections[$0 + 1] } == .timelines)
         let resources = SidebarSection.resourceSections
         let transitions = resources.firstIndex(of: .effects)
-        #expect(transitions.map { resources[$0 + 1] } == .bumpers)
+        #expect(transitions.map { resources[$0 + 1] } == .images)
         #expect(transitions.map { resources[$0 - 1] } == .looks)
     }
 }

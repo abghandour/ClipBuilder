@@ -230,7 +230,7 @@ struct PersonVoicesView: View {
     private func play(_ choice: VoiceChoice) {
         if let url = sample(choice) {
             // ElevenLabs' own sample: a download, no credits.
-            player.toggle(choice.id, phrase: "") { _, _ in try await Self.download(url) }
+            player.toggle(choice.id, phrase: "") { _, _ in try await VoiceSampleCache.download(url) }
             return
         }
         let profile = store.activeProfile
@@ -238,26 +238,6 @@ struct PersonVoicesView: View {
         player.toggle(choice.id, phrase: VoicePreview.phrase(custom: custom, sample: VoicePreview.standardPhrase(brand: profile.brandName))) {
             try await DubSynthesizer.shared.synthesize(text: $1, voice: $0, rate: 1)
         }
-    }
-
-    @concurrent
-    /// ElevenLabs' sample, kept in the caches folder by its link so a replay
-    /// does not download it again.
-    private static func download(_ url: URL) async throws -> URL {
-        let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("ElevenLabsVoiceSamples", isDirectory: true)
-        let name = SHA256.hash(data: Data(url.absoluteString.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
-        let named = folder.appendingPathComponent("\(name).\(url.pathExtension.isEmpty ? "mp3" : url.pathExtension)")
-        if FileManager.default.fileExists(atPath: named.path) { return named }
-        let (file, response) = try await URLSession.shared.download(from: url)
-        guard let status = (response as? HTTPURLResponse)?.statusCode, status == 200 else {
-            try? FileManager.default.removeItem(at: file)
-            throw URLError(.badServerResponse)
-        }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try? FileManager.default.removeItem(at: named)
-        try FileManager.default.moveItem(at: file, to: named)
-        return named
     }
 
     private func load() async {

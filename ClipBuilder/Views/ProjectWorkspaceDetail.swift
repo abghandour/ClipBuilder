@@ -31,6 +31,21 @@ private struct ProjectWorkspacePages: View {
     ]
 
     var body: some View {
+        VStack(spacing: 0) {
+            if showsProject, let group = ResourceGroup.containing(destination) {
+                Picker(group.title, selection: Binding(get: { destination }, set: { store.selectSection($0) })) {
+                    ForEach(group.members) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                .padding(.vertical, Theme.spaceS)
+                .frame(maxWidth: .infinity)
+                Divider()
+            }
+            pages
+        }
+    }
+
+    private var pages: some View {
         ZStack {
             ForEach(Self.retainedDestinations, id: \.self) { section in
                 if visited.contains(section) || (showsProject && destination == section) {
@@ -99,6 +114,7 @@ private struct ProjectWorkspacePages: View {
         let projectID = store.activeProjectID
         let generation = store.profileGeneration
         if showsProject { visited.insert(section) }
+        if let group = ResourceGroup.containing(section) { UserDefaults.standard.set(section.rawValue, forKey: group.lastKey) }
         // AppKit looks for the next key view when the focused button is
         // disabled. During a SwiftUI update that search re-enters the update
         // and never returns, so the keyboard is released before the page

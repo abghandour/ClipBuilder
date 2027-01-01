@@ -44,8 +44,10 @@ nonisolated struct NanoReelLanguages: Codable, Equatable, Sendable {
     var delivery: DubDeliveryChoice?
     /// How fast this reel plays, 1 for normal; nil follows the recipe.
     var speed: Double?
+    /// The title typed for this reel; an overlay's words are kept by `OverlayWords`.
+    var headline: String?
     var isEmpty: Bool { added.isEmpty && edits.allSatisfy { $0.value.isEmpty } && (lipSync ?? [:]).isEmpty && roomSound == nil
-        && delivery?.isEmpty != false && speed == nil }
+        && delivery?.isEmpty != false && speed == nil && headline == nil }
 }
 
 typealias NanoLanguageEdits = [String: [UUID: NanoPassageEdit]]

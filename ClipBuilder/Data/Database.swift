@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Synchronization
 
 // MAP — Database is split by table group. This file keeps the schema,
 // migrations, and shared helpers. Queries live in extensions:
@@ -28,6 +29,29 @@ import CryptoKit
 actor Database {
     let connection: SQLiteConnection
     let path: URL
+    /// Set first when the library is about to be replaced or deleted.
+    nonisolated private let letGo = Mutex((isLetGo: false, saving: 0))
+    /// Work still holding this library must end, and never take what is
+    /// missing for something to buy again.
+    nonisolated var isLetGo: Bool { letGo.withLock { $0.isLetGo } }
+    nonisolated func markLetGo() { letGo.withLock { $0.isLetGo = true } }
+    /// Ends the work of a library let go of, as Stop would.
+    nonisolated func checkKept() throws { if isLetGo { throw CancellationError() } }
+    /// Files and rows written together, or an answer being paid for: starts
+    /// only in a library still kept, which then closes after `endSaving`.
+    nonisolated func beginSaving() throws {
+        try letGo.withLock {
+            guard !$0.isLetGo else { throw CancellationError() }
+            $0.saving += 1
+        }
+    }
+    nonisolated func endSaving() { letGo.withLock { $0.saving -= 1 } }
+    /// Waits for what is being saved, but not for good.
+    nonisolated func saved(within limit: Duration = .seconds(60)) async {
+        let end = ContinuousClock.now + limit
+        while letGo.withLock({ $0.saving > 0 }), // A stopped wait would only spin.
+              .now < end, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+    }
     let creationDates: VideoCreationDates
     var createdDatesBackfilled = false
 
@@ -1278,16 +1302,24 @@ actor Database {
                 }
                 try connection.execute("PRAGMA user_version = \(Self.schemaVersion)")
             }
-            // After `migrate`: databases from before analysis batches gain
-            // `scenes.run_id` there, and an index in the schema script would
-            // fail on them before the migration could run.
-            try connection.execute("CREATE INDEX IF NOT EXISTS idx_scenes_run ON scenes(run_id)")
         }
+        // After `migrate`: databases from before analysis batches gain
+        // `scenes.run_id` there, and an index in the schema script would
+        // fail on them before the migration could run. Outside the version
+        // check: a new one needs no version bump.
+        for (name, place) in Self.lateIndexes { try connection.execute("CREATE INDEX IF NOT EXISTS \(name) ON \(place)") }
         // Libraries upgraded while `kept`/`transcription_key` were added after
         // the trigger pass kept an unguarded transcript_picks update trigger.
         // Idempotent and cheap; needs no version bump.
         try Self.repairUnguardedSyncTriggers(connection)
     }
+
+    static let lateIndexes: KeyValuePairs = [
+        "idx_scenes_run": "scenes(run_id)", "idx_scenes_parent": "scenes(parent_scene_id)",
+        "idx_transcript_picks_scene": "transcript_picks(scene_id)", "idx_transcript_picks_video": "transcript_picks(video_id)",
+        "idx_fight_outcomes_run": "fight_outcomes(run_id)", "idx_videos_path": "videos(path)",
+        "idx_generated_videos_path": "generated_videos(path)",
+    ]
 
     /// Bump whenever `migrate` gains a step, so existing databases run it
     /// once more; the `CREATE … IF NOT EXISTS` schema script always runs.

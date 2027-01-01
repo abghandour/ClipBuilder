@@ -73,11 +73,16 @@ extension AppStore {
                 let outputName = MultitrackRenderer.outputBaseName(project: projectName,
                                                                    timeline: "\(timelineName) - Hook \(variant.label)")
                 do {
-                    let result = try await renderer.render(document: variant.document, scenes: scenes,
-                                                           profile: profile, database: database,
-                                                           centerStageCamera: WizardDefaults.fallbackFramingCamera,
-                                                           projectID: projectID, outputName: outputName,
-                                                           batchID: groupID, emit: log)
+                    let lipSync = await LipSyncService().saved(for: variant.document, scenes: scenes, database: database,
+                                                               sharing: .drive(database), log: log)
+                    try Task.checkCancellation()
+                    let result = try await LipSyncTakes.$current.withValue(lipSync.takes) {
+                        try await renderer.render(document: variant.document, scenes: scenes,
+                                                  profile: profile, database: database,
+                                                  centerStageCamera: WizardDefaults.fallbackFramingCamera,
+                                                  projectID: projectID, outputName: outputName,
+                                                  batchID: groupID, emit: log)
+                    }
                     if let recordID = result.recordID {
                         try await database.updateGeneratedHookVariant(id: recordID, variantGroupID: groupID,
                                                                       hookLabel: variant.label)

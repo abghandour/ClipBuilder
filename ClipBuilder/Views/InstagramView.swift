@@ -251,7 +251,7 @@ struct InstagramView: View {
         ContentUnavailableView {
             Label("Instagram", systemImage: "play.rectangle.on.rectangle")
         } description: {
-            Text("Browse reels and their stats from your account or any public account, then use a high performer as a template for your next video.\n\nFetching works best with browser cookies configured in Settings → Instagram.")
+            Text("Browse reels and their stats from your account or any public account, then use a high performer as a template for your next video.\n\nFetching works best with browser cookies configured in Settings → Accounts.")
         } actions: {
             Button("Add Account…") { addingAccount = true }
                 .buttonStyle(.borderedProminent)

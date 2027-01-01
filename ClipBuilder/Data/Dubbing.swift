@@ -21,6 +21,11 @@ nonisolated struct DubSettings: Codable, Sendable, Equatable {
     /// How Eleven v4 says it (`DubDelivery`); nil is plainly.
     var context: Bool? = nil
     var expressive: Bool? = nil
+    /// Renders outside the Wizard (Timelines, its preview, hook variants)
+    /// read the lip-synced picture already paid for. Nil is on; the Wizard
+    /// writes false for a version made without lip sync.
+    var lipSync: Bool? = nil
+    var keepsLipSync: Bool { enabled && lipSync != false }
     var keepsRoom: Bool { enabled && replaceOriginal && roomSound == true }
 }
 

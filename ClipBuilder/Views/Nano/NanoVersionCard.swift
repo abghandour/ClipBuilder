@@ -290,6 +290,8 @@ struct NanoVersionTitle: View {
         TextField(placeholder, text: Binding(get: { text }, set: { value in
             set(value)
             store.nanoSettingsChanged()
+            // A plain title is saved with the reel.
+            if overlayKey == nil { store.nanoSaveDraft() }
             // The words are this video's: remembered for it, so the
             // next video does not take them and this one gets them back.
             if let key = overlayKey { OverlayWords.remember(store.nano.settings.overlayWords, for: key) }

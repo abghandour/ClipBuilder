@@ -114,6 +114,16 @@ nonisolated struct NanoSettings: Codable, Equatable, Sendable {
         set(OverlayTextFill.textsKey, .string(WizardExpressExtras.joinedTexts(words)))
     }
 
+    /// What a rough cut is made from: everything but the title's words and the
+    /// switch that typing one turns on.
+    var withoutTitle: Self {
+        var next = self
+        next.headline = nil
+        next.fields[OverlayTextFill.textsKey] = nil
+        next.fields["includeHeadline"] = nil
+        return next
+    }
+
     /// The recipe's length; nil is automatic.
     var targetSeconds: Double? {
         fields["targetDurationSeconds"]?.number.flatMap { $0 > 0 ? $0 : nil }
@@ -170,7 +180,7 @@ nonisolated enum NanoTitleWriting {
 
     /// `language`: the name of the language spoken ("Portuguese"); the title
     /// is written in it, and each dub gets a translation.
-    static func prompt(footage: [OverlayTextFill.Footage], language: String?, direction: String?) -> String {
+    static func prompt(footage: [OverlayTextFill.Footage], language: String?, direction: String?, rules: [String] = []) -> String {
         var lines = [
             "Write the on-screen title for a short vertical video (a reel) made from the passages below.",
             "It is a hook: at most \(maxWords) words, specific to what is said, no hashtags, no emoji, no quotes around it.",
@@ -178,6 +188,7 @@ nonisolated enum NanoTitleWriting {
         ]
         if let language { lines.append("Write it in \(language), the language spoken in the video.") }
         if let direction { lines.append(direction) }
+        if let line = PostRules.titleLine(rules) { lines.append(line) }
         for item in footage {
             lines.append("Video: \(item.title)")
             if let subject = item.subject { lines.append("The person this video is about: \(subject)") }

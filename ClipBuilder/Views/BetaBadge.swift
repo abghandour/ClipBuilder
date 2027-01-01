@@ -58,6 +58,7 @@ struct ChannelSettingsSection: View {
                 Button("Replace with the Stable Library…") { confirmReplace = true }
                 Button("Copy to the Stable App…") { confirmPromote = true }
             }
+            .disabled(store.isLibraryBusy)
             Text("Replace starts \(store.activeProfile.profileName) over from the stable app's library. "
                  + "Copy makes the stable app use this beta library (quit Clip Builder first); "
                  + "its previous library goes to data/db-backups.")

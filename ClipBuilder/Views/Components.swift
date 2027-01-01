@@ -130,8 +130,11 @@ struct VideoThumbnail: View {
             // A memory-cache hit paints immediately — a card scrolled back
             // into view doesn't flash its placeholder or re-read the JPEG.
             if !FootageAvailability.isPresent(path: url.path) {
-                Label("Not on this Mac", systemImage: "video.slash")
-                    .font(.caption).foregroundStyle(.secondary)
+                Rectangle().fill(.quaternary)
+                    .overlay {
+                        Label("Not on this Mac", systemImage: "video.slash")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+                    }
             } else if let image = image ?? ImageCache.cached(key: key) {
                 // Color.clear adopts exactly the proposed size; the overlay
                 // draws the aspect-fill image within it without inflating the
@@ -899,6 +902,8 @@ struct SceneInlinePlayer: View {
     /// false: only the play glyph plays (and a stop glyph stops), leaving a
     /// click anywhere else to the card, e.g. to select it.
     var clickPlays = true
+    /// The whole picture, without the reel's crop.
+    var whole = false
 
     @State private var playbackFetchTask: Task<Void, Never>?
     @State private var player: AVPlayer?
@@ -909,8 +914,17 @@ struct SceneInlinePlayer: View {
             // Stays underneath as the poster while the player gets ready;
             // talk footage opens on whoever is speaking at the scene's start.
             let poster = scene.posterFrame(videoType: store.videos.first { $0.id == scene.videoID }?.type)
-            VideoThumbnail(url: scene.videoURL, time: poster.time, window: poster.window)
-            if let player {
+            if whole {
+                Color.black
+                VideoThumbnail(url: scene.videoURL, time: poster.time, contentMode: .fit)
+            } else {
+                VideoThumbnail(url: scene.videoURL, time: poster.time, window: poster.window)
+            }
+            if let player, whole {
+                Color.black
+                InlinePlayerLayerView(player: player, gravity: .resizeAspect)
+                if !clickPlays { glyphButton("stop.circle.fill") }
+            } else if let player {
                 GeometryReader { proxy in
                     let size = proxy.size
                     if scene.wide, let path = scene.centerStagePath {
@@ -1279,21 +1293,6 @@ struct ScoreBadge: View {
     static func help(_ score: Double, narrative: String? = nil) -> String {
         let title = "Entertainment score " + String(format: "%.1f", score) + " (" + band(for: score) + ")"
         return narrative.map { title + "\n" + $0 } ?? title
-    }
-}
-
-/// "WIDE" marker for 16:9 footage that will need cropping — one look
-/// everywhere it appears (scene cards, browser cards, timeline blocks).
-struct WideBadge: View {
-    var compact = false
-
-    var body: some View {
-        Text("WIDE")
-            .font(compact ? .badgeCompact : .badge)
-            .padding(.horizontal, compact ? 3 : 4)
-            .padding(.vertical, 1)
-            .background(.orange.opacity(0.85), in: RoundedRectangle(cornerRadius: Theme.chipRadius))
-            .foregroundStyle(.white)
     }
 }
 

@@ -17,10 +17,33 @@ nonisolated struct ReelQualityReport: Codable, Sendable, Hashable {
     var failures: [String]
     /// What a reel asked for lip sync got; nil when it was not asked for.
     var lipSync: LipSyncReport? = nil
+    /// `ReelPart`s the reel was made without; strings, so a newer app's do not
+    /// make the report unreadable.
+    var missing: [String]? = nil
 
-    var summary: String {
-        "Quality \(score)/100 · \(verdict.rawValue.replacingOccurrences(of: "_", with: " "))"
+    /// The one thing worth a look before posting, in a few words; nil when
+    /// there is none. The score is the planner's own and is not shown: one
+    /// rule about the opening scene gave four reels in five the same number.
+    /// Lip sync has a line of its own (`LipSyncReport.warning`).
+    var note: String? {
+        if verdict == .blocked || !failures.isEmpty { return "Can't be posted: the video file is not usable" }
+        if let missing = ReelPart.warning(missing ?? []) { return missing }
+        for warning in warnings {
+            if warning.contains("low-quality footage") { return "Some clips have a poor picture" }
+            if warning.contains("may crop") { return "Wide clips may cut people off" }
+            if warning.contains("buttons and description") { return "Text may sit under the app's buttons" }
+        }
+        return nil
     }
+
+    /// The rule nearly every reel fails: a remark for the planner, not a flag.
+    static func isOpeningRule(_ warning: String) -> Bool { warning.hasPrefix("Opening clip is not tagged") }
+
+    /// For the log of a run.
+    var logSummary: String { "plan score \(score)/100, \(verdict.rawValue.replacingOccurrences(of: "_", with: " "))" }
+
+    /// Every remark in full, for a tooltip and the details window.
+    var details: [String] { failures + [ReelPart.warning(missing ?? [])].compactMap { $0 } + warnings }
 }
 
 nonisolated enum ReelQualityGate {

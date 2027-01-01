@@ -267,13 +267,13 @@ nonisolated struct DubDelivery: Codable, Sendable, Equatable {
 
     static func key(_ text: String, language: String) -> String { language.lowercased() + "|" + DubTakeCutter.normalized(text) }
 
-    /// Beside the profile's database, local to this Mac.
+    /// In the library's own folder, local to this Mac.
     static func file(database: URL) -> URL {
-        database.deletingLastPathComponent().appendingPathComponent("dub_expressions.json")
+        LibraryFiles.url("dub_expressions.json", database: database)
     }
 
     static func load(_ file: URL) -> Stored {
-        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) } ?? [:]
+        KeptFile.read(Stored.self, from: file) ?? [:]
     }
 
     private static let writing = Mutex(())
@@ -282,7 +282,7 @@ nonisolated struct DubDelivery: Codable, Sendable, Equatable {
     static func save(_ found: Stored, file: URL) throws -> Stored {
         try writing.withLock { _ in
             let stored = load(file).merging(found) { known, _ in known }
-            try JSONEncoder().encode(stored).write(to: file, options: .atomic)
+            try KeptFile.write(stored, to: file)
             return stored
         }
     }

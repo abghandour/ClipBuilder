@@ -32,8 +32,8 @@ nonisolated enum InstagramError: Error, CustomStringConvertible {
         case .nonJSONResponse(let detail):
             return "Could not read Instagram's response: \(detail)"
         case .reconnectRequired(let message):
-            return message.contains("Reconnect in Settings → Instagram")
-                ? message : "\(message) — Reconnect in Settings → Instagram"
+            return message.contains("Reconnect in Settings → Accounts")
+                ? message : "\(message) — Reconnect in Settings → Accounts"
         case .notDownloaded:
             return "The reel video hasn't been downloaded yet"
         }

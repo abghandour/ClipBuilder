@@ -280,7 +280,7 @@ private struct ScheduledPostEditor: View {
             return PublishRules.youTubeProblem(title: draft.headline, description: draft.caption)
         }
         guard let connection = store.settings.instagram.connection(for: post.accountName) else {
-            return "@\(post.accountName) is not connected. Reconnect it in Settings → Instagram."
+            return "@\(post.accountName) is not connected. Reconnect it in Settings → Accounts."
         }
         return PublishRules.captionProblem(draft.caption) ?? PublishRules.tokenProblem(connection, dueAt: draft.dueAt)
     }

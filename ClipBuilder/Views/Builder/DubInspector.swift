@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 /// Builder inspector section for the dub, a checkbox like Speech Polish below
@@ -9,6 +10,44 @@ struct DubInspector: View {
 
     private var dub: DubSettings? { store.builder.document.dub }
     private var lines: [DubLine] { store.builder.document.dubLines ?? [] }
+
+    /// The lip sync this timeline keeps, read off the main thread.
+    @State private var lipSync = LipSyncService.Saved()
+    /// Counts the takes made or removed, so they are read again.
+    @State private var takesChanged = 0
+
+    /// What the saved takes are matched on; typing elsewhere in the timeline does not read them again.
+    private struct LipSyncQuestion: Equatable {
+        var lines: [DubLine]
+        var clips: [[Double]]
+        var sources: [String?]
+        /// What decides which clips can use a take.
+        var flags: [[String]]
+        var enabled: Bool
+        var takes: Int
+    }
+
+    private var lipSyncQuestion: LipSyncQuestion {
+        let clips = store.builder.document.videoTrack
+        return LipSyncQuestion(lines: lines, clips: clips.map { [$0.startTime, $0.duration, $0.sourceStart ?? -1, $0.sourceEnd ?? -1, $0.effectiveSpeed] },
+                               sources: clips.map { $0.videoFile ?? $0.sceneID.map(String.init) },
+                               flags: clips.map { [$0.uid.uuidString, $0.originKey, "\($0.muted) \($0.isCutaway) \($0.bumper) \($0.strikeHighlights == true) \($0.hold == true)"] },
+                               enabled: dub?.enabled == true, takes: takesChanged)
+    }
+
+    private func readLipSync() async {
+        guard let database = store.database, var document = Optional(store.builder.document), document.dub?.enabled == true else {
+            lipSync = .init()
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(400))
+        guard !Task.isCancelled else { return }
+        // Asked as if on, so the switch can say what turning it on keeps.
+        document.dub?.lipSync = nil
+        let found = await LipSyncService().saved(for: document, scenes: store.builder.scenes, database: database)
+        guard !Task.isCancelled else { return }
+        lipSync = found
+    }
 
     /// The dub job for this timeline while it prepares lines.
     private var preparing: AppJob? {
@@ -47,10 +86,28 @@ struct DubInspector: View {
                     .lineLimit(1)
                     .disabled(!dub.replaceOriginal)
                     .help("Take the voices out of the recording and play the rest under the dub. Heard in the exported video, not in this preview. Free, on this Mac.")
+                if let label = lipSync.label {
+                    Toggle("Keep lip sync", isOn: Binding(
+                        get: { dub.lipSync != false },
+                        set: { keep in update { $0.lipSync = keep ? nil : false } }))
+                        .lineLimit(1)
+                        .help("Use the lip-synced picture already paid for in the exported video. Live playback here shows the original mouths. Nothing new is bought.")
+                    if dub.lipSync != false {
+                        Label(label, systemImage: "mouth")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            .help(lipSync.detail ?? "Every dubbed clip uses its saved lip-synced picture.")
+                        if let detail = lipSync.detail {
+                            Text(detail).font(.caption).foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
                 linesStatus
             }
         }
         .padding()
+        .task(id: lipSyncQuestion) { await readLipSync() }
+        .onReceive(NotificationCenter.default.publisher(for: LipSyncTakes.changed).receive(on: RunLoop.main)) { _ in takesChanged += 1 }
     }
 
     @ViewBuilder private var linesStatus: some View {

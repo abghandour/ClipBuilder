@@ -22,6 +22,8 @@ struct BuilderView: View {
     @State private var timelinePaneWidth: CGFloat = 0
     private static let compactControlsWidth: CGFloat = 1200
     private static let tightControlsWidth: CGFloat = 800
+    /// From here up the menus show a short word each; under it only icons.
+    private static let wordsControlsWidth: CGFloat = 920
     @State private var showBRollPicker = false
     @AppStorage("builder.browserTab") private var browserTab = "scenes"
     @State private var pickerFind: BuilderWizardPickerRequest?
@@ -66,6 +68,11 @@ struct BuilderView: View {
             .truncationMode(.middle)
             .frame(maxWidth: 320)
 
+            ViewThatFits(in: .horizontal) {
+                allTimelinesButton.labelStyle(.titleAndIcon)
+                allTimelinesButton.labelStyle(.iconOnly)
+            }
+
             Menu {
                 timelineActions
             } label: {
@@ -77,7 +84,7 @@ struct BuilderView: View {
             .controlSize(.regular)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("Timeline actions: new, duplicate, all timelines")
+            .help("Timeline actions: new, duplicate")
             .accessibilityLabel("More Actions")
         }
         .padding(.horizontal, Theme.spaceM)
@@ -102,12 +109,15 @@ struct BuilderView: View {
         }
         .help("Duplicate This Timeline")
         .disabled(store.openTimeline == nil)
+    }
+
+    private var allTimelinesButton: some View {
         Button {
             showAllTimelines = true
         } label: {
-            timelineActionLabel("All Timelines…", systemImage: "list.bullet")
+            timelineActionLabel("All Timelines", systemImage: "list.bullet").lineLimit(1).fixedSize()
         }
-        .help("All Timelines")
+        .help("See every timeline of this project")
     }
 
     /// Same-size icon for every timeline action, so the bordered buttons
@@ -479,6 +489,7 @@ struct BuilderView: View {
         let undo = model.undoManager
         let compact = timelinePaneWidth > 0 && timelinePaneWidth < Self.compactControlsWidth
         let tight = timelinePaneWidth > 0 && timelinePaneWidth < Self.tightControlsWidth
+        let iconsOnly = timelinePaneWidth > 0 && timelinePaneWidth < Self.wordsControlsWidth
         return HStack(spacing: tight ? Theme.spaceS : Theme.spaceM) {
             if !tight {
                 Text("Timeline")
@@ -505,12 +516,12 @@ struct BuilderView: View {
                 .labelStyle(TimelineControlLabelStyle(compact: tight))
 
             SplitClipButton()
-                .labelStyle(TimelineControlLabelStyle(compact: compact))
+                .labelStyle(TimelineControlLabelStyle(compact: iconsOnly))
 
             if !tight { Divider().frame(height: 16) }
 
-            CropStyleMenu()
-                .labelStyle(TimelineControlLabelStyle(compact: compact))
+            CropStyleMenu(short: compact)
+                .labelStyle(TimelineControlLabelStyle(compact: iconsOnly))
 
             Menu {
                 Picker("Canvas", selection: Binding(
@@ -560,9 +571,9 @@ struct BuilderView: View {
                     }
                 }
             } label: {
-                Label(model.document.renderSettings.preset.label, systemImage: "aspectratio")
+                Label(compact ? "Shape" : model.document.renderSettings.preset.label, systemImage: "aspectratio")
             }
-            .labelStyle(TimelineControlLabelStyle(compact: compact))
+            .labelStyle(TimelineControlLabelStyle(compact: iconsOnly))
             .help("Output canvas (\(model.document.renderSettings.preset.label)) and encode quality for this timeline")
 
             Menu {
@@ -589,9 +600,9 @@ struct BuilderView: View {
                     }
                 }
             } label: {
-                Label(model.document.pacing.cadence.label, systemImage: "metronome")
+                Label(compact ? "Cut guide" : "Cut guide: \(model.document.pacing.cadence.label)", systemImage: "metronome")
             }
-            .labelStyle(TimelineControlLabelStyle(compact: compact))
+            .labelStyle(TimelineControlLabelStyle(compact: iconsOnly))
             .help("Cadence guide shown on the timeline ruler (\(model.document.pacing.cadence.label))")
 
             Spacer(minLength: Theme.spaceS)
@@ -681,6 +692,8 @@ private struct SplitClipButton: View {
 /// each scrub pixel.
 private struct CropStyleMenu: View {
     @Environment(AppStore.self) private var store
+    /// Narrow bar: the word without the layout's name.
+    var short = false
 
     var body: some View {
         let model = store.builder
@@ -698,7 +711,7 @@ private struct CropStyleMenu: View {
                 }
             }
         } label: {
-            Label("Screen: \(target?.layout.displayName ?? "—")", systemImage: "aspectratio")
+            Label(short ? "Screen" : "Screen: \(target?.layout.displayName ?? "—")", systemImage: "rectangle.split.1x2")
         }
         .disabled(target == nil)
         .help("Change the Screen Layout of the selected crop block (or the one at the playhead). Layouts come from Resources > Screen Layouts.")

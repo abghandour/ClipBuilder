@@ -4,6 +4,7 @@ import Translation
 struct LanguageReadinessBanner: View {
     @Environment(AppStore.self) private var store
     @Environment(\.workspacePageVisible) private var pageVisible
+    @AppStorage("languageNotice.hidden") private var dismissed = ""
     @State private var mounted = false
     @State private var configuration: TranslationSession.Configuration?
     @State private var installing: LanguageAsset?
@@ -14,15 +15,26 @@ struct LanguageReadinessBanner: View {
 
     var body: some View {
         if store.activeProject != nil {
-            // The buttons live in the Sources toolbar (LanguageReadinessControls);
-            // this row only reports the state.
-            HStack(spacing: Theme.spaceM) {
-                summary
-                Spacer(minLength: 0)
+            // What is wrong, with the button that fixes it. Nothing wrong
+            // takes no room, but the row stays: translations install from it.
+            VStack(spacing: 0) {
+                Color.clear.frame(height: 0)
+                if let message, dismissed != dismissal(message) {
+                    HStack(spacing: Theme.spaceM) {
+                        Label(message, systemImage: "exclamationmark.triangle").lineLimit(2).help(message)
+                            .symbolRenderingMode(.multicolor)
+                        LanguageReadinessFixes()
+                        Button("Hide", systemImage: "xmark") { dismissed = dismissal(message) }
+                            .labelStyle(.iconOnly).buttonStyle(.borderlessHover)
+                            .help("Hide this until something else is missing")
+                        Spacer(minLength: 0)
+                    }
+                    .font(.callout)
+                    .controlSize(.small)
+                    .padding(.horizontal, Theme.spaceM).padding(.vertical, Theme.spaceS)
+                    .background(.bar)
+                }
             }
-            .font(.caption)
-            .padding(Theme.spaceM)
-            .background(.bar)
             .onAppear { mounted = true; startNext() }
             .onChange(of: pageVisible) { _, visible in
                 if visible { startNext() } else { cancel(requeue: true) }
@@ -61,12 +73,13 @@ struct LanguageReadinessBanner: View {
         }
     }
 
-    private var summary: some View {
-        let checked = store.activeProjectID.flatMap { store.projectLanguageAssets[$0] } != nil
-        let message = checked ? (LanguageReadiness.summary(store.languageAssets) ?? "Project languages are ready on this Mac") : "Checking project languages…"
-        return Label(message, systemImage: LanguageReadiness.missing(store.languageAssets).isEmpty ? "globe" : "exclamationmark.triangle")
-            .lineLimit(1).fixedSize(horizontal: false, vertical: true).help(message)
+    /// Nil while the languages are still being checked, and when all is well.
+    private var message: String? {
+        guard store.activeProjectID.flatMap({ store.projectLanguageAssets[$0] }) != nil else { return nil }
+        return LanguageReadiness.summary(store.languageAssets)
     }
+
+    private func dismissal(_ message: String) -> String { "\(store.activeProjectID ?? 0) \(message)" }
 
     private func startNext() {
         guard mounted, pageVisible, installing == nil, var work = store.languageTranslationInstall, work.failure == nil,
@@ -97,45 +110,51 @@ struct LanguageReadinessBanner: View {
     }
 }
 
-/// The banner's actions as toolbar buttons: install missing assets, edit the
-/// project's languages, and open the settings pane that holds the missing voice.
+/// The project's languages, in the Sources toolbar.
 struct LanguageReadinessControls: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.openURL) private var openURL
-    @Environment(\.openSettings) private var openSettings
-    @AppStorage("settings.selectedTab") private var settingsTab = "profile"
 
     var body: some View {
         if let project = store.activeProject {
-            if store.languageAssets.contains(where: \.installable) {
-                Button { store.installLanguageAssets() } label: {
-                    ToolbarBubbleLabel(text: "Install", systemImage: "arrow.down.circle")
-                }
-                .disabled(store.languageTranslationInstall?.current != nil
-                          || store.jobs.running.contains { $0.kind == .languageAssets })
-                .help("Download the missing language assets")
-            }
             Button { store.languageEditorProject = project } label: {
                 ToolbarBubbleLabel(text: "Languages…", systemImage: "globe")
             }
             .help("Choose the project's caption, translation and dub languages")
-            if store.languageAssets.contains(where: { $0.kind == .dubVoice && $0.dubEngine == .elevenLabs && $0.state != .installed }) {
-                Button {
+        }
+    }
+}
+
+/// The buttons that fix what the banner says is missing.
+struct LanguageReadinessFixes: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.openURL) private var openURL
+    @Environment(\.openSettings) private var openSettings
+    @AppStorage("settings.selectedTab") private var settingsTab = "profile"
+    /// Before anything opens: a sheet these are in closes first.
+    var willStart: () -> Void = {}
+
+    var body: some View {
+        let missing = LanguageReadiness.missing(store.languageAssets)
+        Group {
+            if missing.contains(where: \.installable) {
+                Button("Install") { willStart(); store.installLanguageAssets() }
+                    .disabled(store.languageTranslationInstall?.current != nil
+                              || store.jobs.running.contains { $0.kind == .languageAssets })
+                    .help("Download what this Mac needs for these languages")
+            }
+            if missing.contains(where: { $0.kind == .dubVoice && $0.dubEngine == .elevenLabs }) {
+                Button(missing.contains(where: \.missingElevenLabsKey) ? "Add Key…" : "Choose Voices…") {
+                    willStart()
                     settingsTab = "ai"
                     openSettings()
-                } label: {
-                    ToolbarBubbleLabel(text: "Open Settings…", systemImage: "gearshape")
                 }
-                .help("Check your ElevenLabs key and account voices in Settings > AI.")
+                .help("Your ElevenLabs key and voices, in Settings › AI")
             }
-            if store.languageAssets.contains(where: {
-                $0.dubEngine != .elevenLabs && ($0.state == .unsupported || ($0.kind == .dubVoice && $0.state != .installed))
-            }) {
-                Button { openURL(SiriDubVoices.spokenContentSettingsURL) } label: {
-                    ToolbarBubbleLabel(text: "Open System Settings", systemImage: "gearshape")
-                }
-                .help("Download voices in Spoken Content. Siri voices also need a Clip Builder Dub shortcut. Unsupported recognizers require choosing another spoken language.")
+            if missing.contains(where: { $0.dubEngine != .elevenLabs && ($0.state == .unsupported || $0.kind == .dubVoice) }) {
+                Button("Open System Settings") { openURL(SiriDubVoices.spokenContentSettingsURL) }
+                    .help("Download voices in Spoken Content. Siri voices also need a Clip Builder Dub shortcut.")
             }
         }
+        .lineLimit(1).fixedSize()
     }
 }

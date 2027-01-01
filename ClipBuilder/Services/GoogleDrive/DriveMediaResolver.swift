@@ -13,6 +13,10 @@ actor DriveMediaResolver {
         databases.append((database, profile))
     }
 
+    func unregister(_ database: Database) {
+        databases.removeAll { $0.database === database }
+    }
+
     @discardableResult
     func ensureLocal(_ url: URL) async throws -> URL {
         guard url.isFileURL else { return url }

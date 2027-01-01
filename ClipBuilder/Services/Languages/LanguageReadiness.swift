@@ -90,13 +90,37 @@ nonisolated enum LanguageReadiness {
     static func summary(_ assets: [LanguageAsset]) -> String? {
         let missing = missing(assets)
         guard !missing.isEmpty else { return nil }
-        return missing.map { $0.title + ($0.state == .unsupported ? " (unsupported)" : "") }.joined(separator: ", ")
-            + " \(missing.count == 1 ? "is" : "are") not installed on this Mac."
+        /// "English and Portuguese", each language once.
+        func languages(_ assets: [LanguageAsset]) -> String? {
+            var names: [String] = []
+            for name in assets.map({ DubLanguageChoices.languageName($0.language) }) where !names.contains(name) { names.append(name) }
+            return names.isEmpty ? nil : names.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+        }
+        func of(_ kind: LanguageAsset.Kind, _ matches: (LanguageAsset) -> Bool) -> [LanguageAsset] {
+            missing.filter { $0.kind == kind && matches($0) }
+        }
+        var sentences: [String] = []
+        if let names = languages(of(.recognizer) { $0.state != .unsupported }) {
+            sentences.append("To transcribe \(names), this Mac needs a download.")
+        }
+        if let names = languages(of(.recognizer) { $0.state == .unsupported }) { sentences.append("This Mac cannot transcribe \(names).") }
+        for pair in of(.translation, { _ in true }) {
+            let names = pair.language.components(separatedBy: "→").map(DubLanguageChoices.languageName).joined(separator: " to ")
+            sentences.append(pair.state == .unsupported ? "This Mac cannot translate \(names)." : "To translate \(names), this Mac needs a download.")
+        }
+        if let names = languages(of(.dubVoice) { $0.missingElevenLabsKey }) { sentences.append("\(names) dubs need an ElevenLabs key.") }
+        if let names = languages(of(.dubVoice) { !$0.missingElevenLabsKey && $0.state == .unsupported }) {
+            sentences.append("The chosen voices do not speak \(names).")
+        }
+        if let names = languages(of(.dubVoice) { !$0.missingElevenLabsKey && $0.state != .unsupported }) {
+            sentences.append("There is no voice for \(names) dubs yet.")
+        }
+        return sentences.joined(separator: " ")
     }
 
     static func requireRecognizers(_ assets: [LanguageAsset]) throws {
         if let message = summary(assets.filter { $0.kind == .recognizer }) {
-            throw ScriptError.invalid(message + " Open Sources → Install, or change Project Languages.")
+            throw ScriptError.invalid(message + " Open Sources and click Install, or change the project's languages.")
         }
     }
 

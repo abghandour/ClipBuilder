@@ -527,7 +527,7 @@ struct ScenesView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: Theme.spaceM, alignment: .top)], spacing: Theme.spaceM) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: Theme.spaceM, alignment: .top)], spacing: Theme.spaceM) {
                             ForEach(filtered) { scene in
                                 gridCard(scene, in: contents)
                                     .id(scene.id)
@@ -1088,8 +1088,9 @@ struct SceneCard: View {
 
     private var presentCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            SceneInlinePlayer(scene: scene, clickPlays: false)
-                .aspectRatio(9 / 16, contentMode: .fit)
+            // Every card is as wide as the widest footage; a tall clip stands in the middle.
+            SceneInlinePlayer(scene: scene, clickPlays: false, whole: true)
+                .aspectRatio(16 / 9, contentMode: .fit)
                 .sceneBlurbPanel(scene, hovering: hovering)
                 .overlay(alignment: .bottomTrailing) {
                     DurationBadge(seconds: scene.duration)
@@ -1109,9 +1110,6 @@ struct SceneCard: View {
                 }
                 .overlay(alignment: .topTrailing) {
                     VStack(alignment: .trailing, spacing: 4) {
-                        if scene.wide {
-                            WideBadge()
-                        }
                         if childCount > 0 {
                             Text("SEQ · \(childCount)")
                                 .font(.badge)
@@ -1142,68 +1140,50 @@ struct SceneCard: View {
                 .opacity(scene.excluded ? 0.4 : 1)
                 .onHover { hovering = $0 }
 
-            Text("\(scene.videoFilename)  \(scene.startTime.timecode)–\(scene.endTime.timecode)")
+            Text(SceneCardText.title(scene))
+                .font(.callout.weight(.semibold))
+                .lineLimit(2, reservesSpace: true)
+                .help(scene.narrative ?? "")
+            Text(SceneCardText.place(scene))
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            if scene.parentSceneID != nil {
-                Text("↳ part of a sequence")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-
-            if !scene.tags.isEmpty {
-                SceneTagLine(tags: scene.tags)
-            }
-
-            if let narrative = scene.narrative {
-                Text(narrative)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .help(narrative)
-            }
+                .lineLimit(1).truncationMode(.middle)
 
             HStack(spacing: 8) {
-                Button(scene.favorite ? "Unfavorite" : "Favorite",
-                       systemImage: scene.favorite ? "heart.fill" : "heart") {
-                    store.toggleFavorite(scene)
+                SceneTagLine(tags: scene.tags)
+                if scene.isBRoll {
+                    Image(systemName: "rectangle.fill.on.rectangle.fill").foregroundStyle(.orange)
+                        .font(.caption).help("Marked as B-roll").accessibilityLabel("B-roll")
                 }
-                .foregroundStyle(scene.favorite ? .red : .secondary)
-                .help(scene.favoriteProvenance.map { "Favorited by \($0.provider == "claude" ? "Claude Code" : $0.brand.label)" }
-                      ?? (scene.favorite ? "Remove from Favorites (F)" : "Add to Favorites (F)"))
-                Button("Edit Scene", systemImage: "slider.horizontal.3") { onEdit?() }
-                    .help("Edit this scene's trim and framing (Return)")
-                Spacer()
-                Button(gradedGood ? "Clear Good Grade" : "Good Scene",
-                       systemImage: gradedGood ? "hand.thumbsup.fill" : "hand.thumbsup") {
-                    store.grade(scene, score: gradedGood ? nil : 5)
+                Group {
+                    Button(scene.favorite ? "Unfavorite" : "Favorite",
+                           systemImage: scene.favorite ? "heart.fill" : "heart") {
+                        store.toggleFavorite(scene)
+                    }
+                    .foregroundStyle(scene.favorite ? .red : .secondary)
+                    .help(scene.favoriteProvenance.map { "Favorited by \($0.provider == "claude" ? "Claude Code" : $0.brand.label)" }
+                          ?? (scene.favorite ? "Remove from Favorites (F)" : "Add to Favorites (F)"))
+                    Button(gradedGood ? "Clear Good Grade" : "Good Scene",
+                           systemImage: gradedGood ? "hand.thumbsup.fill" : "hand.thumbsup") {
+                        store.grade(scene, score: gradedGood ? nil : 5)
+                    }
+                    .foregroundStyle(gradedGood ? .green : .secondary)
+                    .help(gradedGood ? "Graded good. Click to clear the grade" : "Grade this scene good (G)")
+                    Button(gradedBad ? "Clear Bad Grade" : "Bad Scene",
+                           systemImage: gradedBad ? "hand.thumbsdown.fill" : "hand.thumbsdown") {
+                        store.grade(scene, score: gradedBad ? nil : 1)
+                    }
+                    .foregroundStyle(gradedBad ? .red : .secondary)
+                    .help(gradedBad ? "Graded bad. Click to clear the grade" : "Grade this scene bad (B)")
                 }
-                .foregroundStyle(gradedGood ? .green : .secondary)
-                .help(gradedGood ? "Graded good. Click to clear the grade" : "Grade this scene good (G)")
-                Button(gradedBad ? "Clear Bad Grade" : "Bad Scene",
-                       systemImage: gradedBad ? "hand.thumbsdown.fill" : "hand.thumbsdown") {
-                    store.grade(scene, score: gradedBad ? nil : 1)
-                }
-                .foregroundStyle(gradedBad ? .red : .secondary)
-                .help(gradedBad ? "Graded bad. Click to clear the grade" : "Grade this scene bad (B)")
-                Button("Transcript", systemImage: "text.quote") { onTranscript() }
-                    .help("Show this scene's transcript")
-                Button(scene.excluded ? "Unhide Scene" : "Hide Scene",
-                       systemImage: scene.excluded ? "eye" : "eye.slash") {
-                    store.setExcluded(scene, excluded: !scene.excluded)
-                }
-                .help("Hide or unhide this scene (H)")
-                Button(scene.isBRoll ? "Remove B-roll Mark" : "Mark as B-roll",
-                       systemImage: scene.isBRoll ? "rectangle.fill.on.rectangle.fill" : "rectangle.on.rectangle") {
-                    store.setSceneBRoll(scene, isBRoll: !scene.isBRoll)
-                }
-                .foregroundStyle(scene.isBRoll ? .orange : .secondary)
-                .help(scene.isBRoll ? "Marked as B-roll. Click to remove the mark" : "Mark this scene as B-roll")
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderlessHover)
+                .fixedSize()
+                Menu { sceneActions } label: { Image(systemName: "ellipsis") }
+                    .menuStyle(.button).buttonStyle(.borderlessHover).menuIndicator(.hidden).fixedSize()
+                    .help("Edit, transcript, Builder, B-roll and hide")
+                    .accessibilityLabel("More Actions")
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderlessHover)
             .controlSize(.small)
         }
         .padding(Theme.spaceS)
@@ -1230,14 +1210,24 @@ struct SceneCard: View {
             }
             Button(scene.favorite ? "Unfavorite" : "Favorite") { store.toggleFavorite(scene) }
                 .help("Toggle this scene's favorite mark (F)")
-            Button("Edit Scene") { onEdit?() }
-                .help("Edit this scene's trim and framing (Return)")
-            Button("Add to Builder") {
-                store.addScenesToBuilder([scene])
-            }
-            Button(scene.isBRoll ? "Remove B-roll Mark" : "Mark as B-roll") {
-                store.setSceneBRoll(scene, isBRoll: !scene.isBRoll)
-            }
+            sceneActions
         }
+    }
+
+    /// The card's less used actions, in its menu and on a right click.
+    @ViewBuilder private var sceneActions: some View {
+        Button("Edit Scene…", systemImage: "slider.horizontal.3") { onEdit?() }
+            .help("Edit this scene's trim and framing (Return)")
+        Button("Transcript…", systemImage: "text.quote") { onTranscript() }
+        Button("Add to Builder", systemImage: "hammer") { store.addScenesToBuilder([scene]) }
+        Divider()
+        Button(scene.isBRoll ? "Remove B-roll Mark" : "Mark as B-roll",
+               systemImage: scene.isBRoll ? "rectangle.fill.on.rectangle.fill" : "rectangle.on.rectangle") {
+            store.setSceneBRoll(scene, isBRoll: !scene.isBRoll)
+        }
+        Button(scene.excluded ? "Unhide Scene" : "Hide Scene", systemImage: scene.excluded ? "eye" : "eye.slash") {
+            store.setExcluded(scene, excluded: !scene.excluded)
+        }
+        .help("Hide or unhide this scene (H)")
     }
 }

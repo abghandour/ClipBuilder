@@ -2,21 +2,22 @@ import SwiftUI
 
 /// Step 1 (mockup 01-video): the project's interviews, podcasts and talking
 /// heads, with their transcript state. A video with no type yet is listed
-/// with Set Type; other types are counted in a line that links to Express.
+/// with Set Type; fights and training are listed below and open in Express.
 struct NanoVideoStep: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
         let nano = store.nano
         let shown = NanoVideoFilter.filtered(nano.videos, search: nano.videoSearch)
+        let away = NanoVideoFilter.away(nano.awayVideos, search: nano.videoSearch)
         VStack(alignment: .leading, spacing: Theme.spaceM) {
             header
             if let error = nano.sourcesError {
                 FormCaption(error, tone: .warning)
                 Button("Try Again") { Task { await store.nanoLoadSources() } }
-            } else if nano.videos.isEmpty, nano.isLoadingSources {
+            } else if nano.videos.isEmpty, nano.awayVideos.isEmpty, nano.isLoadingSources {
                 ProgressView("Loading videos…").frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if nano.videos.isEmpty {
+            } else if nano.videos.isEmpty, nano.awayVideos.isEmpty, nano.actionVideos.isEmpty {
                 ContentUnavailableView {
                     Label("No interviews, podcasts or talking heads", systemImage: "person.wave.2")
                 } description: {
@@ -31,7 +32,8 @@ struct NanoVideoStep: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Theme.spaceM) {
-                        if shown.isEmpty {
+                        if shown.isEmpty, away.isEmpty, !nano.videoSearch.isEmpty,
+                           NanoVideoFilter.filtered(nano.actionVideos, search: nano.videoSearch).isEmpty {
                             Text("No video matches “\(nano.videoSearch)”.")
                                 .foregroundStyle(.secondary)
                         }
@@ -40,8 +42,12 @@ struct NanoVideoStep: View {
                             ForEach(shown) { video in
                                 NanoVideoCard(video: video, selected: video.id == nano.videoID)
                             }
+                            ForEach(away) { NanoAwayCard(video: $0) }
                         }
-                        othersLine
+                        if let line = NanoVideoFilter.whereLine(here: nano.videos.count, away: nano.awayVideos) {
+                            Text(line).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        action
                     }
                     .padding(2)
                 }
@@ -59,22 +65,56 @@ struct NanoVideoStep: View {
                     .font(.callout).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer(minLength: Theme.spaceS)
+            Button { store.nanoOpenFull() } label: {
+                Label("From an Idea or Several Videos…", systemImage: "pencil").lineLimit(1).fixedSize()
+            }
+            .help("Write what you want and let the app look through your footage, in the Full tab")
             TextField("Find a video", text: $nano.videoSearch)
                 .textFieldStyle(.roundedBorder).frame(maxWidth: 240)
         }
     }
 
+    /// Fights and training: picked here, made in Express.
     @ViewBuilder
-    private var othersLine: some View {
-        if let line = NanoVideoFilter.othersLine(store.nano.otherVideos) {
-            HStack(spacing: 4) {
-                Text(line).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-                Button("Open Express") { store.nanoOpenExpress() }
-                    .buttonStyle(.link).lineLimit(1).fixedSize()
-                    .help("Make reels of fights and training in the Express tab")
+    private var action: some View {
+        let videos = NanoVideoFilter.filtered(store.nano.actionVideos, search: store.nano.videoSearch)
+        if !videos.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("From the action").font(.headline)
+                Text("The app finds the strikes and the big moments. Opens in Express.")
+                    .font(.callout).foregroundStyle(.secondary).lineLimit(1)
             }
-            .font(.callout)
+            .padding(.top, Theme.spaceS)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 300), spacing: Theme.spaceM, alignment: .top)],
+                      alignment: .leading, spacing: Theme.spaceM) {
+                ForEach(videos) { video in
+                    Button { store.openWizard(with: [video]) } label: { NanoActionCard(video: video) }
+                        .buttonStyle(.plain)
+                        .help("Make reels from \(video.filename) in Express")
+                }
+            }
         }
+    }
+}
+
+private struct NanoActionCard: View {
+    let video: VideoRecord
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.spaceXS) {
+            VideoThumbnail(url: video.url, time: min(1, video.duration / 2), cornerRadius: Theme.mediaRadius)
+                .aspectRatio(16 / 9, contentMode: .fit)
+            Text(video.filename).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+            HStack(spacing: Theme.spaceS) {
+                Text("\(video.type?.label ?? "No type") · \(video.duration.timecode)").foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Label("Express", systemImage: WizardMode.express.systemImage).foregroundStyle(Color.accentColor)
+            }
+            .font(.caption).lineLimit(1)
+        }
+        .padding(Theme.spaceS)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: Theme.cardRadius))
+        .contentShape(Rectangle())
     }
 }
 
@@ -108,6 +148,37 @@ enum NanoVideoStatus {
         case .notReviewed: return [language, "not reviewed"].compactMap { $0 }.joined(separator: ", ")
         case .changedSinceReview: return [language, "changed since review"].compactMap { $0 }.joined(separator: ", ")
         }
+    }
+}
+
+/// A video whose file is not on this Mac: shown, not pickable, with its
+/// Download button or the reason there is none.
+private struct NanoAwayCard: View {
+    let video: VideoRecord
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.spaceXS) {
+            RoundedRectangle(cornerRadius: Theme.mediaRadius)
+                .strokeBorder(.tertiary, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay {
+                    Image(systemName: video.driveFileID != nil ? "cloud" : "externaldrive.badge.questionmark")
+                        .font(.title).foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    Text(video.duration.timecode).font(.caption2.weight(.semibold)).monospacedDigit()
+                        .foregroundStyle(.secondary).padding(8)
+                }
+            Text(video.filename).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle)
+            Text(NanoVideoFilter.awayText(video)).font(.caption)
+                .foregroundStyle(video.driveFileID != nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange)).lineLimit(2)
+            MissingFootageDownloadButton(video: video).controlSize(.small)
+        }
+        .padding(Theme.spaceS)
+        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: Theme.cardRadius))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(video.filename), not on this Mac")
     }
 }
 

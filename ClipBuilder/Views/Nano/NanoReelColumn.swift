@@ -24,6 +24,9 @@ struct NanoTranscriptStep: View {
         .sheet(item: Binding(get: { store.nano.brollSheet }, set: { store.nano.brollSheet = $0 })) { request in
             NanoBRollSheet(request: request)
         }
+        .sheet(isPresented: Binding(get: { store.nano.severalShown }, set: { store.nano.severalShown = $0 })) {
+            NanoSeveralSheet(video: video)
+        }
         .confirmationDialog(passageQuestion, isPresented: Binding(
             get: { store.nano.passageChange != nil }, set: { if !$0 { store.nano.passageChange = nil } }),
                             titleVisibility: .visible, presenting: store.nano.passageChange) { change in
@@ -89,6 +92,7 @@ private struct NanoPassagePanel: View {
             if tabs.count > 1 { NanoLanguageTabs(video: video, languages: tabs) }
             NanoVoiceRow(video: video, gaps: gaps)
             meter(whole: whole)
+            if !whole, nano.language == nil { NanoPostRulesRow() }
             if tabs.count > 1, !clips.isEmpty { NanoCheckRow() }
             if store.nanoIsFindingAllMoods {
                 HStack(spacing: Theme.spaceXS) {
@@ -120,6 +124,8 @@ private struct NanoPassagePanel: View {
                 }
             }
             .padding(.top, Theme.spaceXS)
+            // Several Reels generates from this step.
+            ReviewedGenerateBar(panel: .nano, videoIDs: [video.id])
         }
         .padding([.vertical, .leading], Theme.spaceM)
         // The cards' scroller sits in this margin.

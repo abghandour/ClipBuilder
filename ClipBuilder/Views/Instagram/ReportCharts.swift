@@ -7,7 +7,7 @@ struct FollowerLineChart: View {
 
     var body: some View {
         if series.count < 2 {
-            EmptyNote(text: "Follower history builds up with each Refresh (or import the peace-grappler history in Settings).")
+            EmptyNote(text: "Follower history builds up with each Refresh.")
         } else {
             let values = series.map(\.value)
             let low = (values.min() ?? 0), high = (values.max() ?? 0)

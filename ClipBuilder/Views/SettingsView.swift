@@ -7,31 +7,24 @@ struct SettingsView: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        TabView(selection: $selectedTab) {
-            ProfileSettingsTab()
-                .tabItem { Label("Profile", systemImage: "person.crop.square") }
-                .tag("profile")
-            TasteSettingsTab()
-                .tabItem { Label("Taste", systemImage: "graduationcap") }
-                .tag("taste")
-            GeneralSettingsTab()
-                .tabItem { Label("General", systemImage: "gearshape") }
-                .tag("general")
-            AISettingsTab()
-                .tabItem { Label("AI", systemImage: "sparkles") }
-                .tag("ai")
-            TeamSettingsTab()
-                .tabItem { Label("Team", systemImage: "person.2") }
-                .tag("team")
-            GoogleDriveSettingsView()
-                .tabItem { Label("Google Drive", systemImage: "cloud") }
-                .tag("googleDrive")
-            InstagramSettingsTab()
-                .tabItem { Label("Instagram", systemImage: "play.rectangle.on.rectangle") }
-                .tag("instagram")
-            PublishingSettingsTab()
-                .tabItem { Label("Social", systemImage: "megaphone") }
-                .tag("publishing")
+        let place = SettingsTab.resolve(selectedTab)
+        TabView(selection: Binding(get: { place.tab }, set: { selectedTab = $0.rawValue })) {
+            ForEach(SettingsTab.allCases, id: \.self) { tab in
+                Group {
+                    switch tab {
+                    case .profile: ProfileSettingsTab()
+                    case .taste: TastePages(page: place.page) { TasteSettingsTab() }
+                    case .general: GeneralSettingsTab()
+                    case .ai: AISettingsTab()
+                    case .accounts: AccountsSettingsTab(page: place.page) { InstagramSettingsTab() }
+                    case .paid: PaidSettingsTab()
+                    case .team: TeamSettingsTab()
+                    case .help: HelpSettingsTab()
+                    }
+                }
+                .tabItem { Label(tab.title, systemImage: tab.symbol) }
+                .tag(tab)
+            }
         }
         .safeAreaInset(edge: .top) {
             if let project = store.activeProject {
@@ -49,7 +42,7 @@ struct SettingsView: View {
         .sheet(item: Bindable(store).settingsProviderSignIn) { model in ProviderSignInSheet(model: model) }
         .frame(minWidth: 700, idealWidth: 760, minHeight: 520, idealHeight: 640)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Label((selectedTab == "googleDrive" || selectedTab == "team") ? "Your connection is saved securely on this Mac" : "Changes save automatically", systemImage: "checkmark")
+            Label(place.tab == .accounts || place.tab == .team ? "Your connection is saved securely on this Mac" : "Changes save automatically", systemImage: "checkmark")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -88,6 +81,8 @@ private struct InstagramSettingsTab: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            InstagramAccountChoices()
 
             Section("Own Accounts (Graph API)") {
                 ForEach(store.settings.instagram.connections) { connection in
@@ -398,7 +393,7 @@ private struct ProfileSettingsTab: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This removes the profile configuration and its scene database. Source and output video files are not touched.")
+            Text("The profile, its library and its paid voices move to the Trash. Source and output video files are not touched.")
         }
     }
 
@@ -619,6 +614,7 @@ private struct TasteSettingsTab: View {
 // MARK: - General
 
 private struct GeneralSettingsTab: View {
+    @AppStorage(WorkNotifier.enabledKey) private var tellsWhenDone = true
     @Environment(AppStore.self) private var store
     @AppStorage(SettingsStore.dataFolderDefaultsKey) private var dataFolder = ""
     @State private var dataFolderDraft = ""
@@ -645,7 +641,11 @@ private struct GeneralSettingsTab: View {
     var body: some View {
         @Bindable var store = store
         Form {
-            FeedbackSettingsSection()
+            Section {
+                Toggle("Tell me when long work ends", isOn: $tellsWhenDone)
+                Text("A Mac notification when a reel, an analysis or another long job ends or fails while you are in another app.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section {
                 LabeledContent("Analysis mode") {
                     Text("Visual + transcript-first podcasts")
@@ -776,6 +776,7 @@ private struct GeneralSettingsTab: View {
             if AppChannel.current == .beta {
                 ChannelSettingsSection()
             }
+            LibraryCopiesSection()
             Section("Storage") {
                 HStack {
                     // Edits land in a draft and are validated on commit, so
@@ -797,9 +798,8 @@ private struct GeneralSettingsTab: View {
                         .font(.caption)
                         .foregroundStyle(.red)
                 }
-                Text("Databases and caches live here, and must stay on the internal disk (video files can live on external drives). Point this at a clip-builder checkout's data/ folder to share scene databases with the Python app, then relaunch.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                FormCaption("Your library lives here and must stay on this Mac's own disk. Videos can be on other drives. Open the app again after changing it.")
+                StorageUseRows()
             }
 
             Section("Required Tools") {
@@ -858,7 +858,6 @@ private struct GeneralSettingsTab: View {
 // MARK: - AI
 
 private struct AISettingsTab: View {
-    @State private var showingLearned = false
     @Environment(AppStore.self) private var store
     @State private var elevenLabsKey = ""
     @State private var elevenLabsResult: String?
@@ -1029,10 +1028,8 @@ private struct AISettingsTab: View {
             Text("Every Wizard plan reads \(count) active rule\(count == 1 ? "" : "s"), plus your style, taste, vocabulary and benchmarks. Review, edit and share all of it in AI Lessons.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Button("Manage in AI Lessons") { showingLearned = true }
-                .sheet(isPresented: $showingLearned) {
-                    LearnedPreferencesView().frame(minWidth: 760, minHeight: 560)
-                }
+            Button("Manage in AI Lessons") { UserDefaults.standard.set("lessons", forKey: "settings.selectedTab") }
+                .lineLimit(1).fixedSize()
         }
     }
 
@@ -1071,7 +1068,7 @@ private struct AISettingsTab: View {
                         // A model chosen here is the user's: the one-time
                         // Eleven v4 default never replaces it later.
                         store.settings.ai.elevenLabsDefaultsVersion = DubDefaults.elevenLabsVersion
-                        store.saveSettings()
+                        store.shareDubModels()
                         // An open dub review counts credits by the saved model.
                         NotificationCenter.default.post(name: ElevenLabsVoices.settingsChanged, object: nil)
                     }
@@ -1085,6 +1082,7 @@ private struct AISettingsTab: View {
             }
             FormCaption("Used for dubs, dub review and voice samples."
                 + (showsElevenLabsV4 ? " Eleven v4 is ElevenLabs' newest, with the closest clones." : ""))
+            if store.activeProfile.teamID != nil { FormCaption(TeamDubModels.note) }
             FormCaption("The transcription model is chosen in General › Transcription.")
         }
         Section("Dub words") {
@@ -1144,6 +1142,9 @@ private struct AISettingsTab: View {
                     case .onDevice:
                         FighterBodyDetectorSection()
                         OnDeviceSettingsSection()
+                        Section {
+                            DisclosureGroup("Models trained on this Mac") { ReelModelsLearnedSection() }
+                        }
                     case .learning: learningPane
                     case .elevenLabs: elevenLabsPane
                     case .lipSync: LipSyncSettingsPane()

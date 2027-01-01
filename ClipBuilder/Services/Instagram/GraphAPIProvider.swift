@@ -29,7 +29,7 @@ nonisolated struct GraphAPIProvider: InstagramProvider {
     private var expiredTokenMessage: String {
         flavor == .instagram
             ? "Instagram Login token expired or was revoked; generate a new one in the Meta app dashboard"
-            : "Instagram access token expired or invalid — Reconnect in Settings → Instagram."
+            : "Instagram access token expired or invalid — Reconnect in Settings → Accounts."
     }
 
     private var permissionNames: String {
@@ -115,7 +115,7 @@ nonisolated struct GraphAPIProvider: InstagramProvider {
                     ? "instagram_business_content_publish" : "instagram_content_publish"
                 throw InstagramError.fetchFailed(
                     "Instagram refused the request: \(message) — the connected token likely lacks the "
-                    + "\(permission) permission; reconnect in Settings → Instagram with a token that includes it")
+                    + "\(permission) permission; reconnect in Settings → Accounts with a token that includes it")
             default:
                 throw InstagramError.fetchFailed("Graph API: \(message)")
             }

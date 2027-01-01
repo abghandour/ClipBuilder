@@ -23,7 +23,7 @@ struct LanguageReadinessTests {
         for state in [LanguageAsset.State.downloadable, .unsupported, .missing] {
             let blocked = [LanguageAsset(kind: .recognizer, language: "pt-BR", state: state)]
             #expect(throws: ScriptError.self) { try LanguageReadiness.requireRecognizers(blocked) }
-            #expect(LanguageReadiness.summary(blocked)?.contains("recognizer") == true)
+            #expect(LanguageReadiness.summary(blocked)?.contains("transcribe") == true)
         }
     }
 
@@ -57,7 +57,7 @@ struct LanguageReadinessTests {
         let asset = try #require(assets.first)
         #expect(asset.state == .unsupported)
         #expect(!asset.missingElevenLabsKey)
-        #expect(LanguageReadiness.summary(assets)?.contains("(unsupported)") == true)
+        #expect(LanguageReadiness.summary(assets)?.contains("do not speak") == true)
         #expect(await stub.requests.isEmpty)
     }
 

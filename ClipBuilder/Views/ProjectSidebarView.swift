@@ -44,13 +44,13 @@ struct ProjectSidebarView: View {
         }
         if store.socialMenu.canConnectMore, store.isSocialMenuReady {
             Button("Add Platform…", systemImage: "plus.circle") {
-                settingsTab = "publishing"
+                settingsTab = "accounts"
                 openSettings()
             }
             .buttonStyle(.borderlessHover)
             .lineLimit(1)
             .padding(.leading, Theme.sidebarRowIndent)
-            .help("Connect Instagram or YouTube in Settings → Social")
+            .help("Connect Instagram or YouTube in Settings → Accounts")
         }
     }
     /// The project group's header: the current project's name, so the rows
@@ -122,15 +122,18 @@ struct ProjectSidebarView: View {
                 Section("Social") { socialRows }
 
                 Section("Resources") {
-                    ForEach(SidebarSection.resourceSections) { section in
+                    row(.recipes)
+                    ForEach(ResourceGroup.allCases) { group in
                         Label {
-                            Text(section.title)
+                            Text(group.title)
                         } icon: {
-                            Image(systemName: section.systemImage)
-                                .foregroundStyle(section.tint)
+                            Image(systemName: group.systemImage).foregroundStyle(group.members[0].tint)
                         }
                         .padding(.leading, Theme.sidebarRowIndent)
-                        .tag(section)
+                        .tag(group.member(selected: store.selectedSection, last: UserDefaults.standard.string(forKey: group.lastKey),
+                                          hasProject: store.activeProjectID != nil))
+                        .disabled(group == .files && store.activeProjectID == nil)
+                        .help(group.help)
                     }
                 }
             }

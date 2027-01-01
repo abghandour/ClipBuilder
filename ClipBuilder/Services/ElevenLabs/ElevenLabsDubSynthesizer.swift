@@ -43,24 +43,27 @@ actor ElevenLabsDubSynthesizer {
         defer { release(plain) }
         try Task.checkCancellation()
         if hasAudio(output) {
-            if rate == 1 { ElevenLabsDubUsage.current?.reuse(characters: text.count) }
+            if rate == 1 { ElevenLabsDubUsage.current?.reuse(characters: text.count, model: settings.model) }
             return output
         }
-        if rate == 1, hasAudio(plain) { ElevenLabsDubUsage.current?.reuse(characters: text.count) }
+        if rate == 1, hasAudio(plain) { ElevenLabsDubUsage.current?.reuse(characters: text.count, model: settings.model) }
         if !hasAudio(plain) {
             guard let key = try key(), !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw ElevenLabsError.invalidKey
             }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try Task.checkCancellation()
-            ElevenLabsDubUsage.current?.request(characters: text.count)
-            let audio = try await client(key).speak(text: text, voiceID: voiceID,
-                                                   model: settings.model, settings: settings)
-            try Task.checkCancellation()
-            let spoken = directory.appendingPathComponent(UUID().uuidString + ".mp3")
-            defer { try? FileManager.default.removeItem(at: spoken) }
-            try audio.write(to: spoken)
-            try await convert(spoken, rate: 1, to: plain, directory: directory)
+            let client = client(key), chosen = settings
+            try await PaidLimits.check(.elevenLabs, adding: Double(text.count) * ElevenLabsDubUsage.likelyCreditsPerCharacter(settings.model))
+            // Stop never throws away a voice that was paid for.
+            try await PaidCall.finish {
+                ElevenLabsDubUsage.current?.request(characters: text.count)
+                let audio = try await client.speak(text: text, voiceID: voiceID, model: chosen.model, settings: chosen)
+                let spoken = directory.appendingPathComponent(UUID().uuidString + ".mp3")
+                defer { try? FileManager.default.removeItem(at: spoken) }
+                try audio.write(to: spoken)
+                try await self.convert(spoken, rate: 1, to: plain, directory: directory)
+            }
         }
         if output != plain {
             try await convert(plain, rate: rate, to: output, directory: directory)

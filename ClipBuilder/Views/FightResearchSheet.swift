@@ -114,7 +114,7 @@ struct FightResearchSheet: View {
                         }
                     }
                     .disabled(running || fighters.trimmingCharacters(in: .whitespaces).isEmpty)
-                    .help("Crawl the sources configured in Settings → Profile → Fight Research Sources (plain web requests — Reddit's public API, site-scoped search), then summarize fan reactions with the Fight research model from Settings → AI")
+                    .help("Crawl the sources configured in Settings → Brand → Fight Research Sources (plain web requests — Reddit's public API, site-scoped search), then summarize fan reactions with the Fight research model from Settings → AI")
                     if !progress.isEmpty {
                         VStack(alignment: .leading, spacing: 2) {
                             ForEach(Array(progress.suffix(6).enumerated()), id: \.offset) { _, line in

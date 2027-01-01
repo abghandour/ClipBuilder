@@ -302,14 +302,14 @@ nonisolated enum DubClipPhrases {
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Beside the profile's database, local to this Mac. The same cut always
+    /// In the library's own folder, local to this Mac. The same cut always
     /// reads the same, so its voice is never bought twice.
     static func file(database: URL) -> URL {
-        database.deletingLastPathComponent().appendingPathComponent("dub_phrases.json")
+        LibraryFiles.url("dub_phrases.json", database: database)
     }
 
     static func load(_ file: URL) -> [String: String] {
-        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        KeptFile.read([String: String].self, from: file) ?? [:]
     }
 
     private static let writing = Mutex(())
@@ -321,7 +321,7 @@ nonisolated enum DubClipPhrases {
             if stored.count > limit {
                 for key in stored.keys.filter({ answers[$0] == nil }).prefix(stored.count - limit) { stored[key] = nil }
             }
-            try JSONEncoder().encode(stored).write(to: file, options: .atomic)
+            try KeptFile.write(stored, to: file)
         }
     }
 }

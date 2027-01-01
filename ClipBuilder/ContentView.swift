@@ -16,12 +16,34 @@ final class TerminationDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         BuildMarker.markDockIcon()
+        Task { await StorageUse.leaveOutOfBackups(in: SettingsStore.cacheDirectory) }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let store, !store.hasFlushedForTermination else {
             BugReporter.markCleanExit()
+            ProcessRunner.endAll()
             return .terminateNow
+        }
+        let work = store.workLostByQuitting
+        if !work.isEmpty {
+            let alert = NSAlert()
+            // Reels on hold never end by themselves: there is nothing to wait for.
+            let canWait = !store.runningWork.isEmpty
+            alert.messageText = RunningWork.title(work, canWait: canWait)
+            alert.informativeText = RunningWork.message(work, canWait: canWait)
+            if canWait { alert.addButton(withTitle: "Quit When Done") }
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
+            switch alert.runModal() {
+            case .alertFirstButtonReturn where canWait:
+                store.quitWhenDone()
+                return .terminateCancel
+            case canWait ? .alertThirdButtonReturn : .alertSecondButtonReturn: break
+            default:
+                store.stayOpen()
+                return .terminateCancel
+            }
         }
         // Deferring only works when `terminate` was reached from the event
         // loop (Cmd-Q). A caller inside a main-queue callout must flush first
@@ -30,6 +52,7 @@ final class TerminationDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             await store.flushForTermination()
             BugReporter.markCleanExit()
+            ProcessRunner.endAll()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -220,17 +243,13 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     /// People sit with the project: a project's People screen shows only
     /// people with footage in it (identities stay profile-wide).
     static let projectSections: [SidebarSection] = [.sources, .scenes, .wizard, .timelines, .outputs, .people]
-    /// Every resource library is its own row: one click, one screen, as the
-    /// app always had it — a tab strip inside one screen hid them.
-    /// AI Lessons sits with the resources: like them it is profile-wide and
-    /// syncs with the Drive home (up when a nickname is set, down always).
-    /// Order: picture (framing, grade, joins, bumpers), then text and
-    /// graphics, then sound, then organizing, then the lessons.
+    /// The profile's libraries, as the View menu lists them. The sidebar
+    /// shows Recipes, Look and Files (`ResourceGroup`), whose pages are tabs.
+    /// AI Lessons is beside Taste in Settings.
     static let resourceSections: [SidebarSection] = [
         .recipes,
-        .screenCrops, .looks, .effects, .bumpers,
-        .text, .images,
-        .music, .learned,
+        .text, .screenCrops, .looks, .effects,
+        .images, .music, .bumpers,
     ]
     /// `social` is what `SocialMenu` lists for the open profile.
     static func visibleSections(social: [SidebarSection]) -> [SidebarSection] {
@@ -369,6 +388,32 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     }
 }
 
+/// Sidebar rows that hold several libraries, one tab each.
+enum ResourceGroup: String, CaseIterable, Identifiable {
+    case look, files
+
+    var id: String { rawValue }
+    var title: String { self == .look ? "Look" : "Files" }
+    var systemImage: String { self == .look ? "paintpalette" : "folder" }
+    var help: String { members.map(\.title).joined(separator: ", ") }
+    var members: [SidebarSection] { self == .look ? [.text, .screenCrops, .looks, .effects] : [.images, .music, .bumpers] }
+
+    static func containing(_ section: SidebarSection) -> ResourceGroup? {
+        allCases.first { $0.members.contains(section.projectDestination) }
+    }
+
+    /// The tab the row opens: the one on screen, else the last one used.
+    /// Only Text opens without a project.
+    func member(selected: SidebarSection, last: String?, hasProject: Bool = true) -> SidebarSection {
+        guard hasProject else { return members[0] }
+        let shown = selected.projectDestination
+        if members.contains(shown) { return shown }
+        return last.flatMap(SidebarSection.init).flatMap { members.contains($0) ? $0 : nil } ?? members[0]
+    }
+
+    var lastKey: String { "sidebar.last.\(rawValue)" }
+}
+
 struct MainWindowView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openSettings) private var openSettings
@@ -460,6 +505,7 @@ struct MainWindowView: View {
         .sheet(item: $store.pendingRenameReview) { request in
             RenameReviewSheet(request: request)
         }
+        .modifier(ProjectNameQuestionAlert(store: store))
         .alert(store.currentNotice?.title ?? "", isPresented: Binding(
             get: { store.currentNotice != nil },
             set: { if !$0 { store.dismissCurrentNotice() } }
@@ -651,4 +697,31 @@ struct MainWindowView: View {
 #Preview {
     MainWindowView()
         .environment(AppStore())
+}
+
+/// A project name that is already in use: open that one, or go on.
+private struct ProjectNameQuestionAlert: ViewModifier {
+    let store: AppStore
+
+    func body(content: Content) -> some View {
+        content
+        .alert("That Name Is Taken", isPresented: Binding(get: { store.projectNameQuestion != nil },
+                                                          set: { if !$0 { store.projectNameQuestion = nil } }),
+               presenting: store.projectNameQuestion) { question in
+            switch question.action {
+            case .create(let videoIDs):
+                Button("Open “\(question.existing.name)”") {
+                    if question.existing.archived { store.setProjectArchived(question.existing, archived: false) }
+                    if !videoIDs.isEmpty { store.addVideos(videoIDs, to: question.existing.id) }
+                    store.selectProject(question.existing.id)
+                }
+                Button("Make Another") { store.createProject(named: question.name, videoIDs: videoIDs, sameName: true) }
+            case .rename(let project):
+                Button("Use It Anyway") { store.renameProject(project, to: question.name, sameName: true) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { question in
+            Text(question.message)
+        }
+    }
 }

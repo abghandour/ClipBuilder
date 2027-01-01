@@ -38,7 +38,8 @@ extension AppStore {
                         videos: newVideos, attached: attached, driveConnected: connected, enabled: enabled)
                 }.value
                 if let reason = decision.reason {
-                    appendLog(\.analysisLog, ["Team: \(reason.rawValue)"])
+                    // Without a team there is nothing to say.
+                    if reason != .notAttached { appendLog(\.analysisLog, ["Upload to the team's Drive: \(reason.rawValue)"]) }
                     if reason == .driveNotConnected, !newVideos.isEmpty, !didShowAutoDriveUploadNotice {
                         didShowAutoDriveUploadNotice = true
                         presentNotice("Google Drive", "Connect Google Drive so your team can download new sources")
@@ -61,7 +62,7 @@ extension AppStore {
                     googleDrive.uploadJob(for: $0, profile: profile.profileName) == nil
                 }
                 if candidates.isEmpty {
-                    appendLog(\.analysisLog, ["Team: nothing new"])
+                    appendLog(\.analysisLog, ["Upload to the team's Drive: nothing new"])
                     return
                 }
                 googleDrive.enqueueUpload(candidates, folder: folder.id, profile: profile.profileName,

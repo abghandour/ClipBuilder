@@ -173,13 +173,13 @@ nonisolated enum NanoPassageCheck {
 
     // MARK: Remembered
 
-    /// Beside the profile's database, local to this Mac.
+    /// In the library's own folder, local to this Mac.
     static func file(database: URL) -> URL {
-        database.deletingLastPathComponent().appendingPathComponent("nano_passage_checks.json")
+        LibraryFiles.url("nano_passage_checks.json", database: database)
     }
 
     static func load(_ file: URL) -> [String: Note] {
-        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: Note].self, from: $0) } ?? [:]
+        KeptFile.read([String: Note].self, from: file) ?? [:]
     }
 
     private static let writing = Mutex(())
@@ -191,7 +191,7 @@ nonisolated enum NanoPassageCheck {
             if stored.count > limit {
                 for key in stored.keys.filter({ notes[$0] == nil }).prefix(stored.count - limit) { stored[key] = nil }
             }
-            try JSONEncoder().encode(stored).write(to: file, options: .atomic)
+            try KeptFile.write(stored, to: file)
         }
     }
 }

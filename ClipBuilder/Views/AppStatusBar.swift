@@ -112,6 +112,11 @@ struct AppStatusBar: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: Theme.spaceS)
+            if store.quitsWhenDone {
+                Button("Quits When Done", systemImage: "xmark.circle") { store.stayOpen() }
+                    .lineLimit(1).fixedSize()
+                    .help("Clip Builder closes once the running work ends. Click to keep it open.")
+            }
             // Recovery actions appear only when something needs recovering;
             // an always-present menu that is usually empty reads as broken.
             recoveryActions
@@ -360,7 +365,8 @@ struct StatusBarSummary: Equatable {
             detail = store.unifiedLog.last(where: { $0.channel == first.channel })?.text
             symbol = "circle.fill"; tint = Theme.createTint; busy = true; progress = first.progress
         } else {
-            title = store.unifiedLog.last.map { "[\($0.channel)] \($0.text)" } ?? "Ready"
+            // The log has the rest: its last line, out of place here, reads like a fault.
+            title = "Ready"
             detail = nil; symbol = "circle.fill"; tint = .secondary; busy = false; progress = nil
         }
     }

@@ -75,15 +75,13 @@ nonisolated enum DubOverlayTranslation {
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Beside the profile's database, local to this Mac.
+    /// In the library's own folder, local to this Mac.
     static func file(database: URL) -> URL {
-        database.deletingLastPathComponent().appendingPathComponent("dub_overlay_texts.json")
+        LibraryFiles.url("dub_overlay_texts.json", database: database)
     }
 
     static func load(_ file: URL) -> [String: String] {
-        guard let data = try? Data(contentsOf: file),
-              let stored = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
-        return stored
+        KeptFile.read([String: String].self, from: file) ?? [:]
     }
 
     /// Every text's remembered translation, or nil when any is missing
@@ -161,7 +159,7 @@ nonisolated enum DubOverlayTranslation {
             for change in changes where !filling
                 || stored[change.slot]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false { stored[change.slot] = change.text }
             if stored.count > limit { stored = Dictionary(uniqueKeysWithValues: stored.sorted { $0.key < $1.key }.suffix(limit).map { ($0.key, $0.value) }) }
-            try JSONEncoder().encode(stored).write(to: file, options: .atomic)
+            try KeptFile.write(stored, to: file)
             // Only words that reached the disk count as written.
             if !filling { written.merge(marks) { max($0, $1) } }
         }

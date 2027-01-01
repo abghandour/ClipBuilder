@@ -85,7 +85,9 @@ nonisolated enum ChannelImport {
 
     /// Replaces `target` with a snapshot of `source`. The caller has closed
     /// its own connection to `target`; `source` may be open elsewhere.
-    static func copyLibrary(from source: URL, to target: URL) throws {
+    /// `withFiles` brings what the library keeps in its own folder: without
+    /// its paid voices the other app would buy them again.
+    static func copyLibrary(from source: URL, to target: URL, withFiles: Bool = true) throws {
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
         for suffix in ["", "-wal", "-shm"] {
@@ -95,6 +97,26 @@ nonisolated enum ChannelImport {
         let connection = try SQLiteConnection(path: source.path)
         let quoted = target.path.replacingOccurrences(of: "'", with: "''")
         try connection.execute("VACUUM INTO '\(quoted)'")
+        guard withFiles else { return }
+        let from = LibraryFiles.folder(database: source), to = LibraryFiles.folder(database: target), files = FileManager.default
+        for path in files.enumerator(atPath: from.path)?.compactMap({ $0 as? String }) ?? [] {
+            let file = from.appendingPathComponent(path), copy = to.appendingPathComponent(path)
+            var isFolder: ObjCBool = false
+            guard files.fileExists(atPath: file.path, isDirectory: &isFolder), !isFolder.boolValue else { continue }
+            if file.pathExtension == "json" { try? files.removeItem(at: copy) }
+            guard !files.fileExists(atPath: copy.path) else { continue }
+            try files.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try files.copyItem(at: file, to: copy)
+        }
+        // What it still reads from the files all libraries shared: the new
+        // file is younger than those, so it would never take them over.
+        for name in LibraryFiles.names where !files.fileExists(atPath: from.appendingPathComponent(name).path) {
+            guard let shared = LibraryFiles.shared(name, database: source) else { continue }
+            let copy = to.appendingPathComponent(name)
+            try? files.removeItem(at: copy)
+            try files.createDirectory(at: to, withIntermediateDirectories: true)
+            try files.copyItem(at: shared, to: copy)
+        }
     }
 
     /// `PRAGMA user_version` of a library file, nil when there is none.

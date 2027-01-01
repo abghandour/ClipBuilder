@@ -157,7 +157,7 @@ nonisolated struct ElevenLabsClient: Sendable {
             voice_settings: .init(stability: settings.stability, similarity_boost: settings.similarity)))
         return try await send(path: "/v1/text-to-speech/" + escaped,
                               query: [.init(name: "output_format", value: "mp3_44100_128")], body: body,
-                              accept: "audio/mpeg")
+                              accept: "audio/mpeg", billing: .init(model: model, characters: text.count))
     }
 
     nonisolated struct TimestampSpeech: Decodable, Sendable {
@@ -179,7 +179,8 @@ nonisolated struct ElevenLabsClient: Sendable {
             voice_settings: .init(stability: settings.stability, similarity_boost: settings.similarity),
             previous_text: before, next_text: after))
         let data = try await send(path: "/v1/text-to-speech/" + escaped + "/with-timestamps",
-            query: [.init(name: "output_format", value: "mp3_44100_128")], body: body)
+            query: [.init(name: "output_format", value: "mp3_44100_128")], body: body,
+            billing: .init(model: model, characters: text.count))
         return try JSONDecoder().decode(TimestampSpeech.self, from: data)
     }
 
@@ -202,7 +203,7 @@ nonisolated struct ElevenLabsClient: Sendable {
     func transcribe(audio: URL, model: String, language: String?, keyterms: [String] = []) async throws -> ElevenLabsScribe.Response {
         let multipart = try ElevenLabsMultipart.speechToText(file: audio, model: model, language: language, keyterms: keyterms)
         let data = try await send(path: "/v1/speech-to-text", body: multipart.body,
-                                  contentType: multipart.contentType, timeout: 1800)
+                                  contentType: multipart.contentType, timeout: 1800, billing: .init(model: model, characters: 0))
         return try JSONDecoder().decode(ElevenLabsScribe.Response.self, from: data)
     }
 
@@ -213,10 +214,23 @@ nonisolated struct ElevenLabsClient: Sendable {
         _ = try await send(path: "/v1/voices/" + escaped, method: "DELETE", returnsCommittedResponse: true)
     }
 
+    /// A request that costs credits: noted with what the answer says it cost.
+    private struct Billing {
+        var model: String
+        var characters: Int
+
+        func record(_ response: HTTPURLResponse) {
+            let charged = ["character-cost", "x-character-count"].lazy
+                .compactMap { response.value(forHTTPHeaderField: $0) }.compactMap { Double($0) }.first
+            PaidLedger.current.record(.elevenLabs, model: model,
+                                      estimated: Double(characters) * ElevenLabsDubUsage.creditsPerCharacter(model), charged: charged)
+        }
+    }
+
     private func send(path: String, query: [URLQueryItem] = [], body: Data? = nil,
                       contentType: String = "application/json", accept: String = "application/json",
                       method: String? = nil, returnsCommittedResponse: Bool = false,
-                      timeout: TimeInterval = 60) async throws -> Data {
+                      timeout: TimeInterval = 60, billing: Billing? = nil) async throws -> Data {
         try Task.checkCancellation()
         guard !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ElevenLabsError.invalidKey }
         var components = URLComponents()
@@ -244,6 +258,7 @@ nonisolated struct ElevenLabsClient: Sendable {
                 }
                 throw error
             }
+            if let billing, (200..<300).contains(response.statusCode) { billing.record(response) }
             // Keep a successful external mutation's response so its caller can
             // reconcile it (or delete the returned clone) after Stop.
             if returnsCommittedResponse, (200..<300).contains(response.statusCode) { return data }

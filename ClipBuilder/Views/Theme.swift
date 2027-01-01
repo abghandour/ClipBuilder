@@ -57,7 +57,7 @@ extension Font {
 
 /// Window title convention: the window is named for the profile ("Clip
 /// Builder — Peace Grappler"); the current screen and its status line ride
-/// in the subtitle. Profiles switch under Settings › Profile, so the name
+/// in the subtitle. Profiles switch under Settings › Brand, so the name
 /// doubles as the reminder of which brand you are working in.
 private struct ScreenTitle: ViewModifier {
     @Environment(\.workspacePageVisible) private var pageVisible

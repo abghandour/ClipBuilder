@@ -180,19 +180,26 @@ struct ClipBrowserPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Browser", selection: $selectedTab) {
+            // Saved scripts open from the AI Wizard; its tab stays lit for them.
+            Picker("Browser", selection: Binding(get: { selectedTab == "scripts" ? "wizard" : selectedTab }, set: { selectedTab = $0 })) {
                 Text("Scenes").tag("scenes")
                 Text("Files").tag("files")
                 Text("AI Wizard").tag("wizard")
-                Text("Scripts").tag("scripts")
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .help("Scenes or whole files to add, the AI Wizard, or your saved scripts")
+            .help("Scenes or whole files to add, or the AI Wizard")
             .padding(Theme.spaceS)
             Divider()
             if selectedTab == "wizard" {
                 if let wizardModel {
+                    HStack {
+                        Spacer()
+                        Button("Saved Scripts", systemImage: "scroll") { selectedTab = "scripts" }
+                            .buttonStyle(.borderlessHover).controlSize(.small).lineLimit(1)
+                            .help("Edits you saved to run again")
+                    }
+                    .padding(.horizontal, Theme.spaceS).padding(.top, Theme.spaceXS)
                     BuilderWizardPanel(model: wizardModel, discard: discardWizard,
                                        openPicker: openWizardPicker)
                 } else {
@@ -202,6 +209,12 @@ struct ClipBrowserPane: View {
                 }
             } else if selectedTab == "scripts" {
                 if let wizardModel {
+                    HStack {
+                        Button("AI Wizard", systemImage: "chevron.left") { selectedTab = "wizard" }
+                            .buttonStyle(.borderlessHover).controlSize(.small).lineLimit(1)
+                        Spacer()
+                    }
+                    .padding(.horizontal, Theme.spaceS).padding(.top, Theme.spaceXS)
                     BuilderScriptsPanel(model: wizardModel, selectedTab: $selectedTab, tools: scriptTools)
                 } else {
                     Text("Open a timeline to use saved scripts.").foregroundStyle(.secondary)

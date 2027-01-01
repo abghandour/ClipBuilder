@@ -83,20 +83,20 @@ nonisolated enum SoundbiteFinder {
     /// `target`: the reel's length in seconds, when there is one. `avoiding`:
     /// stretches already in the reel (Suggest Again), to be replaced by others.
     static func prompt(video: VideoRecord, transcript: [TranscriptRow], direction: String? = nil,
-                       target: Double? = nil, avoiding: [ClosedRange<Double>] = []) -> String {
-        prompt(video: video, lines: transcriptLines(transcript), direction: direction, target: target, avoiding: avoiding)
+                       target: Double? = nil, avoiding: [ClosedRange<Double>] = [], rules: [String] = []) -> String {
+        prompt(video: video, lines: transcriptLines(transcript), direction: direction, target: target, avoiding: avoiding, rules: rules)
     }
 
     /// The prompt and whether the transcript was sampled, built off the main actor.
     @concurrent
     static func preparedPrompt(video: VideoRecord, transcript: [TranscriptRow], direction: String?,
-                               target: Double?, avoiding: [ClosedRange<Double>]) async -> (prompt: String, sampled: Bool) {
+                               target: Double?, avoiding: [ClosedRange<Double>], rules: [String] = []) async -> (prompt: String, sampled: Bool) {
         let lines = transcriptLines(transcript)
-        return (prompt(video: video, lines: lines, direction: direction, target: target, avoiding: avoiding), lines.sampled)
+        return (prompt(video: video, lines: lines, direction: direction, target: target, avoiding: avoiding, rules: rules), lines.sampled)
     }
 
     static func prompt(video: VideoRecord, lines transcript: (lines: [String], sampled: Bool), direction: String?,
-                       target: Double?, avoiding: [ClosedRange<Double>]) -> String {
+                       target: Double?, avoiding: [ClosedRange<Double>], rules: [String] = []) -> String {
         let (lines, sampled) = transcript
         return """
         You are mining a \(Int(video.duration))s video's transcript for SOUNDBITES — the short, self-contained spoken moments a short-form reel could be built around: a bold claim, a raw emotion, a sharp insight, a funny line, a quotable answer.
@@ -104,7 +104,7 @@ nonisolated enum SoundbiteFinder {
         ## TRANSCRIPT of "\(video.filename)" (each line is [start–end] in seconds\(sampled ? "; the video is long, so stretches from across all of it are shown" : ""))
         \(lines.joined(separator: "\n"))
 
-        \(direction.map { "## WHAT THIS REEL IS AFTER\n\($0)\nThis decides the pick: a moment that fits it beats a stronger moment that does not. Among the moments that fit, prefer the strongest.\n\n" } ?? "")\(avoidSection(avoiding))## OUTPUT
+        \(direction.map { "## WHAT THIS REEL IS AFTER\n\($0)\nThis decides the pick: a moment that fits it beats a stronger moment that does not. Among the moments that fit, prefer the strongest.\n\n" } ?? "")\(PostRules.section(rules))\(avoidSection(avoiding))## OUTPUT
         Pick 5–8 soundbites, RANKED BEST FIRST: the first one is the one you would open the reel with. \(lengthLine(target)) Each must stand on its own without setup and start and end at natural sentence boundaries. Return ONLY a JSON object:
         {"soundbites": [{"start": <seconds>, "end": <seconds>, "quote": "<the words, verbatim from the transcript>", "overlay_line": "<a punchy on-screen caption for it, at most 8 words>", "why": "<at most 12 words on why it lands>"}]}
         Fewer is fine when the material is thin; never invent words the transcript doesn't contain.
@@ -117,7 +117,7 @@ nonisolated enum SoundbiteFinder {
 
     /// Every mood in one call.
     @concurrent
-    static func allMoodsPrompt(video: VideoRecord, transcript: [TranscriptRow], target: Double?) async -> (prompt: String, sampled: Bool) {
+    static func allMoodsPrompt(video: VideoRecord, transcript: [TranscriptRow], target: Double?, rules: [String] = []) async -> (prompt: String, sampled: Bool) {
         let (lines, sampled) = transcriptLines(transcript, budget: allMoodsTranscriptChars)
         let moods = NanoMood.allCases
             .map { "- \($0.rawValue): \($0.passages ?? "Pick the strongest moments of the whole video, whatever their mood.")" }
@@ -133,7 +133,7 @@ nonisolated enum SoundbiteFinder {
 
         For each mood on its own, go through the whole transcript again: a moment that fits the mood beats a stronger moment that does not. The same moment may appear under several moods when it truly fits each.
 
-        ## OUTPUT
+        \(PostRules.section(rules))## OUTPUT
         For every mood pick up to 6 soundbites, RANKED BEST FIRST: the first one is the one you would open that mood's reel with. \(lengthLine(target)) Each must stand on its own without setup and start and end at natural sentence boundaries. Return ONLY a JSON object with one list per mood:
         {"\(NanoMood.allCases[0].rawValue)": [{"start": <seconds>, "end": <seconds>, "quote": "<the words, verbatim from the transcript>"}], \(lists)}
         Fewer, or an empty list, is right when the video has little of a mood; never invent words the transcript doesn't contain.

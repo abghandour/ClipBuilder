@@ -25,6 +25,11 @@ struct LibraryView: View {
     @State private var hookTarget: GeneratedVideoRecord?
     /// The chip chosen on each language group's card (group id to video id).
     @State private var chosenVersion: [String: Int64] = [:]
+    @State private var filter = ExportCard.Filter.all
+    @State private var query = ""
+    /// Where each export was posted, and the usual views of the posted ones.
+    @State private var posted: [PostedReel] = []
+    @State private var usualViews: Double?
 
     private var sorted: [GeneratedVideoRecord] {
         let membership = OutputFolders.membership(for: selectedFolder, in: folders)
@@ -44,6 +49,9 @@ struct LibraryView: View {
             outputGrid
                 .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
         }
+        .task(id: store.generatedVideos.map(\.instagramMediaID)) { await loadPosted() }
+        .onChange(of: store.publishing.posts.count(where: { $0.recorded })) { Task { await loadPosted() } }
+        .onChange(of: store.generatedVideos, initial: true) { usualViews = ExportCard.usualViews(store.generatedVideos.compactMap(\.instagramStats)) }
         .onChange(of: store.generatedVideos) {
             rebuildFolders()
             chosenVersion = OutputLanguageGroups.pruned(chosenVersion, cards: OutputLanguageGroups.cards(store.generatedVideos))
@@ -282,6 +290,40 @@ struct LibraryView: View {
         }
     }
 
+    private func loadPosted() async {
+        let generation = store.profileGeneration
+        guard let database = store.database, let found = try? await database.fetchPostedReels(),
+              generation == store.profileGeneration else { return }
+        posted = found
+    }
+
+    private func shows(_ card: OutputLanguageGroups.Card) -> Bool {
+        filter.shows(card.members.map(status)) && ExportCard.matches(query, in: card.members.flatMap {
+            [ExportCard.title(filename: $0.filename, language: $0.language), $0.filename, $0.caption]
+        })
+    }
+
+    /// All, To post and Posted beside the find field; a menu where the
+    /// segments do not fit.
+    private func filterBar(_ cards: [OutputLanguageGroups.Card]) -> some View {
+        let statuses = cards.map { $0.members.map(status) }
+        let picker = Picker("Show", selection: $filter) {
+            ForEach(ExportCard.Filter.allCases, id: \.self) { choice in
+                Text("\(choice.rawValue) \(statuses.count(where: choice.shows))").tag(choice)
+            }
+        }
+        .labelsHidden()
+        return HStack(spacing: Theme.spaceM) {
+            ViewThatFits(in: .horizontal) {
+                picker.pickerStyle(.segmented).fixedSize()
+                picker.pickerStyle(.menu).fixedSize()
+            }
+            Spacer(minLength: 0)
+            FindField(prompt: "Find a reel", text: $query)
+        }
+        .padding(.horizontal, Theme.spaceM).padding(.top, Theme.spaceM)
+    }
+
     @ViewBuilder private var outputGrid: some View {
         if store.generatedVideos.isEmpty {
             ContentUnavailableView("No Exports Yet", systemImage: "film.stack",
@@ -290,19 +332,35 @@ struct LibraryView: View {
             ContentUnavailableView("No videos in this folder", systemImage: "folder",
                 description: Text(selectedFolder == "favorites" ? "Use the heart on a video to add it to Favorites." : "Choose another folder to browse your exports."))
         } else {
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: Theme.spaceM, alignment: .top)], spacing: Theme.spaceM) {
-                    // Language versions of one reel share a card.
-                    ForEach(OutputLanguageGroups.cards(sorted)) { card in
-                        self.card(for: OutputLanguageGroups.selected(in: card, chosen: card.groupID.flatMap { chosenVersion[$0] }),
-                                  versions: card.isGroup ? card.members : [])
-                            .id(card.id)
+            // Language versions of one reel share a card.
+            let cards = OutputLanguageGroups.cards(sorted)
+            let shown = cards.filter(shows)
+            VStack(spacing: 0) {
+                filterBar(cards)
+                if shown.isEmpty {
+                    ContentUnavailableView {
+                        Label("No Reels Found", systemImage: "magnifyingglass")
+                    } description: {
+                        Text("Nothing in this folder matches.")
+                    } actions: {
+                        Button("Show All") { query = ""; filter = .all }
                     }
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: Theme.spaceM, alignment: .top)], spacing: Theme.spaceM) {
+                            ForEach(shown) { card in
+                                self.card(for: OutputLanguageGroups.selected(in: card, chosen: card.groupID.flatMap { chosenVersion[$0] }),
+                                          versions: card.isGroup ? card.members : [])
+                                    .id(card.id)
+                            }
+                        }
+                        .padding(Theme.spaceM)
+                        .scrollTargetLayout()
+                    }
+                    .scrollPosition(id: Binding(get: { store.outputsScrollID }, set: { store.outputsScrollID = $0 }))
                 }
-                .padding(Theme.spaceM)
-                .scrollTargetLayout()
             }
-            .scrollPosition(id: Binding(get: { store.outputsScrollID }, set: { store.outputsScrollID = $0 }))
+            .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 
@@ -393,6 +451,8 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func card(for video: GeneratedVideoRecord, versions: [GeneratedVideoRecord] = []) -> some View {
+        let status = status(video)
+        let isHere = FootageAvailability.isPresent(path: video.path)
         VStack(alignment: .leading, spacing: 8) {
             Button {
                 playing = video
@@ -413,12 +473,13 @@ struct LibraryView: View {
             }
             .buttonStyle(.plain)
 
-            // Name on the left, the AI details button at the far right of
+            // Title on the left, the AI details button at the far right of
             // the same line.
             HStack(alignment: .firstTextBaseline, spacing: Theme.spaceS) {
-                Text(video.filename)
+                Text(ExportCard.title(filename: video.filename, language: video.language))
                     .font(.callout.weight(.medium))
                     .lineLimit(1)
+                    .help(video.filename)
                 Spacer(minLength: 0)
                 Button(video.favorite ? "Remove from Favorites" : "Add to Favorites",
                        systemImage: video.favorite ? "heart.fill" : "heart") {
@@ -430,40 +491,23 @@ struct LibraryView: View {
                 AIInfoButton(output: video)
             }
 
-            if versions.count > 1 {
-                languageChips(versions, selected: video)
-            }
-
-            if let generatedAt = video.generatedAt {
-                Text(generatedAt)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            HStack(spacing: Theme.spaceS) {
+                if versions.count > 1 { languageChips(versions, selected: video) }
+                if let day = ExportCard.day(video.generatedAt) {
+                    Text(day).font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                }
+                Spacer(minLength: 0)
             }
             if let takeID = video.selectionTakeID {
                 WizardSelectionOutputLink(takeID: takeID)
             }
-            let reviewCount = video.reviewFlags.count
-            if let quality = video.qualityReport {
-                HStack(spacing: Theme.spaceXS) {
-                    Label(quality.summary, systemImage: quality.verdict == .publishable
-                          ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(quality.verdict == .publishable ? .green : .orange)
-                        .lineLimit(1)
-                    if reviewCount > 0 { reviewBadge(video, count: reviewCount) }
-                }
-                if let lipSync = quality.lipSync, let warning = lipSync.warning {
-                    Label(warning, systemImage: "mouth")
-                        .font(.caption).foregroundStyle(.orange).lineLimit(1)
-                        .help(lipSync.detail ?? warning)
-                }
-            } else if reviewCount > 0 {
-                reviewBadge(video, count: reviewCount)
-            } else if let stats = video.instagramStats {
-                Text(ReelPerformance.label(stats, duration: video.duration))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            statusLine(video, status: status, isHere: isHere)
+            let reviewCount = video.reviewFlags.count { !ReelQualityReport.isOpeningRule($0.message) }
+            if reviewCount > 0 { reviewBadge(video, count: reviewCount) }
+            if let lipSync = video.qualityReport?.lipSync, let warning = lipSync.warning {
+                Label(warning, systemImage: "mouth")
+                    .font(.caption).foregroundStyle(.orange).lineLimit(1)
+                    .help(lipSync.detail ?? warning)
             }
 
             if video.variantGroupID != nil {
@@ -485,24 +529,24 @@ struct LibraryView: View {
             }
 
             HStack(spacing: Theme.spaceS) {
-                if let quality = video.qualityReport, quality.verdict != .publishable {
-                    Button("Review", systemImage: "hand.thumbsup") {
-                        reviewTarget = video
-                    }
-                    .buttonStyle(.bordered)
-                } else {
-                    Button("Publish", systemImage: "paperplane") {
-                        publishTarget = video
-                    }
-                    .buttonStyle(.bordered)
+                switch status {
+                case .posted:
+                    Button("See Results") { store.requestedSection = resultsSection(status) }
+                        .help("The numbers of your posts, in Reports")
+                case .scheduled(let platform, _):
+                    Button("Change…") { store.openSchedule(platform) }
+                        .help("Change the time or cancel it, in Schedule")
+                case .notPosted:
+                    Button("Publish…") { publishTarget = video }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!isHere)
+                        .help(isHere ? "Post this reel now or pick a time" : Self.fileMissing)
+                    shareLink(video)
+                        .labelStyle(.titleOnly)
+                        .disabled(!isHere)
+                        .help(isHere ? "Send the rendered video with Messages, AirDrop, Mail or another app" : Self.fileMissing)
                 }
-                // The macOS share sheet: Messages, AirDrop, Mail and any
-                // share extension, with the caption as the message text.
-                shareLink(video)
-                    .disabled(!FileManager.default.fileExists(atPath: video.path))
-                    .help(FileManager.default.fileExists(atPath: video.path)
-                          ? "Send the rendered video with Messages, AirDrop, Mail or another app"
-                          : "The file is not on this Mac — download it from the Drive menu to share it")
+                Spacer(minLength: 0)
                 Menu("More", systemImage: "ellipsis") {
                     driveSelectionAction(video)
                     Button("Open in Builder", systemImage: "hammer") {
@@ -514,9 +558,10 @@ struct LibraryView: View {
                     Button("Review", systemImage: "hand.thumbsup") {
                         reviewTarget = video
                     }
-                    Button("Publish to Instagram…", systemImage: "paperplane") {
+                    Button("Publish…", systemImage: "paperplane") {
                         publishTarget = video
                     }
+                    .disabled(!isHere)
                     Button("Export Other Formats or Subtitles…", systemImage: "rectangle.stack") {
                         formatExportTarget = video
                     }
@@ -546,9 +591,13 @@ struct LibraryView: View {
                         deleting = video
                     }
                 }
-                .controlSize(.small)
-                Spacer()
+                .labelStyle(.iconOnly)
+                .menuIndicator(.hidden)
+                .help("Everything else you can do with this reel")
             }
+            .controlSize(.small)
+            .lineLimit(1)
+            .fixedSize(horizontal: false, vertical: true)
         }
         .safeAreaInset(edge: .bottom) {
             if video.driveFileID != nil {
@@ -575,9 +624,10 @@ struct LibraryView: View {
             Button("Pick Cover Frame…") {
                 coverTarget = video
             }
-            Button("Publish to Instagram…") {
+            Button("Publish…") {
                 publishTarget = video
             }
+            .disabled(!FootageAvailability.isPresent(path: video.path))
             Button("Export Other Formats or Subtitles…") {
                 formatExportTarget = video
             }
@@ -585,6 +635,49 @@ struct LibraryView: View {
                 NSWorkspace.shared.activateFileViewerSelecting([video.url])
             }
         }
+    }
+
+    private static let fileMissing = "The file is not on this Mac. Download it from its Drive menu, or make the reel again."
+
+    private func status(_ video: GeneratedVideoRecord) -> ExportCard.Status {
+        ExportCard.status(videoID: video.id, instagramMediaID: video.instagramMediaID, posted: posted,
+                        waiting: store.publishing.waitingPosts(for: video.id, profile: store.activeProfile.profileName)
+                            .map { ($0.platform, $0.dueAt) })
+    }
+
+    private func resultsSection(_ status: ExportCard.Status) -> SidebarSection {
+        if case .posted(.youtube, _) = status { .youTubeReports } else { .instagramReports }
+    }
+
+    /// Posted and how it did, when it goes out, or the one thing worth a look.
+    @ViewBuilder
+    private func statusLine(_ video: GeneratedVideoRecord, status: ExportCard.Status, isHere: Bool) -> some View {
+        let note = video.qualityReport?.note
+        Group {
+            switch status {
+            case .posted(let platform, let date):
+                Label("Posted on \(platform.name)\(date.map { " \(ExportCard.day($0))" } ?? "")", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                if platform == .instagram, let result = ExportCard.result(video.instagramStats, usual: usualViews) {
+                    Text(result).foregroundStyle(.primary)
+                }
+            case .scheduled(let platform, let date):
+                Label("\(platform.name) \(date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute()))",
+                      systemImage: "clock")
+                    .foregroundStyle(.secondary)
+            case .notPosted:
+                if !isHere {
+                    Label("The file is not on this Mac", systemImage: "video.slash").foregroundStyle(.orange).help(Self.fileMissing)
+                } else if let note {
+                    Label(note, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                        .help((video.qualityReport?.details ?? []).joined(separator: "\n"))
+                } else {
+                    Text("Not posted").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .font(.caption)
+        .lineLimit(1)
     }
 
     private func driveSelectionAction(_ video: GeneratedVideoRecord) -> some View {

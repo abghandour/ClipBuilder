@@ -24,7 +24,7 @@ struct InstagramServiceTests {
             Issue.record("Expected Graph failure")
         } catch {
             let message = String(describing: error)
-            #expect(message.contains("Reconnect in Settings → Instagram"))
+            #expect(message.contains("Reconnect in Settings → Accounts"))
             #expect(message.contains(code == 190 ? "Token cannot access this account" : "No Instagram business/creator account"))
         }
         #expect(web.profileCalls == 0)
@@ -42,7 +42,7 @@ struct InstagramServiceTests {
             Issue.record("Expected an unreadable-token failure")
         } catch InstagramError.reconnectRequired(let detail) {
             #expect(detail.contains("@PeaceGrappler is connected, but its saved token can't be read"))
-            #expect(InstagramError.reconnectRequired(detail).description.hasSuffix("Reconnect in Settings → Instagram"))
+            #expect(InstagramError.reconnectRequired(detail).description.hasSuffix("Reconnect in Settings → Accounts"))
         } catch {
             Issue.record("Unexpected error: \(error)")
         }
@@ -65,7 +65,7 @@ struct InstagramServiceTests {
             Issue.record("Expected permission failure")
         } catch {
             #expect(String(describing: error).contains("Missing pages permission"))
-            #expect(String(describing: error).contains("Reconnect in Settings → Instagram"))
+            #expect(String(describing: error).contains("Reconnect in Settings → Accounts"))
         }
         #expect(web.profileCalls == 0)
     }
@@ -105,7 +105,7 @@ struct InstagramServiceTests {
             Issue.record("Expected media permission failure")
         } catch {
             #expect(String(describing: error).contains("Media permission denied"))
-            #expect(String(describing: error).contains("Reconnect in Settings → Instagram"))
+            #expect(String(describing: error).contains("Reconnect in Settings → Accounts"))
         }
         #expect(transport.requests.map { $0.url?.path } == ["/v23.0/ig-123", "/v23.0/me/accounts", "/v23.0/new-id/media"])
         #expect(web.profileCalls == 0)
@@ -144,7 +144,7 @@ struct InstagramServiceTests {
                 settings: connectedSettings(), limit: 4, log: { _ in })
             Issue.record("Expected invalid response failure")
         } catch {
-            #expect(String(describing: error).contains("Reconnect in Settings → Instagram"))
+            #expect(String(describing: error).contains("Reconnect in Settings → Accounts"))
         }
         #expect(web.profileCalls == 0)
     }

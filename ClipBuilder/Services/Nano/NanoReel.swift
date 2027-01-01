@@ -178,6 +178,11 @@ nonisolated enum NanoReelQueue {
     /// Whether the project has reels that start by themselves.
     static func isWaiting(_ queue: [NanoReelRequest], projectID: Int64?) -> Bool { next(queue, projectID: projectID) != nil }
 
+    /// How many start by themselves, one after another.
+    static func starting(_ queue: [NanoReelRequest], projectID: Int64?) -> Int {
+        queue.count { $0.projectID == projectID && !$0.held }
+    }
+
     /// Holds the project's reels, or lets them go.
     static func holding(_ queue: [NanoReelRequest], projectID: Int64?, _ held: Bool) -> [NanoReelRequest] {
         queue.map { request in

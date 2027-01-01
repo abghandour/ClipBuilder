@@ -24,7 +24,8 @@ extension AppStore {
 
     func saveDubWords(_ words: [DubWord]) {
         let words = DubWord.cleaned(words)
-        activeProfile.dubWords = words.isEmpty ? nil : words
+        // An emptied list is an edit the team gets; nil is a list never made.
+        activeProfile.dubWords = words.isEmpty && activeProfile.teamID == nil ? nil : words
         saveActiveProfile()
     }
 
@@ -67,7 +68,7 @@ extension AppStore {
             guard !paid.isEmpty else { nanoCheckPassages(translateAgain: true, passage: passage); return }
             let characters = paid.reduce(0) { $0 + $1.now.count }
             nano.translateAgain = NanoTranslateAgain(language: language, passage: passage, lines: lines.count, paid: paid.count,
-                credits: engine == .elevenLabs ? Int((Double(characters) * ElevenLabsDubUsage.creditsPerCharacter(settings.model)).rounded(.up)) : nil)
+                credits: engine == .elevenLabs ? Int((Double(characters) * ElevenLabsDubUsage.likelyCreditsPerCharacter(settings.model)).rounded(.up)) : nil)
         }
     }
 }

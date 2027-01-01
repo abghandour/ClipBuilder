@@ -143,6 +143,13 @@ private struct NanoFooter: View {
                 .font(.callout).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.tail)
             Spacer(minLength: Theme.spaceS)
+            if nano.step == .transcript, !store.nanoUsesWholeClip {
+                Button { store.nanoOpenSeveral() } label: {
+                    Label("Several Reels…", systemImage: "square.stack").lineLimit(1).fixedSize()
+                }
+                .disabled(nano.draftKey == nil || nano.content.rows.isEmpty)
+                .help("See every reel the AI finds in this video, pick the ones you want and make them all at once")
+            }
             if nano.step != .video {
                 Button { store.nanoBack() } label: {
                     Label("Back", systemImage: "chevron.left").lineLimit(1).fixedSize()

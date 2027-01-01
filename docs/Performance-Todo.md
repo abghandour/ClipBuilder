@@ -1,6 +1,6 @@
 # Performance To-Do
 
-2026-12-18. Status: open, nothing implemented. Pick items from here.
+2026-12-18. Status: open. S1, S10, S22 (indexes), D1 (backup), D3 and D14b were done on 2026-12-31 (docs/Improvement-List-Plan.md, item 27). Pick items from here.
 
 This list comes from two Gemini Neon audits, each checked by Claude against
 the code. Every item was confirmed by reading the code, but none was
@@ -30,12 +30,12 @@ Step, request capture.
   - Each call rebuilds a dictionary of every word in the transcript, inside the write transaction.
   - Fix: build the marks dictionary once, before the loop.
   - Also: `hasTranscriptBackup` decodes the whole backup just to test for nil. Make it `SELECT 1 … LIMIT 1`.
-- [ ] **S10: The 5-second AI heartbeat writes the resume checkpoint on every tick.**
+- [x] **S10: The 5-second AI heartbeat writes the resume checkpoint on every tick.**
   - `callThinningFrames` sends "tagging · 0:05", "0:10" and so on.
   - `AppStore+Analysis.swift:335` compares the full stage string, so every tick JSON-encodes the checkpoint into SQLite.
   - That mutates `analysisCheckpoints` and redraws `AnalyzeView`. Smart Sampling's "mapping section N of M" does the same once per window.
   - Fix: persist the stage only when the part before " · " changes.
-- [ ] **S1: Cut detection runs before the podcast and resume branch.**
+- [x] **S1: Cut detection runs before the podcast and resume branch.**
   - `cachedDetectors` (`AppStore+Analysis.swift:301`) runs two full-resolution ffmpeg passes before the code branches on `checkpoint.runID` / `usesPodcastPass`.
   - Podcasts, interviews, talking heads and resumes never read `cuts`.
   - The result is cached by size and mtime, so this costs only on a file's first analyze.
@@ -61,7 +61,7 @@ Step, request capture.
   - `save()` reloads, merges and rewrites the whole JSON (about 20–35 MB by the end of a 20-minute fight) under a static Mutex, once per 12 s window.
   - Fix: keep `known` in memory and save only the new frames, or write one file per chunk.
   - About 30–60 lines. Likely minutes saved on a fight's first scoring.
-- [ ] **S22: Missing database indexes.**
+- [x] **S22: Missing database indexes.**
   - Add `scenes(parent_scene_id)`, `transcript_picks(scene_id)`, `transcript_picks(video_id)`, `fight_outcomes(run_id)`, `videos(path)` and `generated_videos(path)`.
   - Consider `PRAGMA temp_store=MEMORY` and `cache_size`.
   - The `transcripts_set` index is not a problem: it still seeks on `video_id`.
@@ -249,21 +249,21 @@ traced by Claude.
   - Also left behind: the other channel's DB, `profiles_db/<stem>/` (dub takes, voice takes, models), `.cache/*` and `db-backups`.
   - Keeping `Input/` and `Output/` is intended; the dialog says so.
   - Fix: switch first, then delete the DB and its sidecars and the per-profile folders.
-- [ ] **D14b: The Drive browser shows blank dates.**
+- [x] **D14b: The Drive browser shows blank dates.**
   - `GoogleDriveBrowserSheet.swift:188` uses `ISO8601DateFormatter()` without `.withFractionalSeconds`.
   - Drive's `…:00.000Z` timestamps parse to nil. Confirmed by running it.
   - Fix: a shared formatter with fractional seconds.
 
 ### Small and safe
 
-- [ ] **D3: Drive requests have no retry or backoff for 429, rate-limit 403 and 5xx.**
+- [x] **D3: Drive requests have no retry or backoff for 429, rate-limit 403 and 5xx.**
   - `GoogleDriveClient.send` (`:315-346`) maps them to `.quota` / `.server` and fails the job.
   - Network errors already get a flat 15 s retry loop.
   - Fix: exponential backoff with jitter, honouring `Retry-After`.
 - [ ] **D4: A restore hashes the downloaded file twice.**
   - `DriveMediaStore.ensure` runs `ContentHashForDrive.md5(staging)` again, after `client.download` already verified the MD5 (`GoogleDriveClient.swift:151`).
   - That is one extra full read per restore, on the actor, with no cancellation check.
-- [ ] **D1: No caches are excluded from backup.**
+- [x] **D1: No caches are excluded from backup.**
   - Nothing sets `isExcludedFromBackup`.
   - Most caches under `data/.cache` (thumbnails, transcripts, looks, normalized audio and others) have no eviction. Only render segments (2 GiB LRU), recipe snapshots (600 files) and reel detectors are capped.
   - Fix: mark the cache dirs excluded. Add LRU caps (medium).

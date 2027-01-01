@@ -377,7 +377,7 @@ extension AppStore {
             throw AIError.notConfigured("\(video.filename) has no transcript yet — run Transcribe on it first.")
         }
         let (prompt, sampled) = await SoundbiteFinder.preparedPrompt(video: video, transcript: transcript,
-            direction: direction, target: target, avoiding: avoiding)
+            direction: direction, target: target, avoiding: avoiding, rules: activePostRules)
         if sampled {
             log("Long transcript: reading \(SoundbiteFinder.sampleWindows) stretches spread across the whole video")
         }

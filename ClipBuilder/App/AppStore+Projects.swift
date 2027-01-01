@@ -18,22 +18,28 @@ extension AppStore {
            (try? await database.syncScope()) == stale {
             try? await database.leaveSync()
         }
+        guard generation == profileGeneration else { return }
         await googleDrive.attach(profile: activeProfile, database: database)
+        guard generation == profileGeneration else { return }
         do {
             let legacyJSON = BuilderStateStore.load(profileName: activeProfile.profileName)
                 .flatMap { try? JSONEncoder().encode($0) }
                 .flatMap { String(data: $0, encoding: .utf8) }
             try await database.ensureDefaultProject(profileName: activeProfile.profileName,
                                                     legacyTimelineJSON: legacyJSON)
-            projects = try await database.fetchProjects()
+            let loaded = try await database.fetchProjects()
             let lastOpenedID = try await database.lastOpenedProjectID()
             let homeID = try await database.homeProjectID(profileName: activeProfile.profileName)
+            guard generation == profileGeneration else { return }
+            projects = loaded
             guard let initialID = lastOpenedID ?? homeID else {
                 isShowingProjectsHome = true
                 return
             }
             await loadProject(initialID, persistCurrent: false)
         } catch {
+            // Closed under it: the library opened since loads its own.
+            guard generation == profileGeneration else { return }
             presentError("Could not load projects", error)
         }
     }
@@ -59,9 +65,13 @@ extension AppStore {
         }
         // A project switch is not a profile switch: analysis and Wizard
         // runs keep their generation and still deliver their follow-ups.
-        isLoadingProject = true
-        defer { isLoadingProject = false }
         let generation = profileGeneration
+        projectStateSaveTask?.cancel()
+        projectStateSaveTask = nil
+        projectLoad &+= 1
+        let load = projectLoad
+        isLoadingProject = true
+        defer { if load == projectLoad { isLoadingProject = false } }
         // A held Generate belongs to the project left; the new one's "Don't
         // warn" is restored below (not saved back while loading).
         unreviewedTranscriptPrompt = nil
@@ -101,7 +111,7 @@ extension AppStore {
             let loadedProjects = try await database.fetchProjects()
             let homeAvailability = try await database.fetchAddableVideos(notIn: id).count
             // A profile switch or another project load meanwhile owns the lists now.
-            guard generation == profileGeneration, activeProjectID == id else { return }
+            guard generation == profileGeneration, load == projectLoad, activeProjectID == id else { return }
             timelines = loadedTimelines
             projects = loadedProjects
             homeVideosNotInProjectCount = homeAvailability
@@ -142,6 +152,8 @@ extension AppStore {
                 builder.closeTimeline(defaultRenderSettings: activeProfile.defaultRenderSettings)
             }
         } catch {
+            // Closed under it, or another project opened since: that one loads its own.
+            guard generation == profileGeneration, load == projectLoad else { return }
             presentError("Could not open the project", error)
         }
         settleSocialSection()
@@ -157,9 +169,14 @@ extension AppStore {
         selectProject(active[next].id)
     }
 
-    func createProject(named name: String, videoIDs: [Int64] = []) {
+    /// A name that is taken is asked about first (`projectNameQuestion`).
+    func createProject(named name: String, videoIDs: [Int64] = [], sameName: Bool = false) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let database else { return }
+        if !sameName, let existing = ProjectNames.taken(trimmed, in: projects) {
+            projectNameQuestion = .init(name: trimmed, existing: existing, action: .create(videoIDs: videoIDs))
+            return
+        }
         Task {
             do {
                 let id = try await database.createProject(profileName: activeProfile.profileName,
@@ -172,9 +189,13 @@ extension AppStore {
         }
     }
 
-    func renameProject(_ project: ProjectRecord, to name: String) {
+    func renameProject(_ project: ProjectRecord, to name: String, sameName: Bool = false) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let database else { return }
+        if !sameName, let existing = ProjectNames.taken(trimmed, in: projects, except: project.id) {
+            projectNameQuestion = .init(name: trimmed, existing: existing, action: .rename(project))
+            return
+        }
         Task {
             do {
                 try await database.renameProject(id: project.id, name: trimmed)
@@ -421,9 +442,10 @@ extension AppStore {
         persistOpenTimelineViewState()
     }
 
-    /// The current per-project UI state, encoded; nil with no project open.
-    private func activeProjectStateJSON() -> String? {
-        guard activeProjectID != nil else { return nil }
+    /// The current per-project UI state, encoded; nil with no project open, or
+    /// one still loading: the page then shows the project before it.
+    func activeProjectStateJSON() -> String? {
+        guard activeProjectID != nil, !isLoadingProject else { return nil }
         let state = ProjectUIState(
             section: selectedSection.projectDestination.rawValue,
             openTimelineID: openTimelineID,
@@ -481,6 +503,8 @@ extension AppStore {
             logEvent("error", "Title translations: \(count) not saved before quitting (\(error.localizedDescription))")
         }
         nano.flushWords()
+        // The last passages, languages and title: each save waits for the one before.
+        await nano.saveTask?.value
         clearBuilderPreviewCache()
         guard let database else { return }
         await flushMiniReel()
@@ -653,9 +677,41 @@ extension AppStore {
             presentError(problem)
             return
         }
+        guard !isLibraryBusy else {
+            return presentError("Wait until the library work that is running is done.")
+        }
+        closingLibrary = name
+        // Its library is closed before its files go, and its last saves are
+        // done: one still on its way would bring part of it back.
+        if activeProfile.profileName == name {
+            Task {
+                defer { closingLibrary = nil }
+                await flushForTermination()
+                guard activeProfile.profileName == name else { return }
+                let next = profiles.first { $0.profileName != name } ?? ProfileStore.ensureDefaultProfile()
+                if !profiles.contains(where: { $0.profileName == next.profileName }) { profiles.append(next) }
+                switchProfile(named: next.profileName)
+                await removeProfile(named: name)
+            }
+        } else {
+            Task {
+                defer { closingLibrary = nil }
+                await removeProfile(named: name)
+            }
+        }
+    }
+
+    /// The files of a profile that is not open go to the Trash, together.
+    private func removeProfile(named name: String) async {
         let keyScope = profiles.first { $0.profileName == name }.flatMap(ServiceKeyScope.init)
-        try? ProfileStore.delete(name: name)
-        try? FileManager.default.removeItem(at: SettingsStore.databaseURL(profileName: name))
+        guard activeProfile.profileName != name else { return }
+        await closeLibraries(of: name)
+        do {
+            try ProfileRemoval.trash(profile: ProfileStore.profileURL(name: name), library: SettingsStore.databaseURL(profileName: name))
+        } catch {
+            presentError("Could not delete the profile", error)
+            return
+        }
         Task { await youTube.forget(profile: name) }
         profiles = ProfileStore.listProfiles()
         // Its team's shared keys go with it.
@@ -664,9 +720,6 @@ extension AppStore {
         }
         if profiles.isEmpty {
             profiles = [ProfileStore.ensureDefaultProfile()]
-        }
-        if activeProfile.profileName == name {
-            switchProfile(named: profiles[0].profileName)
         }
     }
 
@@ -681,6 +734,34 @@ extension AppStore {
         SettingsStore.save(settings)
         let config = effectiveAIConfig
         Task { await ai.updateConfig(config) }
+    }
+
+    /// A voice or lip sync model chosen in Settings: in a team, everyone's.
+    func shareDubModels() {
+        saveSettings()
+        guard activeProfile.teamID != nil else { return }
+        var routing = activeProfile.aiRouting ?? ProfileAIRouting()
+        routing.dub = TeamDubModels(settings.ai)
+        guard routing != activeProfile.aiRouting else { return }
+        activeProfile.aiRouting = routing
+        saveActiveProfile()
+    }
+
+    /// The team's models arrived, or the profile with them was opened.
+    func adoptTeamDubModels() {
+        guard activeProfile.teamID != nil, let team = activeProfile.aiRouting?.dub else { return }
+        let adopted = team.applied(to: settings.ai)
+        let isChange = TeamDubModels(adopted) != TeamDubModels(settings.ai)
+        // Chosen: the launch check must not put its own defaults back.
+        guard isChange || settings.ai.elevenLabsDefaultsVersion != DubDefaults.elevenLabsVersion
+                || settings.ai.dubDefaultsVersion != DubDefaults.version else { return }
+        settings.ai = adopted
+        settings.ai.elevenLabsDefaultsVersion = DubDefaults.elevenLabsVersion
+        settings.ai.dubDefaultsVersion = DubDefaults.version
+        saveSettings()
+        guard isChange else { return }
+        NotificationCenter.default.post(name: ElevenLabsVoices.settingsChanged, object: nil)
+        logEvent("dub", "Dubs use the team's models now: \(elevenLabsModel), lip sync \(LipSync.model(settings.ai.lipSync?.model).rawValue).")
     }
 
     func useTeamAIChoice(task: String) {

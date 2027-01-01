@@ -561,6 +561,8 @@ nonisolated struct InstagramReport: Sendable {
     var generatedAt: Date
     var lastRefreshed: Date?
     var importedThrough: String?
+    /// Nothing newer than this is known (`ReportFreshness.known`).
+    var numbersThrough: Date?
     var availableMonths: [ReportPeriod] = []
     var overview = Overview()
     var posts = PostPerformance()

@@ -77,8 +77,9 @@ nonisolated struct ExportsAssistant: PageAssistant {
         return Tally(counts: counts, targets: targets(videos))
     }
 
+    /// Only a file Instagram cannot take is held back; a remark is not.
     static func isPublishable(_ video: GeneratedVideoRecord) -> Bool {
-        video.qualityReport.map { $0.verdict == .publishable } ?? true
+        video.qualityReport?.verdict != .blocked
     }
 
     static func context(_ s: Snapshot) -> AssistantContext {
@@ -89,7 +90,7 @@ nonisolated struct ExportsAssistant: PageAssistant {
             AssistantFact("flagged", "With review flags", s.flagged),
             AssistantFact("text.missing", "Without post text", s.withoutText),
             AssistantFact("unpublished", "Ready, not published", s.unpublished),
-            AssistantFact("review", "Failing the quality gate", s.needsReview),
+            AssistantFact("review", "Not usable for posting", s.needsReview),
             AssistantFact("hookGroups", "Hook comparisons", s.hookGroups),
         ]
         if let newest = s.newest { facts.append(AssistantFact("newest", "Newest", newest)) }
@@ -135,7 +136,7 @@ nonisolated struct ExportsAssistant: PageAssistant {
         }
         if count("unpublished") > 0 {
             rows.append(.init(id: "exports.publish.ready", kind: .action, title: "Publish to Instagram",
-                              reason: "\(AssistantText.count(count("unpublished"), "video")) passed the quality checks and \(count("unpublished") == 1 ? "is" : "are") not published",
+                              reason: "\(AssistantText.count(count("unpublished"), "video")) \(count("unpublished") == 1 ? "is" : "are") not published yet",
                               actionID: "exports.publish"))
         }
         if count("cover.missing") > 0 {
@@ -161,7 +162,7 @@ nonisolated struct ExportsAssistant: PageAssistant {
         switch actionID {
         case "exports.publish.newest":
             if published { return "The newest video, \(name), is already on Instagram." }
-            if !publishable { return "The newest video, \(name), did not pass the quality checks. Review it before publishing." }
+            if !publishable { return "The newest video, \(name), has no usable file to post. Make it again." }
             return nil
         default:
             return nil

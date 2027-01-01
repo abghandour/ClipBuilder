@@ -157,7 +157,7 @@ struct LipSyncSettingsPane: View {
                     settings.model = $0.rawValue
                     store.settings.ai.lipSync = settings
                     // The render reads the model from disk, off the main actor.
-                    store.saveSettings()
+                    store.shareDubModels()
                 }
             )) {
                 ForEach(LipSync.Model.allCases) { model in
@@ -165,6 +165,7 @@ struct LipSyncSettingsPane: View {
                 }
             }
             FormCaption(model.detail)
+            if store.activeProfile.teamID != nil { FormCaption(TeamDubModels.note) }
         } header: {
             Text("Quality")
         } footer: {

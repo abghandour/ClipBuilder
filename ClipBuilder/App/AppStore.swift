@@ -96,6 +96,9 @@ final class AppStore {
                 let config = effectiveAIConfig
                 Task { await ai.updateConfig(config) }
             }
+            if oldValue.aiRouting?.dub != activeProfile.aiRouting?.dub || oldValue.profileName != activeProfile.profileName {
+                adoptTeamDubModels()
+            }
             if oldValue.profileName != activeProfile.profileName {
                 wizardMode = WizardMode.remembered(profileName: activeProfile.profileName)
                 logEvent("app", "Profile switched: \(activeProfile.profileName)")
@@ -132,6 +135,7 @@ final class AppStore {
     // Project workspace. Projects scope footage, scenes, timelines, and
     // outputs while people, Instagram, and resources remain profile-wide.
     var projects: [ProjectRecord] = [] { didSet { updateBugReportContext() } }
+    var projectNameQuestion: ProjectNames.Question?
     var homeVideosNotInProjectCount = 0
     var activeProjectID: Int64? {
         didSet {
@@ -225,6 +229,8 @@ final class AppStore {
     /// True while `loadProject` is between clearing the lists and applying
     /// the restored state; views must not persist their state meanwhile.
     var isLoadingProject = false
+    /// The newest project load: an earlier one that ends later changes nothing.
+    @ObservationIgnored var projectLoad = 0
     /// Projects with a job in flight — deleting one would strand its output.
     var busyProjectIDs: Set<Int64> {
         var ids = jobs.busyProjectIDs
@@ -488,7 +494,10 @@ final class AppStore {
 
     // Analysis job
     var isAnalyzing = false {
-        didSet { logDiagnosticOperation("Analysis", channel: "analysis", running: isAnalyzing, previously: oldValue) }
+        didSet {
+            logDiagnosticOperation("Analysis", channel: "analysis", running: isAnalyzing, previously: oldValue)
+            noteWork("analysis", "Analysis", running: isAnalyzing, was: oldValue, task: analysisTask)
+        }
     }
     var analysisLog: [String] = []
     var analysisProgress: Double = 0
@@ -533,7 +542,10 @@ final class AppStore {
 
     // Wizard job
     var isWizardRunning = false {
-        didSet { if !isWizardRunning { retryMiniPicksRefresh() } }
+        didSet {
+            if !isWizardRunning { retryMiniPicksRefresh() }
+            noteWork("wizard", "Your reel", running: isWizardRunning, was: oldValue, task: wizardTask)
+        }
     }
     /// True while a Builder pre-fill plan runs — drives the Builder's
     /// progress toolbar.
@@ -716,6 +728,8 @@ final class AppStore {
         var reason: String? = nil
         /// Set when that reason was a CLI's sign-in: the notice offers it.
         var signInProvider: String? = nil
+        /// What went wrong, for the Mac notification; nil when nothing did.
+        var failure: String? { failed > 0 ? reason ?? "Some videos did not finish." : nil }
     }
     var analysisCompletion: AnalysisCompletion?
     /// The Sources "N files · Analyze N steps" run in progress; nil when idle.
@@ -792,7 +806,10 @@ final class AppStore {
     // Clip Builder
     let builder = BuilderTimelineModel()
     var isBuilderRendering = false {
-        didSet { logDiagnosticOperation("Builder render", channel: "builder", running: isBuilderRendering, previously: oldValue) }
+        didSet {
+            logDiagnosticOperation("Builder render", channel: "builder", running: isBuilderRendering, previously: oldValue)
+            noteWork("builder", "Your export", running: isBuilderRendering, was: oldValue, task: builderRenderTask)
+        }
     }
     /// True while Builder is rendering an exact, temporary preview. Unlike a
     /// normal render, this never creates a Library item.
@@ -908,6 +925,21 @@ final class AppStore {
     /// the app delegate can answer `terminate` with `.terminateNow` instead
     /// of deferring (see `installUpdate`).
     @ObservationIgnored var hasFlushedForTermination = false
+    /// Daily copies of the open library (AppStore+LibraryCopies).
+    var libraryCopies: [LibraryCopies.Copy] = []
+    var isCopyingLibrary = false
+    /// The profile whose library is being replaced or deleted: it cannot be opened until that is done.
+    var closingLibrary: String?
+    var isLibraryBusy: Bool { isCopyingLibrary || closingLibrary != nil }
+    /// Every connection opened to a profile's library: work begun before a
+    /// switch can still hold an earlier one.
+    @ObservationIgnored var openedLibraries: [String: [OpenedLibrary]] = [:]
+    struct OpenedLibrary { weak var database: Database? }
+    @ObservationIgnored var libraryCopyTask: Task<Void, Never>?
+    @ObservationIgnored var reportedDamagedLibrary = false
+    /// The app closes by itself once the running work ends.
+    var quitsWhenDone = false
+    @ObservationIgnored var quitWhenDoneTask: Task<Void, Never>?
     private var hasCheckedForUpdatesAtLaunch = false
 
     // Required command-line tools (ffmpeg, ffprobe, yt-dlp)
@@ -942,7 +974,9 @@ final class AppStore {
 
     /// Fire-and-forget orchestration state — the bottom bar renders from
     /// these while the run works through its steps in the background.
-    var isPipelineRunning = false
+    var isPipelineRunning = false {
+        didSet { noteWork("pipeline", "Analyze and generate", running: isPipelineRunning, was: oldValue, task: pipelineTask) }
+    }
 
     var pipelineLog: [String] = [] {
         didSet { updateDiagnosticStatus(pipelineLog, previousCount: oldValue.count) }
@@ -1062,6 +1096,10 @@ final class AppStore {
     let instagram: InstagramService
     /// Posts waiting for their time, across every profile.
     let publishing = PublishScheduler()
+    @ObservationIgnored let workNotifier = WorkNotifier()
+    @ObservationIgnored var workBegan: [String: Date] = [:]
+    /// The last error told, for the notice of the work it ended.
+    @ObservationIgnored var lastError: (at: Date, text: String)?
     let youTube = YouTubeAccount()
     @ObservationIgnored private(set) lazy var youTubeLibrary: YouTubeLibrary = {
         let auth = youTube.auth
@@ -1132,6 +1170,9 @@ final class AppStore {
             try migrateInstagramConnection()
         } catch {
             presentError("Could not migrate the Instagram connection; it will retry next launch", error)
+        }
+        KeptFile.listen { [weak self] problem in
+            Task { @MainActor in self?.presentNotice(problem.title, problem.message) }
         }
         // A saved data folder on an external or unmounted volume was ignored
         // while loading; forget it so the fallback is permanent and the
@@ -1310,6 +1351,7 @@ final class AppStore {
     func presentError(_ message: String) {
         logEvent("error", message)
         errorQueue.append(AppError(message: message, context: message, details: message))
+        lastError = (Date(), message)
     }
 
     /// Queue an alert for a failed operation; user-initiated cancellations
@@ -1322,6 +1364,7 @@ final class AppStore {
             .map { $0.offset == 0 ? "\(context): \($0.element)" : "[\($0.element)]" }.joined(separator: " "))
         guard !(error is CancellationError) else { return }
         errorQueue.append(appError)
+        lastError = (Date(), "\(context): \(error.userMessage)")
     }
 
     /// Open the provider CLI's sign-in in Terminal (from the error alert
@@ -1397,11 +1440,15 @@ final class AppStore {
         ProfileStore.ensureFolders(for: activeProfile)
         importLibraryBeforeOpening(profileName: activeProfile.profileName)
         do {
-            database = try Database(path: SettingsStore.databaseURL(profileName: activeProfile.profileName))
+            let opened = try Database(path: SettingsStore.databaseURL(profileName: activeProfile.profileName))
+            database = opened
+            openedLibraries[activeProfile.profileName] = (openedLibraries[activeProfile.profileName] ?? []).filter { $0.database != nil }
+                + [OpenedLibrary(database: opened)]
         } catch {
             database = nil
             presentError("Could not open the profile database", error)
         }
+        adoptTeamDubModels()
         refreshBumpers()
         watcher?.watch(activeProfile.sourceFolderURL, recursive: true,
                            ignoring: [activeProfile.outputFolderURL])
@@ -1411,10 +1458,16 @@ final class AppStore {
         loadInstagramCache()
         teamSync.configure(store: self)
         scanSourceFolder()
+        scheduleDailyLibraryCopy()
     }
 
-    func switchProfile(named name: String) {
+    /// `beforeOpening` runs with the old library closed and the next one not
+    /// open yet: the moment its files may be replaced.
+    func switchProfile(named name: String, beforeOpening: (() -> Void)? = nil) {
         guard let profile = profiles.first(where: { $0.profileName == name }) else { return }
+        guard beforeOpening != nil || closingLibrary != name else {
+            return presentNotice("\(name) is busy", "Its library is being replaced or deleted. Try again in a moment.")
+        }
         flushPendingProfileSave()
         centerStageRetracks.values.forEach { $0.task.cancel() }
         centerStageRetracks = [:]
@@ -1424,6 +1477,9 @@ final class AppStore {
         SettingsStore.saveActiveProfileName(name)
         scriptPrerequisites?.cancelAll()
         profileGeneration &+= 1
+        // A load still under way belongs to the old library and ends by itself.
+        projectLoad &+= 1
+        isLoadingProject = false
         youTubeLibrary.close()
         // Video ids are per profile database: cached rows and turns of the
         // old profile would read as the new profile's videos.
@@ -1578,6 +1634,13 @@ final class AppStore {
         resetHighlightHistory()
         wizardFailureMessage = nil
         timelineViewStates = [:]
+        if let beforeOpening {
+            database = nil
+            teamSync.cadenceTask?.cancel()
+            pendingProfileSave?.cancel()
+            pendingProfileSave = nil
+            beforeOpening()
+        }
         if opensProfiles {
             openActiveProfile()
         } else {
@@ -1887,6 +1950,7 @@ final class AppStore {
         guard let database, let activeProjectID else { return }
         let generation = profileGeneration
         await googleDrive.attach(profile: activeProfile, database: database)
+        guard generation == profileGeneration else { return }
         do {
             let snapshot = try await database.fetchLibrarySnapshot(projectID: activeProjectID,
                 referencedSceneIDs: Set(builder.document.videoTrack.compactMap(\.sceneID)))
@@ -1902,6 +1966,7 @@ final class AppStore {
             projects = loadedProjects ?? projects
             await refreshHomeAvailability()
         } catch {
+            guard generation == profileGeneration else { return }
             presentError("Could not load the library", error)
         }
     }
@@ -2353,11 +2418,11 @@ final class AppStore {
                 }
             }
             try? await reloadIGMedia()
-            appendLog(\.igLog, ["Taste learning finished — review the video types in Settings → Profile"])
+            appendLog(\.igLog, ["Taste learning finished — review the video types in Settings → Brand"])
         }
     }
 
-    /// Study a local sample video (Settings → Profile) the same way.
+    /// Study a local sample video (Settings → Brand) the same way.
     func studyTasteExemplar(url: URL) {
         guard !isStudyingTaste else { return }
         isStudyingTaste = true
@@ -2452,7 +2517,7 @@ final class AppStore {
         saveActiveProfile()
     }
 
-    /// Remove one exemplar frame (Settings → Profile → Taste).
+    /// Remove one exemplar frame (Settings → Taste).
     func removeTasteExemplarFrame(path: String) {
         activeProfile.tasteExemplarFrames.removeAll { $0 == path }
         try? FileManager.default.removeItem(atPath: path)
@@ -2460,7 +2525,7 @@ final class AppStore {
     }
 
     /// Validate a Meta Graph API token, store it in the Keychain, and mark
-    /// the discovered account as connected. Runs from Settings → Instagram.
+    /// the discovered account as connected. Runs from Settings → Accounts.
     @discardableResult
     func connectInstagram(token: String, session: URLSession = .shared,
                           saveToken: @escaping (String, String) throws -> Void = { try KeychainStore.save($0, account: $1) },
@@ -2548,7 +2613,7 @@ final class AppStore {
         async throws -> GraphAPIProvider.PublishedReel {
         if video.qualityReport?.verdict == .blocked {
             throw InstagramError.fetchFailed(
-                "This reel failed the release-quality gate. Open it in Builder and render a corrected version before publishing.")
+                "This reel has no usable file to post. Make it again.")
         }
         guard settings.instagram.connection(for: account.username) != nil else {
             throw InstagramError.fetchFailed("@\(account.username) is not connected")

@@ -71,6 +71,7 @@ nonisolated struct LipSyncService: Sendable {
         }
         log("Lip sync with \(model.label): \(LipSync.length(seconds)), \(LipSync.estimateLabel(seconds: seconds, model: model)) on your Sync Labs account")
 
+        try await PaidLimits.check(.lipSync, adding: LipSync.estimate(seconds: seconds, model: model))
         let work = scratch.appendingPathComponent("lipsync-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: work) }
@@ -94,6 +95,7 @@ nonisolated struct LipSyncService: Sendable {
             switch LipSync.outcome(generation) {
             case .done(let url):
                 synced = url
+                PaidLedger.current.record(.lipSync, model: model.rawValue, estimated: LipSync.estimate(seconds: seconds, model: model), seconds: seconds)
                 break waiting
             case .unchanged(let reason):
                 return .unchanged(reason)
@@ -136,6 +138,11 @@ nonisolated struct LipSyncService: Sendable {
 
     // MARK: Takes
 
+    /// Asked before paying for what the team, or this Mac, already paid for.
+    var askAgain: PaidAgain.Ask = { await PaidAgainPrompt.shared.ask($0, reason: $1) }
+    /// Two jobs that need the same clip: the second waits and reuses it.
+    private static let making = KeyedLock()
+
     var fingerprint: @Sendable (URL) throws -> String = { try SourceIdentityCache.shared.fingerprint(of: $0) }
     var encoder: @Sendable () -> [String] = { FFmpeg.encodeArgs }
     var dimensions: @Sendable (URL) async -> (width: Int, height: Int) = { await FFmpeg.dimensions(of: $0) }
@@ -154,13 +161,68 @@ nonisolated struct LipSyncService: Sendable {
         var remedy: LipSyncReport.Remedy?
     }
 
+    /// What a timeline keeps of the lip sync already paid for. Never buys:
+    /// clips without a saved take keep their own picture.
+    struct Saved: Equatable, Sendable {
+        /// Clips with dubbed speech that could be lip-synced.
+        var clips = 0
+        var takes: [LipSyncTakes.Substitute] = []
+
+        /// "Lip sync kept on 2 of 3 clips", nil when none is saved.
+        var label: String? {
+            guard !takes.isEmpty else { return nil }
+            return takes.count >= clips ? "Lip sync kept" : "Lip sync kept on \(takes.count) of \(clips) clips"
+        }
+
+        /// Why the others go without, in a sentence; nil when all are kept.
+        var detail: String? {
+            guard !takes.isEmpty, takes.count < clips else { return nil }
+            return "The dubbed words or the cut changed on the other \(clips - takes.count == 1 ? "clip" : "clips"), so the mouths there follow the original. Make the reel again in the AI Wizard to lip-sync them."
+        }
+    }
+
+    /// The saved takes the document's dubbed clips can read from, whichever
+    /// model made them. With `sharing`, also those a teammate paid for.
+    @concurrent
+    func saved(for document: TimelineDocument, scenes: [SceneRecord], database: Database,
+               directory: URL = LipSyncTakes.directory, scratch: URL = FileManager.default.temporaryDirectory,
+               sharing: LipSyncTakeSharing? = nil,
+               log: @escaping @Sendable (String) -> Void = { _ in }) async -> Saved {
+        guard document.dub?.keepsLipSync == true, document.dubLines?.isEmpty == false else { return Saved() }
+        let byID = Dictionary(scenes.map { ($0.id, $0.videoPath) }, uniquingKeysWith: { first, _ in first })
+        let sourcePath = { (clip: TimelineClip) in clip.videoFile ?? clip.sceneID.flatMap { byID[$0] } }
+        let places = await LipSyncFaces.places(paths: Set(document.videoTrack.compactMap(sourcePath)), database: database)
+        let requests = LipSyncTakes.requests(document: document, places: places, sourcePath: sourcePath)
+            .filter { FileManager.default.fileExists(atPath: $0.sourcePath) }
+        return await saved(requests, directory: directory, scratch: scratch, sharing: sharing, log: log)
+    }
+
+    @concurrent
+    func saved(_ requests: [LipSyncTakes.Request], directory: URL = LipSyncTakes.directory,
+               scratch: URL = FileManager.default.temporaryDirectory, sharing: LipSyncTakeSharing? = nil,
+               log: @escaping @Sendable (String) -> Void = { _ in }) async -> Saved {
+        var result = Saved(clips: requests.count)
+        var left = requests
+        let chosen = Self.chosenModel()
+        for model in [chosen] + LipSync.Model.allCases.filter({ $0 != chosen }) where !left.isEmpty {
+            guard let made = try? await takes(for: left, model: model, scratch: scratch, directory: directory,
+                                              sharing: sharing, buying: false) else { continue }
+            result.takes += made.takes
+            left.removeAll { request in
+                made.takes.contains { $0.sourcePath == request.sourcePath && $0.sourceStart == request.sourceStart && $0.sourceEnd == request.sourceEnd }
+            }
+        }
+        if let label = result.label { log(label + (result.detail.map { ". " + $0 } ?? "")) }
+        return result
+    }
+
     /// Makes the takes that are missing and returns every one a render can
     /// read from. A stretch that fails is logged and left out, with the
     /// first reason in `problem`: that clip renders from its source.
     @concurrent
     func takes(for requests: [LipSyncTakes.Request], model: LipSync.Model, scratch: URL,
                directory: URL = LipSyncTakes.directory, dubs: URL = DubSynthesizer.cacheDirectory,
-               sharing: LipSyncTakeSharing? = nil,
+               sharing: LipSyncTakeSharing? = nil, buying: Bool = true,
                log: @escaping @Sendable (String) -> Void = { _ in }) async throws -> Made {
         guard !requests.isEmpty else { return Made() }
         var ready: [LipSyncTakes.Substitute] = []
@@ -191,7 +253,7 @@ nonisolated struct LipSyncService: Sendable {
             for take in ready { await sharing.publish(take.key, directory) }
             if !missing.isEmpty {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let fetched = try await sharing.fetch(missing.map(\.key), directory, log)
+                let fetched = try await shared(missing, model: model, sharing: sharing, directory: directory, buying: buying, log: log)
                 var usable: Set<String> = []
                 let arrived = LipSyncTakes.all(in: directory)
                 for item in missing where fetched.contains(item.key) {
@@ -213,11 +275,16 @@ nonisolated struct LipSyncService: Sendable {
             }
         }
         let reused = ready.reduce(0) { $0 + ($1.sourceEnd - $1.sourceStart) }
+        if buying, reused > 0 {
+            PaidLedger.current.record(.lipSync, model: model.rawValue, estimated: LipSync.estimate(seconds: reused, model: model),
+                                      seconds: reused, reused: true)
+        }
         let owed = missing.reduce(0) { $0 + $1.request.seconds }
         if missing.isEmpty {
             log("Lip sync: all \(ready.count) clips reuse earlier takes (\(LipSync.length(reused))); nothing sent to Sync Labs")
             return Made(takes: ready)
         }
+        guard buying else { return Made(takes: ready) }
         // Takes already on disk are used whatever happens to the missing ones.
         let saved: String?
         do { saved = try key() } catch {
@@ -252,14 +319,22 @@ nonisolated struct LipSyncService: Sendable {
                     throw SyncLabsError.tooLong(seconds: request.seconds, limit: limit)
                 }
                 log("Lip sync: clip \(index + 1) of \(missing.count) (\(LipSync.length(request.seconds)))…")
-                try await make(request, key: item.key, fingerprint: prints[request.sourcePath], model: model,
-                               client: client, scratch: scratch, directory: directory, dubs: dubs, log: log)
+                let lock = directory.path + "/" + item.key
+                try await Self.making.acquire(lock)
+                defer { Task { await Self.making.release(lock) } }
+                // Another job may have made it while this one waited.
+                if !LipSyncTakes.all(in: directory).contains(where: { $0.key == item.key }) {
+                  try await make(request, key: item.key, fingerprint: prints[request.sourcePath], model: model,
+                                 client: client, scratch: scratch, directory: directory, dubs: dubs, log: log)
+                }
                 await sharing?.publish(item.key, directory)
                 ready.append(.init(sourcePath: request.sourcePath, sourceStart: request.sourceStart,
                                    sourceEnd: request.sourceEnd, path: LipSyncTakes.video(item.key, in: directory).path, key: item.key,
                                    takeStart: request.sourceStart))
             } catch is CancellationError {
                 throw CancellationError()
+            } catch let declined as PaidAgain.Declined {
+                throw declined
             } catch {
                 // Stop during an upload or download surfaces as URLError.cancelled.
                 try Task.checkCancellation()
@@ -272,6 +347,29 @@ nonisolated struct LipSyncService: Sendable {
             log("PROGRESS: \(Double(index + 1) / Double(missing.count))")
         }
         return Made(takes: ready, problem: problem, remedy: remedy)
+    }
+
+    /// The clips a teammate paid for, brought here. Where Drive won't give
+    /// them, the person is asked before anything is bought again.
+    private func shared(_ missing: [(request: LipSyncTakes.Request, key: String)], model: LipSync.Model,
+                        sharing: LipSyncTakeSharing, directory: URL, buying: Bool,
+                        log: @escaping @Sendable (String) -> Void) async throws -> Set<String> {
+        var fetched = try await sharing.fetch(missing.map(\.key), directory, log)
+        var keys = fetched.keys
+        while buying, !fetched.unreachable.isEmpty {
+            let owed = missing.filter { fetched.unreachable.contains($0.key) }.reduce(0) { $0 + $1.request.seconds }
+            let kind = PaidAgain.Kind.lipSync(clips: fetched.unreachable.count, cost: LipSync.estimateLabel(seconds: owed, model: model))
+            let answer = await askAgain(kind, fetched.reason ?? "Google Drive did not answer.")
+            try Task.checkCancellation()
+            switch answer {
+            case .buy: return keys
+            case .stop: throw PaidAgain.Declined(kind: kind)
+            case .tryAgain:
+                fetched = try await sharing.fetch(Array(fetched.unreachable), directory, log)
+                keys.formUnion(fetched.keys)
+            }
+        }
+        return keys
     }
 
     private func make(_ request: LipSyncTakes.Request, key: String, fingerprint: String?, model: LipSync.Model, client: SyncLabsClient,
@@ -294,6 +392,7 @@ nonisolated struct LipSyncService: Sendable {
 
         /// Uploads the clip and saves the request before it is sent, so an interrupted one can be collected.
         func fresh() async throws -> LipSyncPending {
+            try await PaidLimits.check(.lipSync, adding: LipSync.estimate(seconds: seconds, model: model))
             try await ffmpeg(LipSyncTakes.speechArguments(
                 cues: request.cues.map { (dubs.appendingPathComponent($0.audio).path, $0) },
                 seconds: request.seconds, output: speech.path))
@@ -335,6 +434,13 @@ nonisolated struct LipSyncService: Sendable {
             while true {
                 switch LipSync.outcome(generation) {
                 case .done(let url):
+                    if pending.billed != true {
+                        PaidLedger.current.record(.lipSync, model: model.rawValue, estimated: LipSync.estimate(seconds: seconds, model: model),
+                                                  seconds: seconds)
+                        var counted = pending
+                        counted.billed = true
+                        try? counted.write(key, in: directory)
+                    }
                     return url
                 case .unchanged(let reason):
                     try settle(.forget, SyncLabsError.failed("Sync Labs changed nothing: \(reason)"))
@@ -355,7 +461,11 @@ nonisolated struct LipSyncService: Sendable {
             }
         }
         var finished: URL?
-        if let earlier = LipSyncPending.read(key, in: directory) {
+        if let earlier = LipSyncPending.read(key, in: directory), let reason = earlier.rejected {
+            let cost = LipSync.estimateLabel(seconds: request.seconds, model: model)
+            guard await askAgain(.unusableLipSync(cost: cost), reason) == .buy else { throw SyncLabsError.failed(reason) }
+            try Task.checkCancellation()
+        } else if let earlier = LipSyncPending.read(key, in: directory) {
             log("Lip sync: collecting this clip from an earlier try…")
             finished = try await result(of: earlier, startingOver: true)
         }
@@ -366,14 +476,19 @@ nonisolated struct LipSyncService: Sendable {
         try await client.download(synced, to: downloaded)
         try Task.checkCancellation()
         // A take stands in for the source frame for frame: a different length would slide every later frame.
+        func reject(_ reason: String) -> SyncLabsError {
+            if var paid = LipSyncPending.read(key, in: directory) {
+                paid.rejected = reason
+                try? paid.write(key, in: directory)
+            }
+            return .failed(reason)
+        }
         guard LipSync.sameLength(await pictureDuration(downloaded), as: seconds, tolerance: 0.1) else {
-            LipSyncPending.remove(key, in: directory)
-            throw SyncLabsError.failed("the synced clip came back a different length")
+            throw reject("the synced clip came back a different length")
         }
         // Crops and cameras are measured on the source frame.
         guard await dimensions(downloaded) == dimensions(picture) else {
-            LipSyncPending.remove(key, in: directory)
-            throw SyncLabsError.failed("the synced clip came back at a different size")
+            throw reject("the synced clip came back at a different size")
         }
         let take = work.appendingPathComponent("take.mp4")
         try await ffmpeg(LipSyncTakes.takeArguments(synced: downloaded.path, source: request.sourcePath,

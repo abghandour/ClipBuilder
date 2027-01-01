@@ -5,6 +5,7 @@ actor GoogleDriveClient {
     let auth: GoogleDriveAuth
     let profile: String
     private let transport: any DriveTransport
+    private let pause: @Sendable (Duration) async throws -> Void
     private let chunkSize = 4 * 1024 * 1024  // multiple of Drive's 256 KiB upload unit
     private let downloadChunkSize = 16 * 1024 * 1024
     static let fields =
@@ -12,7 +13,9 @@ actor GoogleDriveClient {
         + "capabilities/canAddChildren,videoMediaMetadata/width,videoMediaMetadata/height,"
         + "videoMediaMetadata/durationMillis"
 
-    init(auth: GoogleDriveAuth, profile: String, transport: any DriveTransport = URLSessionDriveTransport()) {
+    init(auth: GoogleDriveAuth, profile: String, transport: any DriveTransport = URLSessionDriveTransport(),
+         pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+        self.pause = pause
         self.auth = auth
         self.profile = profile
         self.transport = transport
@@ -318,7 +321,14 @@ actor GoogleDriveClient {
         try Task.checkCancellation()
         var request = original
         request.setValue("Bearer \(try await auth.accessToken(profile: profile))", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await transport.send(request)
+        var (data, response) = try await transport.send(request)
+        var tries = 0
+        while let wait = DriveRetry.wait(status: response.statusCode, body: data, reads: request.httpMethod == "GET" || request.httpMethod == nil,
+                                         after: response.value(forHTTPHeaderField: "Retry-After"), tries: tries) {
+            try await pause(wait)
+            tries += 1
+            (data, response) = try await transport.send(request)
+        }
         if (200..<300).contains(response.statusCode) || allowing.contains(response.statusCode) {
             return (data, response)
         }

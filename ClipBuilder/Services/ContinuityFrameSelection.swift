@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Synchronization
 
 /// The source sample containing a hold's time, matching the drawing editor.
 nonisolated enum ContinuityFrameSelection {
@@ -33,20 +34,45 @@ nonisolated enum ContinuityFrameSelection {
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw UnsupportedTiming() }
         reader.add(output)
-        guard reader.startReading() else { throw reader.error ?? UnsupportedTiming() }
-        defer { reader.cancelReading() }
         let target = (max(0, time) * 60000).rounded() / 60000
-        var selected: Double?
-        // Compressed samples can arrive in decode order (B frames). Check
-        // presentation timestamps throughout the bounded reader range.
-        while let sample = output.copyNextSampleBuffer() {
-            try Task.checkCancellation()
-            let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
-            if pts.isFinite, pts <= target + 1e-9, pts >= (selected ?? -.infinity) { selected = pts }
+        // AVFoundation does its part of the read on the same threads tasks
+        // run on. Enough renders waiting there at once leave it none, and
+        // all of them wait for good, so the read has a queue of its own.
+        nonisolated(unsafe) let (reading, samples) = (reader, output)
+        let stop = StopFlag()
+        let selected: Double? = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                readQueue.async {
+                    continuation.resume(with: Result { try lastSample(reading, samples, upTo: target, stop: stop) })
+                }
+            }
+        } onCancel: {
+            stop.isSet.store(true, ordering: .relaxed)
         }
-        if reader.status == .failed { throw reader.error ?? UnsupportedTiming() }
+        try Task.checkCancellation()
         guard let selected else { throw UnsupportedTiming() }
         return selected
     }
 
+    private static let readQueue = DispatchQueue(label: "ClipBuilder.holdFrameTimes", qos: .userInitiated)
+
+    private final class StopFlag: Sendable { let isSet = Atomic(false) }
+
+    private static func lastSample(_ reader: AVAssetReader, _ output: AVAssetReaderTrackOutput, upTo target: Double,
+                                   stop: StopFlag) throws -> Double? {
+        // Stopped while it waited its turn.
+        guard !stop.isSet.load(ordering: .relaxed) else { throw CancellationError() }
+        guard reader.startReading() else { throw reader.error ?? UnsupportedTiming() }
+        defer { reader.cancelReading() }
+        var selected: Double?
+        // Compressed samples can arrive in decode order (B frames). Check
+        // presentation timestamps throughout the bounded reader range.
+        while let sample = output.copyNextSampleBuffer() {
+            guard !stop.isSet.load(ordering: .relaxed) else { throw CancellationError() }
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            if pts.isFinite, pts <= target + 1e-9, pts >= (selected ?? -.infinity) { selected = pts }
+        }
+        if reader.status == .failed { throw reader.error ?? UnsupportedTiming() }
+        return selected
+    }
 }

@@ -351,7 +351,9 @@ actor MultitrackRenderer {
         }
         try FootageAvailability.requireSources(document: document, scenes: scenes)
         let editing = profile.editing ?? ProfileEditingDefaults(seedingFrom: SettingsStore.loadSettings())
-        return try await FFmpeg.$renderLog.withValue(emit) {
+        // A Wizard run collects for the whole reel; any other render for itself.
+        let losses = RenderLosses.current ?? RenderLosses()
+        return try await RenderLosses.$current.withValue(losses) { try await FFmpeg.$renderLog.withValue(emit) {
             try await RenderContext.$transitions.withValue(editing.transitions) {
                 try await RenderContext.$settings.withValue(document.renderSettings) {
                     // A Wizard document names the Center Stage default its extraction used.
@@ -363,7 +365,7 @@ actor MultitrackRenderer {
                                                strikeHighlightTracks: strikeHighlightTracks, lingering: lingering, lingerHolds: lingerHolds, continuity: continuity, stayTransitions: stayTransitions, dubState: dubState, burnIns: burnIns, muteSource: muteSource, compositeEffect: compositeEffect, burnInPlacer: burnInPlacer, emit: emit)
                 }
             }
-        }
+        } }
     }
 
     /// The base name of a Builder render: project, timeline (unless it is
@@ -1204,6 +1206,7 @@ actor MultitrackRenderer {
         for layer in document.brandLayers ?? [] {
             let url = URL(fileURLWithPath: layer.path)
             guard FileManager.default.fileExists(atPath: url.path) else {
+                RenderLosses.note(layer.kind == "headline" ? .titles : .logo)
                 emit("Brand \(layer.kind) skipped: \(url.lastPathComponent) is missing")
                 continue
             }
@@ -1422,9 +1425,11 @@ actor MultitrackRenderer {
                     } catch {
                         try Task.checkCancellation()
                         complete = false
+                        RenderLosses.note(.music)
                         emit("Music overlay failed, continuing without music (\(error))")
                     }
                 } else {
+                    RenderLosses.note(.music)
                     emit("Music '\(item.name)' is not in the music library; continuing without music")
                 }
             } else if !document.soundTrack.isEmpty {
@@ -1433,7 +1438,12 @@ actor MultitrackRenderer {
                     WizardEngine.availableMusic().map { ($0.name, $0.url) })
                 var blocks: [(start: Double, duration: Double, music: URL?, volume: Int, offset: Double)] = []
                 for item in document.soundTrack.sorted(by: { $0.startTime < $1.startTime }) {
-                    guard let url = musicLookup[item.name], item.duration > 0 else { continue }
+                    guard item.duration > 0 else { continue }
+                    guard let url = musicLookup[item.name] else {
+                        RenderLosses.note(.music)
+                        emit("Music '\(item.name)' is not in the music library; continuing without it")
+                        continue
+                    }
                     let start = place(item.startTime, false)
                     let end = place(item.startTime + item.duration, true)
                     guard end > start else { continue }
@@ -1471,6 +1481,7 @@ actor MultitrackRenderer {
                     } catch {
                         try Task.checkCancellation()
                         complete = false
+                        RenderLosses.note(.music)
                         emit("Music overlay failed, continuing without music (\(error))")
                     }
                 }
@@ -1582,6 +1593,7 @@ actor MultitrackRenderer {
                     } catch {
                         try Task.checkCancellation()
                         complete = false
+                        RenderLosses.note(.titles)
                         emit("Overlay burn failed, continuing without overlays (\(error))")
                     }
                 }
@@ -1657,6 +1669,7 @@ actor MultitrackRenderer {
                                                                timelineJSON: timelineJSON,
                                                                wizardProvider: nil, wizardModel: nil,
                                                                projectID: projectID, batchID: batchID,
+                                                               qualityJSON: RenderLosses.current?.report.flatMap(AISettingsJSON.encode),
                                                                settings: WizardRunSettings(options: wizardOptions ?? WizardOptions(renderSettings: document.renderSettings),
                                                                    sourceProfile: profile.profileName, sourceVideoPaths: Array(Set(scenes.map(\.videoPath))).sorted(),
                                                                    sourceSceneIDs: scenes.map(\.id), builderDocumentJSON: timelineJSON,
@@ -1848,6 +1861,7 @@ actor MultitrackRenderer {
         var logged: Set<String> = []
         for clip in missing where logged.insert(clip.videoFile ?? clip.uid.uuidString).inserted {
             let name = clip.bumperName ?? URL(fileURLWithPath: clip.videoFile ?? "Bumper").deletingPathExtension().lastPathComponent
+            RenderLosses.note(.bumper)
             emit("Bumper '\(name)' is missing; skipped")
         }
         guard !missing.isEmpty else { return input }
@@ -3307,6 +3321,7 @@ actor MultitrackRenderer {
                     throw CancellationError()
                 } catch {
                     key = nil
+                    RenderLosses.note(.drawings)
                     emit("Drawing: segment \(index + 1) failed (\(error)); rendering without it")
                     ErrorLog.record("Telestrator", "Drawing preparation failed: \(error)")
                 }
@@ -3334,9 +3349,11 @@ actor MultitrackRenderer {
                     guard attemptIndex + 1 < attempts.count else { throw error }
                     let next = attempts[attemptIndex + 1]
                     if attempt.drawings && !next.drawings {
+                        RenderLosses.note(.drawings)
                         emit("Drawing: segment \(index + 1) encode failed (\(error)); rendering without it")
                         ErrorLog.record("Telestrator", "Drawing encode failed: \(error)")
                     } else {
+                        RenderLosses.note(.captions)
                         emit("Segment \(index + 1): caption burn failed, retrying without captions; encode pass")
                     }
                 }

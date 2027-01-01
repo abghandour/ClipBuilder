@@ -29,6 +29,14 @@ struct InstagramPublishSheet: View {
     @State private var headline = ""
     @State private var madeForKids = false
     @State private var altered = false
+    @State private var pickingCover = false
+
+    /// The reel as the library has it now: the cover can change while this is open.
+    private var reel: GeneratedVideoRecord { store.currentGeneratedVideo(video) }
+    private var isDubbed: Bool { AISettingsJSON.decode(TimelineDocument.self, video.timelineJSON)?.dub?.enabled == true }
+    private var language: String? { PublishLanguage.code(reel: video.language, spoken: store.projectLanguages.spoken) }
+    private var youTube: YouTubeAccount { store.youTube }
+    private var profileName: String { store.activeProfile.profileName }
 
     private var waiting: [ScheduledPost] {
         store.publishing.waitingPosts(for: video.id, profile: store.activeProfile.profileName)
@@ -61,17 +69,23 @@ struct InstagramPublishSheet: View {
             if let channel {
                 Text(channel.title).foregroundStyle(.secondary).lineLimit(1)
             } else {
-                Button("Connect YouTube…") {
-                    settingsTab = "publishing"
-                    dismiss()
-                    openSettings()
+                if youTube.connecting.contains(profileName) {
+                    ProgressView().controlSize(.small)
+                    Text("Finish in your browser").foregroundStyle(.secondary).lineLimit(1)
+                    Button("Cancel") { youTube.cancelConnect(profile: profileName) }.controlSize(.small).lineLimit(1).fixedSize()
+                } else {
+                    Button("Connect YouTube…") { youTube.connect(profile: profileName) }
+                        .controlSize(.small).lineLimit(1).fixedSize()
+                        .help("Sign in to Google in your browser, and tick the YouTube box")
                 }
-                .controlSize(.small).lineLimit(1).fixedSize()
             }
+        }
+        if channel == nil, let problem = youTube.problem {
+            Text(problem).font(.caption).foregroundStyle(.orange).lineLimit(3)
         }
         if toYouTube {
             TextField("YouTube title", text: $headline)
-            Text("\(headline.count)/100. The caption above becomes the description. YouTube picks the cover.")
+            Text("\(headline.count)/100. The caption below becomes the description. YouTube picks the cover.")
                 .font(.caption2).foregroundStyle(headline.count > 100 ? AnyShapeStyle(.red) : AnyShapeStyle(.tertiary))
             YouTubeAudienceToggles(madeForKids: $madeForKids, altered: $altered)
         }
@@ -105,9 +119,14 @@ struct InstagramPublishSheet: View {
                 }
             }
             if toInstagram {
-                Text("Instagram: Clip Builder must be open and the Mac awake at that time. Up to two hours late it posts by itself; after that it asks you.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("Keep this Mac awake for Instagram", systemImage: "moon.zzz").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                    Text("The post is sent from this Mac at \(dueAt.formatted(date: .omitted, time: .shortened)), with Clip Builder open. If the Mac sleeps for more than two hours past that, it is not posted and you are asked what to do.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(Theme.spaceS).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
             }
             if toYouTube {
                 Text("YouTube: uploads privately now and goes public at that time by itself.")
@@ -124,7 +143,54 @@ struct InstagramPublishSheet: View {
 
     private var accounts: [IGAccountRecord] { store.instagramPublishAccounts }
     private var selectedAccount: IGAccountRecord? {
-        accounts.first { $0.id == selectedAccountID } ?? store.defaultInstagramPublishAccount
+        accounts.first { $0.id == selectedAccountID } ?? usualAccount
+    }
+    /// Where reels in this language went before, else the profile's account.
+    private var usualAccount: IGAccountRecord? {
+        let name = PublishLanguage.account(for: language, remembered: store.activeProfile.instagramAccountByLanguage,
+                                           accounts: accounts.map(\.username))
+        return accounts.first { $0.username == name } ?? store.defaultInstagramPublishAccount
+    }
+    private var accountWarning: String? {
+        toInstagram ? PublishLanguage.warning(code: language, chosen: selectedAccount?.username,
+                                              remembered: store.activeProfile.instagramAccountByLanguage,
+                                              accounts: accounts.map(\.username)) : nil
+    }
+
+    @ViewBuilder
+    private var instagramOptions: some View {
+        HStack {
+            Toggle("Instagram", isOn: Binding(get: { wantsInstagram && connected }, set: { wantsInstagram = $0 }))
+                .disabled(!connected)
+            Spacer()
+            if accounts.count > 1 {
+                Picker("Account", selection: Binding(get: { selectedAccount?.id }, set: { selectedAccountID = $0 })) {
+                    ForEach(accounts) { account in
+                        Text("@\(account.username)").tag(Optional(account.id))
+                    }
+                }
+                .labelsHidden().lineLimit(1).fixedSize()
+                .help("The account this reel goes to. It is remembered for \(language.map(DubLanguageChoices.languageName) ?? "this language") reels.")
+            } else if let account = selectedAccount {
+                Text("@\(account.username)").foregroundStyle(.secondary).lineLimit(1)
+            } else {
+                // Connecting needs Meta's own pages: Settings walks through them.
+                Button(store.settings.instagram.isGraphConnected ? "Choose Account…" : "Connect Instagram…") {
+                    settingsTab = "instagram"
+                    dismiss()
+                    openSettings()
+                }
+                .controlSize(.small).lineLimit(1).fixedSize()
+            }
+        }
+        if let accountWarning {
+            Label(accountWarning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange).lineLimit(2)
+        }
+        if toInstagram {
+            Toggle("Also show in the main feed", isOn: $shareToFeed)
+                .help("Off = the reel appears only in the Reels tab, not the profile feed")
+                .padding(.leading, 20)
+        }
     }
     private var connected: Bool { selectedAccount != nil }
 
@@ -172,55 +238,41 @@ struct InstagramPublishSheet: View {
                     .font(.headline)
                     .lineLimit(1)
                     .fixedSize()
-                Spacer()
-                if accounts.count > 1 {
-                    Picker("Account", selection: $selectedAccountID) {
-                        ForEach(accounts) { account in
-                            Text("@\(account.username)").tag(Optional(account.id))
-                        }
-                    }
-                    .labelsHidden()
-                    .lineLimit(1)
-                    .fixedSize()
-                    .help("The account this reel publishes to")
-                } else if let account = selectedAccount {
-                    Label("@\(account.username)", systemImage: "person.crop.circle.badge.checkmark")
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize()
-                        .help("The connected account this reel publishes to")
+                Text(ExportCard.title(filename: video.filename, language: video.language))
+                    .foregroundStyle(.secondary).lineLimit(1).help(video.filename)
+                if let label = PublishLanguage.label(code: language, dubbed: isDubbed) {
+                    Text(label).font(.caption.weight(.semibold)).lineLimit(1).fixedSize()
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .foregroundStyle(.white).background(Color.accentColor, in: Capsule())
+                        .help("The language spoken in this reel")
                 }
+                Spacer()
             }
             .padding(16)
             Divider()
 
             HStack(alignment: .top, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
-                    VideoThumbnail(url: video.url, time: video.coverTime ?? 0)
+                    VideoThumbnail(url: video.url, time: reel.coverTime ?? 0)
                         .aspectRatio(9 / 16, contentMode: .fit)
                         .frame(width: 160)
                         .overlay(alignment: .bottomTrailing) {
                             DurationBadge(seconds: video.duration)
                         }
-                    Text(video.coverTime == nil ? "Cover: the first frame. Choose one with Pick Cover Frame on the export."
-                         : "Cover: the frame you chose.")
+                    Text(reel.coverTime.map { "Cover: the frame at \($0.timecode)" } ?? "Cover: the first frame")
                         .font(.caption).foregroundStyle(.secondary)
                         .frame(width: 160, alignment: .leading)
+                    Button("Pick Cover Frame…") { pickingCover = true }
+                        .controlSize(.small).lineLimit(1).fixedSize()
+                        .help("Instagram shows this frame. YouTube picks its own.")
                 }
 
                 ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    if toYouTube, !connected {
-                        EmptyView()
-                    } else if !connected, store.settings.instagram.isGraphConnected {
-                        Label("Choose which connected account this profile uses in Settings → Social first.",
-                              systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
-                    } else if !connected {
-                        Label("No Instagram account is connected. Connect a business/creator account in Settings → Instagram (the token needs the instagram_content_publish permission).",
-                              systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.orange)
-                    }
+                    SectionLabel("Post to")
+                    instagramOptions
+                    youTubeOptions
+                    Divider()
 
                     HStack(spacing: Theme.spaceS) {
                         SectionLabel("Caption")
@@ -250,15 +302,6 @@ struct InstagramPublishSheet: View {
                         .foregroundStyle(caption.count > 2200 ? AnyShapeStyle(.red)
                                                               : AnyShapeStyle(.tertiary))
                         .frame(maxWidth: .infinity, alignment: .trailing)
-
-                    Toggle("Instagram", isOn: Binding(get: { wantsInstagram && connected }, set: { wantsInstagram = $0 }))
-                        .disabled(!connected)
-                    if toInstagram {
-                        Toggle("Also show in the main feed", isOn: $shareToFeed)
-                            .help("Off = the reel appears only in the Reels tab, not the profile feed")
-                            .padding(.leading, 20)
-                    }
-                    youTubeOptions
 
                     if let benchmarks = store.igBenchmarks,
                        selectedAccount?.username.caseInsensitiveCompare(benchmarks.username) == .orderedSame {
@@ -292,12 +335,14 @@ struct InstagramPublishSheet: View {
         .appJobSetupPresentation()
         .modalCloseButton { dismiss() }
         .onDisappear { sending?.cancel() }
+        .sheet(isPresented: $pickingCover) { CoverFrameSheet(video: reel) }
         .onAppear {
             caption = video.caption
             headline = PublishRules.youTubeTitle(from: video.caption,
                                                  fallback: video.url.deletingPathExtension().lastPathComponent)
             madeForKids = kidsByDefault
-            selectedAccountID = store.defaultInstagramPublishAccount?.id
+            altered = isDubbed
+            selectedAccountID = usualAccount?.id
         }
         .task { await store.youTube.refresh(profile: store.activeProfile.profileName) }
         // A finished write lands in the field.
@@ -318,19 +363,20 @@ struct InstagramPublishSheet: View {
             defer { scheduling = false }
             do {
                 if toYouTube {
-                    try await store.postToYouTube(video: video, title: headline, description: caption,
+                    try await store.postToYouTube(video: reel, title: headline, description: caption,
                                                   madeForKids: madeForKids, altered: altered, dueAt: later ? dueAt : nil)
                     sent.insert(.youtube)
                 }
                 if toInstagram {
                     try Task.checkCancellation()
                     if later, let account = selectedAccount {
-                        try await store.scheduleReel(video: video, caption: caption, shareToFeed: shareToFeed,
+                        try await store.scheduleReel(video: reel, caption: caption, shareToFeed: shareToFeed,
                                                      account: account, dueAt: dueAt)
                     } else {
                         publish()
                     }
                     sent.insert(.instagram)
+                    if let account = selectedAccount { store.rememberPublishAccount(account.username, language: language) }
                 }
                 dismiss()
             } catch {
@@ -342,7 +388,7 @@ struct InstagramPublishSheet: View {
     private func publish() {
         guard let account = selectedAccount else { return }
         let store = store
-        let video = video, caption = caption, shareToFeed = shareToFeed
+        let video = reel, caption = caption, shareToFeed = shareToFeed
         store.jobs.start(.instagramPublish, title: "Publish to Instagram — \(video.filename)",
                          project: store.activeProject, profileGeneration: store.profileGeneration,
                          subjectID: "publish") { log in

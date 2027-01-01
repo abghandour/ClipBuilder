@@ -43,7 +43,7 @@ struct AppStatusBarTests {
         #expect(!StatusBarSummary(store: store).busy)
 
         store.logEvent("app", "Project switched: Home")
-        #expect(StatusBarSummary(store: store).title == "[app] Project switched: Home")
+        #expect(StatusBarSummary(store: store).title == "Ready")
 
         store.isAnalyzing = true
         store.analysisStage = "tagging (30 frames)"
@@ -63,9 +63,9 @@ struct AppStatusBarTests {
         #expect(stopped.title.contains("tagging (30 frames)") && stopped.busy)
         store.pipelineStage = ""
         store.isAnalyzing = false
-        // Ending analysis logs "Analysis end", so that is the newest line.
+        // The last log line stays in the log; an idle bar says Ready.
         let idle = StatusBarSummary(store: store)
-        #expect(idle.title.hasPrefix("[analysis] Analysis end") && !idle.busy)
+        #expect(idle.title == "Ready" && !idle.busy)
     }
 
     @Test("section filtering and clearing preserve unrelated messages and future entries")

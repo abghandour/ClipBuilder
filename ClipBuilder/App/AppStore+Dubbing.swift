@@ -72,7 +72,7 @@ extension AppStore {
                          speech: DubPreparation.Speech? = nil) -> UUID? {
         guard review.profileGeneration == profileGeneration else { return nil }
         let jobs = jobs
-        let database = database, ai = ai
+        let database = database, ai = ai, model = elevenLabsModel
         let speech = speech ?? .forEngine(settings.engine)
         return jobs.start(.dub, title: "Update dub lines", project: activeProject, profileGeneration: profileGeneration,
                    subjectID: jobID.uuidString) { log in
@@ -105,7 +105,7 @@ extension AppStore {
                         || DubTakeStore.hasAudio(DubSynthesizer.cacheDirectory.appendingPathComponent(audio))) {
                         line = old; line.speakerKey = lines[index].speakerKey
                         if ElevenLabsVoices.isElevenLabs(line.voice) {
-                            ElevenLabsDubUsage.current?.reuse(characters: line.text.count)
+                            ElevenLabsDubUsage.current?.reuse(characters: line.text.count, model: model)
                         }
                     } else {
                         log("Dub line \(index + 1) of \(lines.count)")

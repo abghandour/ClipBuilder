@@ -141,6 +141,7 @@ nonisolated enum DubPreparation {
         }
         let people = try await database.fetchPeople()
         let names = Dictionary(uniqueKeysWithValues: people.map { ($0.key, $0.displayName) })
+        await DubSharedWords.bringIn(videoIDs: Set(clipsByVideo.keys), database: database)
         // The whole passage at once, by the AI. Without it the transcript's translation is said.
         var edits = DubLineEdits.load(DubLineEdits.file(database: database.path))
         do {

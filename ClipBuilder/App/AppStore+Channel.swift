@@ -48,16 +48,27 @@ extension AppStore {
             presentError("Clip Builder has no library for \(name).")
             return
         }
-        flushPendingProfileSave()
-        builder.flushPendingAutosave()
-        database = nil
-        do {
-            try ChannelImport.copyLibrary(from: source, to: SettingsStore.databaseURL(profileName: name, channel: .beta))
-            presentNotice("Library replaced", "\(name) now matches the Clip Builder library.")
-        } catch {
-            presentError("Could not copy the \(name) library from Clip Builder", error)
+        guard !isLibraryBusy, workUsingLibrary.isEmpty else {
+            presentError("Wait for the running work to end, or stop it, before replacing the library.")
+            return
         }
-        openActiveProfile()
+        isCopyingLibrary = true
+        closingLibrary = name
+        Task {
+            defer { isCopyingLibrary = false; closingLibrary = nil }
+            await flushForTermination()
+            guard workUsingLibrary.isEmpty else {
+                return presentError("Something started running meanwhile, so nothing was changed. Replace the library when it is done.")
+            }
+            do {
+                let replaced = try await reopenLibrary(of: name) {
+                    try ChannelImport.copyLibrary(from: source, to: SettingsStore.databaseURL(profileName: name, channel: .beta))
+                }
+                if replaced { presentNotice("Library replaced", "\(name) now matches the Clip Builder library.") }
+            } catch {
+                presentError("Could not copy the \(name) library from Clip Builder", error)
+            }
+        }
     }
 
     /// Settings › General › Channel: make the stable app use this profile's
@@ -65,6 +76,9 @@ extension AppStore {
     /// not change under an open connection) or until the stable app can
     /// read the beta file's schema; the stable file is backed up first.
     func promoteLibraryToStable() {
+        guard !isLibraryBusy else {
+            return presentError("Wait until the library work that is running is done.")
+        }
         let name = activeProfile.profileName
         if let blocker = ChannelImport.promotionBlocker(profileName: name) {
             presentError(blocker)
@@ -82,7 +96,7 @@ extension AppStore {
             if FileManager.default.fileExists(atPath: stable.path),
                let folder = Database.defaultBackupFolder(for: stable) {
                 let backup = folder.appendingPathComponent(Database.backupName(for: stable, reason: "before-promotion"))
-                try ChannelImport.copyLibrary(from: stable, to: backup)
+                try ChannelImport.copyLibrary(from: stable, to: backup, withFiles: false)
             }
             try ChannelImport.copyLibrary(from: beta, to: stable)
             presentNotice("Library copied", "Clip Builder will open \(name) with this library. "

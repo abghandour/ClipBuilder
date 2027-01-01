@@ -137,8 +137,32 @@ struct AnalyzerStaticTests {
         #expect(Analyzer.isSkippableWindowError(AIError.emptyResponse("x")))
         #expect(Analyzer.isSkippableWindowError(AIError.unusableResponse("x")))
         #expect(Analyzer.isSkippableWindowError(AIError.promptTooLong("x")))
+        #expect(!Analyzer.isSkippableWindowError(AIError.providerFailed(provider: "Claude", detail: "500")))
         #expect(!Analyzer.isSkippableWindowError(AIError.quotaExhausted("x")))
         #expect(!Analyzer.isSkippableWindowError(AIError.notAuthenticated(provider: "claude", detail: "")))
         #expect(!Analyzer.isSkippableWindowError(URLError(.notConnectedToInternet)))
+    }
+
+    @Test("a window is left out only when it failed before and the provider answers")
+    func windowsLeftOut() {
+        let failure = AIError.providerFailed(provider: "Claude", detail: "500")
+        #expect(!Analyzer.leavesOutWindow(failure, failedBefore: false, providerAnswers: true))
+        #expect(!Analyzer.leavesOutWindow(failure, failedBefore: true, providerAnswers: false))
+        #expect(Analyzer.leavesOutWindow(failure, failedBefore: true, providerAnswers: true))
+        #expect(Analyzer.leavesOutWindow(AIError.emptyResponse("x"), failedBefore: false, providerAnswers: false))
+        #expect(!Analyzer.leavesOutWindow(AIError.quotaExhausted("x"), failedBefore: true, providerAnswers: true))
+    }
+
+    @Test("parts left out survive the saved batch and are named once, in order")
+    func leftOutNote() throws {
+        var checkpoint = AnalysisCheckpoint(videoID: 1, startedAt: .now, updatedAt: .now, runName: "r", plan: .init())
+        checkpoint.visual = .init()
+        checkpoint.visual?.leftOut = [.init(600, 900), .init(0, 300), .init(600, 900)]
+        checkpoint.dropPhaseResults()
+        #expect(checkpoint.visual == nil)
+        checkpoint.dropPhaseResults()
+        let note = try #require(AnalysisCheckpoint.leftOutNote(checkpoint.leftOut))
+        #expect(note.hasPrefix("0:00–5:00") && note.contains("10:00–15:00") && note.hasSuffix("could not be analyzed"))
+        #expect(AnalysisCheckpoint.leftOutNote(nil) == nil)
     }
 }

@@ -330,7 +330,8 @@ final class AppJobs {
         }
         let log = relay.sink
         // The job keeps the keys of the profile it started on.
-        tasks[id] = ServiceKeys.$pin.withValue(.init(scope: ServiceKeys.scope)) { Task { [self] in
+        if !WorkNotices.quiet.contains(kind) { store?.workNotifier.begin(id.uuidString) }
+        tasks[id] = PaidLedger.$label.withValue(title) { ServiceKeys.$pin.withValue(.init(scope: ServiceKeys.scope)) { Task { [self] in
             defer {
                 finish(id)
                 tasks[id] = nil
@@ -372,7 +373,7 @@ final class AppJobs {
                     if reportsFailure { store?.presentError(title, error) }
                 }
             }
-        } }
+        } } }
         return id
     }
 
@@ -462,6 +463,15 @@ final class AppJobs {
 
     var hasLiveTasks: Bool { !liveTasks.isEmpty }
 
+    /// Stopped, but not ended yet: a voice already paid for is still being saved.
+    func stillStopping(except kind: AppJobKind? = nil) -> [String] {
+        liveTasks.compactMap { id, live in
+            guard live.kind != kind else { return nil }
+            guard let item = items.first(where: { $0.id == id }) else { return "Work that is stopping" }
+            return item.status == .running ? nil : "\(item.title) (stopping)"
+        }.sorted()
+    }
+
     func hasLiveTask(kind: AppJobKind) -> Bool {
         liveTasks.values.contains { $0.kind == kind }
     }
@@ -515,6 +525,11 @@ final class AppJobs {
         // Even a dismissed, cancelled task can finish an in-flight file write before it exits.
         terminalRevisions[live.kind, default: 0] &+= 1
         guard let job = items.first(where: { $0.id == id }) else { return }
+        switch job.status {
+        case .failed(let reason): store?.workNotifier.end(id.uuidString, name: job.title, outcome: .failed(reason))
+        case .cancelled: store?.workNotifier.end(id.uuidString, name: job.title, outcome: .stopped)
+        default: store?.workNotifier.end(id.uuidString, name: job.title, outcome: .done)
+        }
         if job.status == .done { successfulRevisions[job.kind, default: 0] &+= 1 }
         rememberCompletion(job)
         if job.status == .done && (job.kind == .sceneSearch || job.kind == .imageSearch) {

@@ -134,16 +134,72 @@ struct LipSyncLargeSourceTests {
         let setup = try await setup(size: "320x180")
         defer { try? FileManager.default.removeItem(at: setup.folder) }
         setup.server.state.withLock { $0.downloadFails = true }
-        let first = try await setup.run()
-        #expect(first.takes.isEmpty && first.remedy == .retry)
-        setup.server.state.withLock { $0.downloadFails = false }
-        #expect(try await setup.run().takes.count == 1)
+        let ledger = PaidLedger(url: setup.folder.appendingPathComponent("paid.jsonl"))
+        try await PaidLedger.$current.withValue(ledger) {
+            let first = try await setup.run()
+            #expect(first.takes.isEmpty && first.remedy == .retry)
+            setup.server.state.withLock { $0.downloadFails = false }
+            #expect(try await setup.run().takes.count == 1)
+        }
+        // Paid once, counted once.
+        #expect(ledger.all().count == 1)
         setup.server.state.withLock {
             // The same key with the same body: Sync Labs answers with the video it already made.
             #expect($0.keys.count == 2 && Set($0.keys).count == 1)
             #expect($0.bodies[0] == $0.bodies[1])
             #expect($0.uploads == 2)
         }
+    }
+
+    @Test func twoJobsThatNeedTheSameClipPayOnce() async throws {
+        let setup = try await setup(size: "320x180")
+        defer { try? FileManager.default.removeItem(at: setup.folder) }
+        async let a = setup.run()
+        async let b = setup.run()
+        let made = try await (a, b)
+        #expect(made.0.takes.count == 1 && made.1.takes.count == 1)
+        setup.server.state.withLock { #expect($0.keys.count == 1) }
+    }
+
+    @Test func aClipPaidForThatCameBackUnusableIsNotBoughtAgainQuietly() async throws {
+        let setup = try await setup(size: "320x180")
+        defer { try? FileManager.default.removeItem(at: setup.folder) }
+        let other = setup.folder.appendingPathComponent("other.mp4")
+        try await FFmpeg.run(["-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=3", "-pix_fmt", "yuv420p", other.path], purpose: "test")
+        var service = setup.service
+        let client = setup.server.client
+        service.client = { _ in
+            var client = client
+            client.downloader = { _, destination in try FileManager.default.copyItem(at: other, to: destination) }
+            return client
+        }
+        service.askAgain = { _, _ in .stop }
+        func run(_ service: LipSyncService) async throws -> Int {
+            try await service.takes(for: [setup.request], model: .sync3, scratch: setup.folder, directory: setup.takes, dubs: setup.folder).takes.count
+        }
+        #expect(try await run(service) == 0)
+        #expect(try await run(service) == 0)
+        setup.server.state.withLock { #expect($0.keys.count == 1) }
+        service.askAgain = { _, _ in .buy }
+        service.client = { _ in client }
+        #expect(try await run(service) == 1)
+        setup.server.state.withLock { #expect($0.keys.count == 2) }
+    }
+
+    @Test func aTeammatesClipOutOfReachIsNeverBoughtQuietly() async throws {
+        let setup = try await setup(size: "320x180")
+        defer { try? FileManager.default.removeItem(at: setup.folder) }
+        let asked = Mutex<[PaidAgain.Kind]>([])
+        let sharing = LipSyncTakeSharing(fetch: { keys, _, _ in .init(unreachable: Set(keys), reason: "Drive is down.") }, publish: { _, _ in })
+        var service = setup.service
+        service.askAgain = { kind, _ in asked.withLock { $0.append(kind) }; return .stop }
+        await #expect(throws: PaidAgain.Declined.self) {
+            _ = try await service.takes(for: [setup.request], model: .sync3, scratch: setup.folder, directory: setup.takes, dubs: setup.folder, sharing: sharing)
+        }
+        setup.server.state.withLock { #expect($0.keys.isEmpty) }
+        #expect(asked.withLock { $0 } == [.lipSync(clips: 1, cost: LipSync.estimateLabel(seconds: setup.request.seconds, model: .sync3))])
+        service.askAgain = { _, _ in .buy }
+        #expect(try await service.takes(for: [setup.request], model: .sync3, scratch: setup.folder, directory: setup.takes, dubs: setup.folder, sharing: sharing).takes.count == 1)
     }
 
     @Test func aRefusedClipStartsOverWithANewKey() async throws {

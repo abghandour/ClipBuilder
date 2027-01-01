@@ -286,6 +286,8 @@ extension TeamSyncState {
         case .switchTo(let name):
             joinSheetShown = false
             if store.activeProfile.profileName != name { store.switchProfile(named: name) }
+            // Refused while that profile is being replaced or deleted.
+            guard store.activeProfile.profileName == name else { return }
             // Signing out paused it; Join and Sync is the word to go again.
             if paused { setPaused(false) }
             requestSync()

@@ -14,7 +14,8 @@ nonisolated enum InstagramReportBuilder {
         var report = InstagramReport(period: period, periodLabel: period.label, generatedAt: now,
                                      lastRefreshed: inputs.syncState["last_report_sync_at"]
                                         .flatMap { Database.parseISODate($0) },
-                                     importedThrough: inputs.syncState["import_as_of"])
+                                     importedThrough: inputs.syncState["import_as_of"],
+                                     numbersThrough: ReportFreshness.known(through: inputs))
         report.availableMonths = availableMonths(inputs, now: now)
         let media = inputs.media.filter { !$0.isStory }
         let inPeriod = media.filter { period.contains($0.postedAt, now: now) }
@@ -47,6 +48,7 @@ nonisolated enum InstagramReportBuilder {
         let snapshots = inputs.snapshots.filter { $0.followers != nil }
         let latest = snapshots.last
         let (since, until) = period.range(now: now)
+        let through = ReportFreshness.known(through: inputs)
 
         // Follower series and day-over-day gains (floored at 0, like the web).
         let chartSince = since.map { s in period == .last7 ? calendar.date(byAdding: .day, value: -30, to: now) ?? s : s }
@@ -85,14 +87,16 @@ nonisolated enum InstagramReportBuilder {
                 calendar.date(byAdding: .day, value: -days, to: anchorDate).flatMap(followers(onOrBefore:))
                     .map { current - $0 }
             }
-            var cards = [InstagramReport.GrowthCard(label: "Yesterday", delta: delta(days: 1)),
-                         InstagramReport.GrowthCard(label: "Last 7 Days", delta: delta(days: 7))]
+            // A day's growth is yesterday's only when the last count is today's or yesterday's.
+            let isRecent = now.timeIntervalSince(anchorDate) < 2 * 86400
+            var cards = [InstagramReport.GrowthCard(label: isRecent ? "Yesterday" : "Day to \(ReportFreshness.day(anchorDate, now: now))", delta: delta(days: 1)),
+                         InstagramReport.GrowthCard(label: isRecent ? "Last 7 Days" : "Week to \(ReportFreshness.day(anchorDate, now: now))", delta: delta(days: 7))]
             if let monthKey = period.monthKey(now: now), let monthStart = dayDate(monthKey + "-01") {
                 let before = calendar.date(byAdding: .day, value: -1, to: monthStart).flatMap(followers(onOrBefore:))
                     ?? snapshots.first { dayDate($0.date).map { $0 >= monthStart } ?? false }?.followers
                 cards.append(InstagramReport.GrowthCard(label: "Month Total", delta: before.map { current - $0 }))
             } else {
-                cards.append(InstagramReport.GrowthCard(label: "Last 30 Days", delta: delta(days: 30)))
+                cards.append(InstagramReport.GrowthCard(label: isRecent ? "Last 30 Days" : "30 Days to \(ReportFreshness.day(anchorDate, now: now))", delta: delta(days: 30)))
             }
             overview.followerGrowth = cards
         }
@@ -117,6 +121,15 @@ nonisolated enum InstagramReportBuilder {
                 published(period == .last7 ? "Last 30 Days" : period.label,
                           period == .last7 ? media.filter { ReportPeriod.last30.contains($0.postedAt, now: now) } : inPeriod),
             ]
+            // No row for days nothing is known of.
+            if ReportFreshness.isUnknown(since: startOfYesterday, through: through) { overview.contentPublished.removeAll { $0.label == "Yesterday" } }
+            if ReportFreshness.isUnknown(since: week, through: through) { overview.contentPublished.removeAll { $0.label == "Last 7 Days" } }
+            if ReportFreshness.isUnknown(since: ReportPeriod.last30.range(now: now).since, through: through) {
+                overview.contentPublished.removeAll { $0.label == "Last 30 Days" }
+            }
+            if ReportFreshness.isUnknown(since: ReportPeriod.monthToDate.range(now: now).since, through: through) {
+                overview.contentPublished.removeAll { $0.label == ReportPeriod.monthToDate.label }
+            }
         } else {
             overview.contentPublished = [published(period.label, inPeriod)]
         }
@@ -140,6 +153,11 @@ nonisolated enum InstagramReportBuilder {
                                    engagement("All Time", media)]
         default:
             overview.engagement = [engagement(period.label, inPeriod)]
+        }
+
+        for window in [ReportPeriod.last7, .last30, .monthToDate]
+        where ReportFreshness.isUnknown(since: window.range(now: now).since, through: through) {
+            overview.engagement.removeAll { $0.label == window.label }
         }
 
         // Account-level insights.
@@ -200,19 +218,26 @@ nonisolated enum InstagramReportBuilder {
         let totalInteractions = inPeriod.reduce(0) { $0 + ($1.totalInteractions ?? 0) }
         var kpis: [InstagramReport.Stat] = []
         if let followersNow {
-            let growth = overview.followerGrowth.first { $0.label == "Yesterday" }?.delta
+            // Dated by the count itself: an old one is not "today".
+            let counted = latest.flatMap { dayDate($0.date) }
+            let isToday = counted.map { now.timeIntervalSince($0) < 86400 } ?? false
+            let growth = until == nil || until! > now ? overview.followerGrowth.first?.delta : nil
+            let day = counted.map { "on \(ReportFreshness.day($0, now: now))" }
             kpis.append(InstagramReport.Stat(label: "Followers", value: followersNow.formatted(),
-                                             delta: growth.map { InstagramReport.Delta(amount: Double($0), suffix: " today") }))
+                                             delta: growth.map { InstagramReport.Delta(amount: Double($0), suffix: isToday ? " today" : day.map { " " + $0 } ?? "") },
+                                             note: isToday ? nil : day))
         }
         if let follows = latest?.follows { kpis.append(.init(label: "Following", value: follows.formatted())) }
         if let count = latest?.mediaCount { kpis.append(.init(label: "Posts", value: count.formatted())) }
-        kpis.append(.init(label: "Total Reach", value: totalReach.formatted(), note: period.label))
-        kpis.append(.init(label: "Total Views", value: totalViews.formatted(), note: period.label))
-        kpis.append(.init(label: "Total Interactions", value: totalInteractions.formatted(), note: period.label))
-        kpis.append(.init(label: "Avg Reach / Post",
-                          value: inPeriod.isEmpty ? "–" : (totalReach / inPeriod.count).formatted(), note: period.label))
-        kpis.append(.init(label: "Total Comments",
-                          value: inPeriod.reduce(0) { $0 + ($1.comments ?? 0) }.formatted(), note: period.label))
+        let isUnknown = ReportFreshness.isUnknown(since: since, through: through)
+        func total(_ label: String, _ value: Int?) {
+            kpis.append(.init(label: label, value: isUnknown ? "No data" : value?.formatted() ?? "–", note: period.label))
+        }
+        total("Total Reach", totalReach)
+        total("Total Views", totalViews)
+        total("Total Interactions", totalInteractions)
+        total("Avg Reach / Post", inPeriod.isEmpty ? nil : totalReach / inPeriod.count)
+        total("Total Comments", inPeriod.reduce(0) { $0 + ($1.comments ?? 0) })
         overview.kpis = kpis
 
         // Content overview.

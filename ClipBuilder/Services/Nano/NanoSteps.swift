@@ -83,6 +83,9 @@ nonisolated enum NanoVideoFilter {
         type.map { types.contains($0) } ?? false
     }
 
+    /// A recipe for any kind of video Nano makes, or for no kind in particular.
+    static func takes(_ recipe: VideoRecipe) -> Bool { types.contains { VideoRecipes.pickable(recipe, type: $0) } }
+
     struct Split: Equatable, Sendable {
         /// Interviews, podcasts, talking heads and videos with no type yet, in the given order.
         var listed: [VideoRecord]
@@ -109,6 +112,26 @@ nonisolated enum NanoVideoFilter {
         let others = counts.map { (type: $0.key, count: $0.value) }
             .sorted { $0.count != $1.count ? $0.count > $1.count : $0.type.rawValue < $1.type.rawValue }
         return Split(listed: listed, others: others)
+    }
+
+    /// Downloadable videos first; the rest wait for whoever has them.
+    static func away(_ videos: [VideoRecord], search: String) -> [VideoRecord] {
+        let shown = filtered(videos, search: search)
+        return shown.filter { $0.driveFileID != nil } + shown.filter { $0.driveFileID == nil }
+    }
+
+    /// Why a video that is not here cannot be picked.
+    static func awayText(_ video: VideoRecord) -> String {
+        video.driveFileID != nil ? "On Google Drive. Download it to use it here."
+            : "Never uploaded to Google Drive. It is only on the Mac it was added on."
+    }
+
+    /// "1 ready on this Mac · 2 on Google Drive · 1 never uploaded"; nil when all are here.
+    static func whereLine(here: Int, away: [VideoRecord]) -> String? {
+        guard !away.isEmpty else { return nil }
+        let drive = away.count { $0.driveFileID != nil }, nowhere = away.count - drive
+        return (["\(here) on this Mac"] + (drive > 0 ? ["\(drive) on Google Drive"] : [])
+            + (nowhere > 0 ? ["\(nowhere) never uploaded"] : [])).joined(separator: " · ")
     }
 
     /// "3 other videos in this project (2 fights, 1 training) are made in
@@ -227,7 +250,8 @@ nonisolated enum NanoRecipeSummary {
     /// Step 2's column: only what the recipe turns on, and one line naming
     /// what it leaves off. `languages`: this reel's, by name. `ending`: the
     /// closing clip's name.
-    static func column(_ rows: [Row], languages: [String], ending: String?) -> (rows: [Row], off: String?) {
+    static func column(_ rows: [Row], languages: [String], ending: String?,
+                       languagesNote: String? = "Change them in the next step") -> (rows: [Row], off: String?) {
         var shown: [Row] = [], off: [String] = []
         let length = rows.first { $0.label == "Length" }?.value
         for row in rows where row.label != "Length" {
@@ -249,7 +273,7 @@ nonisolated enum NanoRecipeSummary {
             case "Languages":
                 shown.append(Row(label: "Languages",
                                  value: languages.isEmpty ? row.value : languages.formatted(.list(type: .and).locale(Locale(identifier: "en_US"))),
-                                 note: "Change them in the next step"))
+                                 note: languagesNote))
             default: shown.append(row)
             }
         }

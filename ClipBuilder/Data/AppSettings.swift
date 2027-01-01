@@ -265,6 +265,8 @@ nonisolated struct AIConfig: Codable, Sendable {
     var elevenLabs: ElevenLabsSettings?
     /// Non-secret, Mac-local lip sync settings. The Sync Labs key lives only in the keychain.
     var lipSync: LipSyncSettings?
+    /// Monthly limits on paid services; going over asks first.
+    var paidLimits: PaidLimits?
     /// What finds fighters' bodies in fight footage: a `FighterPose.Backend`
     /// raw value. Nil is the bundled fighter model.
     var bodyDetector: String?
@@ -290,6 +292,7 @@ nonisolated struct AIConfig: Codable, Sendable {
         providerCooldownMinutes = try container.decodeIfPresent(Int.self, forKey: .providerCooldownMinutes) ?? 15
         elevenLabs = try container.decodeIfPresent(ElevenLabsSettings.self, forKey: .elevenLabs)
         lipSync = try container.decodeIfPresent(LipSyncSettings.self, forKey: .lipSync)
+        paidLimits = try container.decodeIfPresent(PaidLimits.self, forKey: .paidLimits)
         bodyDetector = try container.decodeIfPresent(String.self, forKey: .bodyDetector)
         dubDefaultsVersion = try container.decodeIfPresent(Int.self, forKey: .dubDefaultsVersion)
         elevenLabsDefaultsVersion = try container.decodeIfPresent(Int.self, forKey: .elevenLabsDefaultsVersion)
@@ -305,6 +308,7 @@ nonisolated struct AIConfig: Codable, Sendable {
         case mutedDispatchPlans = "muted_dispatch_plans"
         case elevenLabs = "eleven_labs"
         case lipSync = "lip_sync"
+        case paidLimits = "paid_limits"
         case bodyDetector = "body_detector"
         case dubDefaultsVersion = "dub_defaults_version"
         case elevenLabsDefaultsVersion = "eleven_labs_defaults_version"
@@ -933,20 +937,14 @@ nonisolated enum SettingsStore {
     }
 
     static func loadSettings() -> AppSettings {
-        guard let data = try? Data(contentsOf: settingsURL),
-              let settings = try? JSONDecoder().decode(AppSettings.self, from: data) else {
-            return AppSettings()
-        }
-        return settings
+        KeptFile.read(AppSettings.self, from: settingsURL) ?? AppSettings()
     }
 
     static func save(_ settings: AppSettings) {
-        try? FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(settings) {
-            try? data.write(to: settingsURL, options: .atomic)
-        }
+        do { try KeptFile.write(encoder.encode(settings), to: settingsURL) }
+        catch { ErrorLog.record("Settings", "Could not save: \(error.localizedDescription)") }
     }
 
     static func loadActiveProfileName() -> String? {

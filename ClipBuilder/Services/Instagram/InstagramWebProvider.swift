@@ -54,7 +54,7 @@ nonisolated struct InstagramWebProvider: InstagramProvider {
             // Instagram also answers 404 to anonymous requests for accounts
             // that exist, so this is no proof the account is gone.
             throw InstagramError.fetchFailed(cookieHeader == nil
-                ? "Instagram's public site didn't return @\(username) (HTTP 404). Check the spelling; if the account exists, Instagram is refusing anonymous requests. If it is your account, connect it in Settings → Instagram; otherwise add browser cookies under Advanced fetching and retry."
+                ? "Instagram's public site didn't return @\(username) (HTTP 404). Check the spelling; if the account exists, Instagram is refusing anonymous requests. If it is your account, connect it in Settings → Accounts; otherwise add browser cookies under Advanced fetching and retry."
                 : "Instagram didn't return @\(username) (HTTP 404) even with your browser cookies. Check the spelling, or export fresh cookies under Advanced fetching; they may have expired.")
         }
         guard (200..<300).contains(status),
@@ -62,7 +62,7 @@ nonisolated struct InstagramWebProvider: InstagramProvider {
               let dataObject = root["data"] as? [String: Any],
               let user = dataObject["user"] as? [String: Any] else {
             throw InstagramError.fetchFailed(
-                "Instagram blocked the request for @\(username) (HTTP \(status)). No token is connected for it, so this went through the public site. If it is your account, paste its token in Settings → Instagram and click Connect Account. Otherwise it may be private; add browser cookies under Advanced fetching and retry.")
+                "Instagram blocked the request for @\(username) (HTTP \(status)). No token is connected for it, so this went through the public site. If it is your account, paste its token in Settings → Accounts and click Connect Account. Otherwise it may be private; add browser cookies under Advanced fetching and retry.")
         }
         return user
     }
@@ -93,7 +93,7 @@ nonisolated struct InstagramWebProvider: InstagramProvider {
         }
         guard !items.isEmpty else {
             throw InstagramError.fetchFailed(
-                "No videos found for @\(username) — private account, no video posts, or Instagram limited the anonymous request (a cookies.txt in Settings → Instagram makes this reliable).")
+                "No videos found for @\(username) — private account, no video posts, or Instagram limited the anonymous request (a cookies.txt in Settings → Accounts makes this reliable).")
         }
         log("Found \(items.count) videos/reels")
         return Array(items.prefix(limit))
@@ -181,7 +181,7 @@ nonisolated struct InstagramWebProvider: InstagramProvider {
         guard result.exitCode == 0, FileManager.default.fileExists(atPath: destination.path) else {
             let tail = result.stderrText.split(separator: "\n").suffix(3).joined(separator: "\n")
             throw InstagramError.fetchFailed(
-                "Video download failed: \(tail)\nTry setting browser cookies in Settings → Instagram.")
+                "Video download failed: \(tail)\nTry setting browser cookies in Settings → Accounts.")
         }
         log("Downloaded reel \(item.mediaID) via yt-dlp")
     }

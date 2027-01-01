@@ -13,6 +13,9 @@ extension AppStore {
         nanoSyncRecipe()
         guard let database, let projectID = activeProjectID else {
             nano.videos = []
+            nano.awayVideos = []
+            nano.otherVideos = []
+            nano.actionVideos = []
             nano.videoID = nil
             return
         }
@@ -31,7 +34,9 @@ extension AppStore {
             let states = await transcriptReviewState(videos: listed.map(\.id))
             guard !Task.isCancelled, generation == profileGeneration, activeProjectID == projectID else { return }
             nano.videos = listed
+            nano.awayVideos = split.listed.filter { !$0.isLocal }
             nano.otherVideos = split.others
+            nano.actionVideos = all.filter { $0.isLocal && $0.type != nil && !NanoVideoFilter.isNanoType($0.type) }
             nano.spokenReview = states.mapValues { languages in
                 languages.first { !$0.key.isTranslation }?.value ?? .missing
             }
@@ -79,6 +84,8 @@ extension AppStore {
         }
         nano.roughCut = nil
         nano.roughCutShown = false
+        nano.severalShown = false
+        nano.severalTopics = []
         nano.brollSheet = nil
         nano.passageChange = nil
         nano.titleProblem = nil
@@ -136,7 +143,7 @@ extension AppStore {
         guard video?.type == .talkingHead, nano.settingsProfile == activeProfile.profileName,
               nanoRecipe.map({ !VideoRecipes.pickable($0, type: .talkingHead) }) ?? true,
               let recipe = profileTalkingHeadRecipe else { return }
-        nanoApply(recipe)
+        nanoApply(recipe, keepsLength: true)
     }
 
     /// The open video's transcript, questions, moments and saved reel.
@@ -168,6 +175,8 @@ extension AppStore {
                     NanoPassageCheck.load(file)
                 }.value
                 guard current() else { return }
+                await DubSharedWords.bringIn(videoIDs: [video.id], database: database)
+                guard current() else { return }
                 // Read here and now: a change made while waiting must not be undone.
                 nano.lineEdits = DubLineEdits.load(DubLineEdits.file(database: database.path))
                 nano.skippedLanguages[video.id] = skipped
@@ -176,6 +185,11 @@ extension AppStore {
                 nano.roomSoundChoices[video.id] = languages.roomSound
                 nano.deliveryChoices[video.id] = languages.delivery
                 nano.speedChoices[video.id] = languages.speed
+                // The title typed for this video; one typed while it was read wins.
+                if nano.settings.headline == nil, let headline = languages.headline {
+                    nano.settings.headline = headline
+                    nanoSettingsChanged()
+                }
                 // A check that finished while the file was read knows more.
                 nano.passageNotes.merge(notes) { current, _ in current }
                 nano.draft = NanoDraft(clips: clips ?? [], edits: languages.edits)
@@ -276,7 +290,8 @@ extension AppStore {
         let clips = nanoClipsToSave, previous = nano.saveTask
         let languages = NanoReelLanguages(added: nano.addedLanguages[key.videoID] ?? [], edits: nano.draft.edits,
                                           lipSync: nano.lipSyncChoices[key.videoID], roomSound: nano.roomSoundChoices[key.videoID],
-                                          delivery: nano.deliveryChoices[key.videoID], speed: nano.speedChoices[key.videoID])
+                                          delivery: nano.deliveryChoices[key.videoID], speed: nano.speedChoices[key.videoID],
+                                          headline: nano.settings.headline)
         nano.saveTask = Task {
             await previous?.value
             do { try await database.saveNanoReel(projectID: key.projectID, videoID: key.videoID, clips: clips, languages: languages) }
@@ -437,16 +452,22 @@ extension AppStore {
 
     /// Play reel words with their own voice: each passage part in turn.
     func nanoPlayReel(_ range: ClosedRange<Double>) {
+        nanoPlay(NanoReelClock.pieces(range, in: nano.shownClips).map(\.source))
+    }
+
+    /// Parts of the video one after another.
+    func nanoPlay(_ parts: [ClosedRange<Double>]) {
         nano.reelPlayTask?.cancel()
         nano.reelPlayTask = nil
-        let pieces = NanoReelClock.pieces(range, in: nano.shownClips)
-        guard let first = pieces.first else { return }
+        guard let first = parts.first else { return }
         nano.watchingID = nil
-        nano.playback.play(from: first.source.lowerBound, until: first.source.upperBound, alwaysStop: true)
-        let rest = Array(pieces.dropFirst().map(\.source))
+        nano.playback.play(from: first.lowerBound, until: first.upperBound, alwaysStop: true)
+        let rest = Array(parts.dropFirst())
         guard !rest.isEmpty else { return }
-        let playback = nano.playback
+        let playback = nano.playback, id = UUID()
+        nano.reelPlayID = id
         nano.reelPlayTask = Task {
+            defer { if nano.reelPlayID == id { nano.reelPlayTask = nil } }
             for source in rest {
                 // Wait for the part before to stop; go on only if it reached
                 // its stop on its own. A pause leaves the stop count alone;
@@ -461,6 +482,8 @@ extension AppStore {
                 guard !Task.isCancelled, playback.playGeneration == generation, playback.stopCount != stops else { return }
                 playback.play(from: source.lowerBound, until: source.upperBound, alwaysStop: true)
             }
+            // Until the last one is heard to play.
+            try? await Task.sleep(for: .milliseconds(150))
         }
     }
 
@@ -511,8 +534,23 @@ extension AppStore {
 
     var nanoRecipe: VideoRecipe? { videoRecipe(id: nano.settings.recipeID) }
 
-    func nanoApply(_ recipe: VideoRecipe) {
+    /// `keepsLength`: the length set for this video stays; otherwise another
+    /// recipe's own length takes over, as its name promises.
+    /// Use in Nano, from Recipes: Nano opens where it was left, with this recipe.
+    func nanoUse(_ recipe: VideoRecipe) {
+        if nano.generation != profileGeneration { nano.reset(generation: profileGeneration) }
+        if nano.settingsProfile != activeProfile.profileName {
+            nano.settings = NanoSettings.remembered(profile: activeProfile)
+            nano.settingsProfile = activeProfile.profileName
+        }
+        nanoApply(recipe)
+        wizardMode = .nano
+        selectSection(.wizard)
+    }
+
+    func nanoApply(_ recipe: VideoRecipe, keepsLength: Bool = false) {
         cancelGenerateCheck(panels: [.nano])
+        if !keepsLength, recipe.id != nano.settings.recipeID, nano.customLength != nil { nanoSetLength(nil) }
         // Another recipe: Continue checks its voices before step 3 opens again.
         if recipe.id != nano.settings.recipeID { nano.reached = nano.step }
         nano.settingsBefore = nano.settings
@@ -580,7 +618,7 @@ extension AppStore {
             guard !overlayWords.failed.contains(key), !overlayWords.running.contains(key) else { return }
             let generation = profileGeneration
             Task {
-                guard await fillOverlayWords(key) != nil, generation == profileGeneration,
+                guard await fillOverlayWords(key, direction: PostRules.titleLine(activePostRules)) != nil, generation == profileGeneration,
                       nano.videoID == video.id, nanoOverlayKey(videoID: video.id) == key else { return }
                 // Now remembered for this video: the step applies them.
                 nanoFillOverlayWords()
@@ -618,7 +656,8 @@ extension AppStore {
         nano.titleProblem = nil
         nanoLog("Title: writing with AI (\(mood.label)\(language.map { ", in \($0)" } ?? ""))…")
         if let key = nanoOverlayKey(videoID: video.id) {
-            let asked = [mood.forTitle, language.map { "Write the words in \($0), the language spoken in the video." }]
+            let asked = [mood.forTitle, language.map { "Write the words in \($0), the language spoken in the video." },
+                         PostRules.titleLine(activePostRules)]
                 .compactMap { $0 }.joined(separator: "\n")
             Task {
                 // Another profile's state is not this call's to clear.
@@ -652,7 +691,7 @@ extension AppStore {
                 guard let footage = try await OverlayWords.footage(videos: [video], ranges: ranges, database: database) else {
                     throw AIError.notConfigured("the passages have no transcript")
                 }
-                let prompt = NanoTitleWriting.prompt(footage: footage, language: language, direction: mood.forTitle)
+                let prompt = NanoTitleWriting.prompt(footage: footage, language: language, direction: mood.forTitle, rules: activePostRules)
                 let reply = try await ai.call(prompt: prompt, task: .overlayText, timeout: 45, maximumAttempts: 2,
                                            log: { line in Task { @MainActor in self.nanoLog("Title AI: \(line)") } })
                 switch NanoTitleWriting.parse(reply.text) {
@@ -668,6 +707,7 @@ extension AppStore {
             case .success(let title):
                 nano.settings.setHeadline(title, overlayDesign: [])
                 nanoSettingsChanged()
+                nanoSaveDraft()
                 nanoLog("Title: \(title)")
                 nanoTranslateTitle()
             case .failure(let error):
@@ -980,7 +1020,7 @@ extension AppStore {
         guard let projectID = activeProjectID, let video = nano.video, !nano.shownClips.isEmpty else { return nil }
         // Of the language open in step 4: its cut, heard in the original voice.
         return NanoRoughCut.Key(projectID: projectID, videoID: video.id, clips: nano.shownClips,
-                                settings: nano.settings, headline: nanoHeadline)
+                                settings: nano.settings.withoutTitle)
     }
 
     /// The rough cut's job, while it is the reel's current one.
@@ -1104,6 +1144,8 @@ extension AppStore {
         let step1 = options.step1
         let generation = profileGeneration
         let made = mode == .render ? nanoMadeSnapshot(request, options: options) : nil
+        let name = (request.headline ?? request.settings.headline)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        PaidLedger.$label.withValue(name.isEmpty ? (request.video.filename as NSString).deletingPathExtension : name) {
         generateWizardBatch(projectID: request.projectID, options: options, oneReel: true,
                             cameraFocus: options.formatPreset == "podcast", formatName: options.formatPreset,
                             stopMessage: "Nano: stopped.", failureTitle: "Could not make the reel",
@@ -1115,6 +1157,7 @@ extension AppStore {
                                 if let made { Task { await self?.nanoRememberMade(reels, made) } }
                             },
                             languages: request.targets)
+        }
         guard mode == .render, isWizardRunning else { return }
         nano.running = request
         nano.madeReel = false
@@ -1166,6 +1209,11 @@ extension AppStore {
         nano.finishedRequests[reel.id]?.projectID == activeProjectID && reel.language != nil
     }
 
+    /// The same for a reel that came out without its music, captions…, the original included.
+    func nanoCanMakeAgain(_ reel: GeneratedVideoRecord) -> Bool {
+        nano.finishedRequests[reel.id]?.projectID == activeProjectID
+    }
+
     /// Whether that is under way or waiting its turn. One left waiting after
     /// a Stop or a failure is not: nothing starts it but Try Again.
     func nanoIsRetryingLipSync(_ reel: GeneratedVideoRecord) -> Bool {
@@ -1182,8 +1230,17 @@ extension AppStore {
     /// it was made from. Clips that were lip-synced are on disk and are
     /// reused; only the ones that failed go to Sync Labs.
     func nanoRetryLipSync(_ reel: GeneratedVideoRecord) {
-        guard nanoCanRetryLipSync(reel), !nanoIsRetryingLipSync(reel), !nanoRetryIsBlocked, let language = reel.language,
+        guard nanoCanRetryLipSync(reel), let language = reel.language else { return }
+        nanoMakeAgain(reel, as: .dub(language))
+    }
+
+    /// Makes one version of a finished reel again, as a new reel.
+    func nanoMakeAgain(_ reel: GeneratedVideoRecord, as target: LanguageTarget? = nil) {
+        guard nanoCanMakeAgain(reel), !nanoIsRetryingLipSync(reel), !nanoRetryIsBlocked,
               var request = nano.finishedRequests[reel.id] else { return }
+        // The original of several languages names its language too: the timeline says which is a dub.
+        let isDub = AISettingsJSON.decode(TimelineDocument.self, reel.timelineJSON)?.dub?.enabled == true
+        let target = target ?? (isDub ? reel.language.map { .dub($0) } : nil) ?? .native
         guard request.video.isPresent else { presentError(VideoRecord.notPresentReason); return }
         // As in `nanoMake`: never made from title words that are not saved.
         if !nanoFlushTitleTranslations() {
@@ -1192,7 +1249,7 @@ extension AppStore {
         }
         nano.queue.removeAll { $0.retryOf == reel.id }
         request.id = UUID()
-        request.targets = [.dub(language)]
+        request.targets = [target]
         request.retryOf = reel.id
         if isWizardRunning || nano.running != nil || nanoQueueIsWaiting {
             nanoEnqueue(request)
@@ -1244,7 +1301,7 @@ extension AppStore {
     }
 
     /// Lines a reel up behind the work under way.
-    private func nanoEnqueue(_ request: NanoReelRequest) {
+    func nanoEnqueue(_ request: NanoReelRequest) {
         nano.queue.append(request)
         nanoRunQueue()
     }
@@ -1559,7 +1616,7 @@ extension AppStore {
                 throw AIError.notConfigured("\(video.filename) has no transcript yet — run Transcribe on it first.")
             }
             if let target { log("Aiming for \(Int(target.rounded())) s") }
-            let (prompt, sampled) = await SoundbiteFinder.allMoodsPrompt(video: video, transcript: rows, target: target)
+            let (prompt, sampled) = await SoundbiteFinder.allMoodsPrompt(video: video, transcript: rows, target: target, rules: self.activePostRules)
             if sampled { log("Long transcript: reading \(SoundbiteFinder.sampleWindows) stretches spread across the whole video") }
             let response = try await self.ai.call(prompt: prompt, task: .moodPassages, timeout: 400, log: log)
             let found = SoundbiteFinder.parseMoods(response.text, duration: video.duration)
@@ -1668,8 +1725,9 @@ extension AppStore {
         }
     }
 
-    /// Open Express from step 1's line.
     func nanoOpenExpress() { wizardMode = .express }
+    /// From an idea or several videos: Full.
+    func nanoOpenFull() { wizardMode = .full }
 
     /// Edit Recipe in Recipes…: the recipe is selected there.
     func nanoEditRecipe(_ recipe: VideoRecipe) {

@@ -85,7 +85,7 @@ actor FightResearchService {
         guard sources.reddit || sources.news || sources.sherdog
                 || !sources.subreddits.isEmpty || !sources.extraQueries.isEmpty else {
             throw AIError.notConfigured(
-                "No research sources enabled — pick some in Settings → Profile → Fight Research Sources")
+                "No research sources enabled — pick some in Settings → Brand → Fight Research Sources")
         }
 
         emit("Planning search queries for \(identity.label)…")
@@ -103,7 +103,7 @@ actor FightResearchService {
         let corpus = await crawl(identity: identity, plan: plan, sources: sources, emit: emit)
         guard !corpus.isEmpty else {
             throw AIError.emptyResponse(
-                "The crawl found nothing about \(fighters) — check the fighters' spelling, add an event name, or add sources in Settings → Profile")
+                "The crawl found nothing about \(fighters) — check the fighters' spelling, add an event name, or add sources in Settings → Brand")
         }
         let fetched = corpus.map(\.source)
         emit("Fetched \(corpus.count) source(s): \(Set(fetched).sorted().joined(separator: ", "))")

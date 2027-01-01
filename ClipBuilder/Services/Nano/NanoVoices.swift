@@ -136,7 +136,7 @@ nonisolated enum NanoVoices {
             : try DubPreparation.assigningVoices(lines: lines, settings: source.settings, installed: installed, genders: genders)
         for index in lines.indices { lines[index].voice = settings.voices[lines[index].speakerKey] ?? "" }
 
-        let paid = settings.engine == .elevenLabs, perCharacter = ElevenLabsDubUsage.creditsPerCharacter(source.elevenLabs.model)
+        let paid = settings.engine == .elevenLabs, perCharacter = ElevenLabsDubUsage.likelyCreditsPerCharacter(source.elevenLabs.model)
         // A voice that came from a teammate has no kept copy of its own yet.
         let kept = paid ? try await database.fetchDubTakeVersions(videoID: source.video.id) : []
         let versions = paid ? try await database.fetchDubTakes(videoID: source.video.id).filter { take in

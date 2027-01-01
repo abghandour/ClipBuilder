@@ -223,6 +223,7 @@ struct OverlayTemplatesView: View {
         if let selectedName, !templates.contains(where: { $0.name == selectedName }) {
             self.selectedName = nil
         }
+        if selectedName == nil { selectedName = templates.first?.name }
         // The open template's file changed under the editor (asset sync,
         // another window): the history was a path from the old file, and
         // Undo or Discard along it would write the old file back. It starts

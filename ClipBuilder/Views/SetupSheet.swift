@@ -10,12 +10,10 @@ struct SetupSheet: View {
     @State private var model = ProviderStatusModel()
     @State private var probed = false
 
-    /// Where to get a tool when none is on this Mac.
-    private static let downloads: [(label: String, url: URL)] = [
-        ("Claude Code", URL(string: "https://code.claude.com/docs")!),
-        ("Codex CLI", URL(string: "https://github.com/openai/codex")!),
-        ("Gemini CLI", URL(string: "https://github.com/google-gemini/gemini-cli")!),
-    ]
+    @State private var missingTools: [String] = []
+
+    /// Tools this sheet can install by itself, the recommended one first.
+    private static let installable = ["claude", "codex", "antigravity"].filter(ProviderCLIInstaller.canInstall)
 
     private var binaries: [String: String] {
         Dictionary(uniqueKeysWithValues: AICatalog.providers.map { provider in
@@ -40,9 +38,22 @@ struct SetupSheet: View {
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if !store.teamSync.attached { team }
             step("AI tools", done: done.contains(.aiTools),
                  detail: "Finding scenes, planning reels and writing captions run through an AI tool you are signed in to. One is enough.") {
                 tools
+            }
+            if !missingTools.isEmpty || store.isInstallingTools {
+                step("Video tools", done: false, detail: "Clip Builder reads and makes videos with \(missingTools.isEmpty ? "ffmpeg" : missingTools.joined(separator: " and ")).") {
+                    if store.isInstallingTools {
+                        HStack(spacing: Theme.spaceS) {
+                            ProgressView().controlSize(.small)
+                            Text("Installing. It can take a few minutes.").foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    } else {
+                        Button("Install") { store.installMissingTools() }.fixedSize()
+                    }
+                }
             }
             step("Brand kit", done: done.contains(.brandKit),
                  detail: "Used by headlines, watermarks and end cards. Saved with the “\(store.activeProfile.profileName)” profile.") {
@@ -93,6 +104,15 @@ struct SetupSheet: View {
         .task {
             await model.refresh(binaries: binaries, force: true)
             probed = true
+            missingTools = await Task.detached { ToolInstaller.missingTools }.value
+        }
+        .onChange(of: store.isInstallingTools) { _, installing in
+            guard !installing else { return }
+            Task { missingTools = await Task.detached { ToolInstaller.missingTools }.value }
+        }
+        .onChange(of: store.installingProviderCLIs) { _, installing in
+            guard installing.isEmpty else { return }
+            Task { await model.refresh(binaries: binaries, force: true) }
         }
         // Back from installing a tool or signing in elsewhere.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -109,10 +129,19 @@ struct SetupSheet: View {
             }
         } else if model.items.isEmpty {
             VStack(alignment: .leading, spacing: Theme.spaceS) {
-                Text("None found on this Mac. Install one, then come back:")
-                HStack(spacing: Theme.spaceM) {
-                    ForEach(Self.downloads, id: \.label) { item in
-                        Link(item.label, destination: item.url).lineLimit(1).fixedSize()
+                Text("None found on this Mac. Install one here, then sign in to it.").lineLimit(2)
+                ForEach(Self.installable, id: \.self) { key in
+                    HStack(spacing: Theme.spaceS) {
+                        Text(AICatalog.provider(key)?.label ?? key).lineLimit(1)
+                        Spacer(minLength: Theme.spaceM)
+                        if store.installingProviderCLIs.contains(key) {
+                            ProgressView().controlSize(.small)
+                            Text("Installing…").foregroundStyle(.secondary).lineLimit(1)
+                        } else {
+                            Button("Install") { store.installProviderCLI(key) }
+                                .controlSize(.small).fixedSize()
+                                .help("Downloads and installs it on this Mac. It can take a few minutes.")
+                        }
                     }
                 }
             }
@@ -134,6 +163,26 @@ struct SetupSheet: View {
                 }
             }
         }
+    }
+
+    /// Most people set up a Mac for a team that already has all of this.
+    private var team: some View {
+        HStack(spacing: Theme.spaceM) {
+            Image(systemName: "person.2.fill").foregroundStyle(Color.accentColor).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Is your team already using Clip Builder?").font(.headline).lineLimit(1)
+                Text("Joining brings its brand, recipes, people and videos to this Mac.")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: Theme.spaceS)
+            Button("Join a Team…") {
+                dismiss()
+                store.teamSync.openJoin(inSettings: false)
+            }
+            .buttonStyle(.borderedProminent).lineLimit(1).fixedSize()
+        }
+        .padding(Theme.spaceM)
+        .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: Theme.cardRadius))
     }
 
     private func step(_ title: String, done: Bool, detail: String, @ViewBuilder content: () -> some View) -> some View {

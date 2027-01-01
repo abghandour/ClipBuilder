@@ -76,10 +76,12 @@ struct NanoDubWordsTests {
         try DubLineEdits.save(["a": edit("x"), "b": edit("y")], file: file)
         #expect(try DubLineEdits.save(["a": nil], file: file) == ["b": edit("y")])
         #expect(DubLineEdits.load(file) == ["b": edit("y")])
-        // An unreadable file is never written over: it holds the user's words.
+        // An unreadable file is kept before it is written over: it holds the user's words.
         try Data("{".utf8).write(to: file)
-        #expect(throws: (any Error).self) { try DubLineEdits.save(["c": edit("z")], file: file) }
-        #expect(try Data(contentsOf: file) == Data("{".utf8))
+        #expect(try DubLineEdits.save(["c": edit("z")], file: file) == ["c": edit("z")])
+        let aside = file.deletingLastPathComponent().appendingPathComponent(KeptFile.folderName)
+        let kept = try #require(try FileManager.default.contentsOfDirectory(at: aside, includingPropertiesForKeys: nil).first)
+        #expect(try Data(contentsOf: kept) == Data("{".utf8))
     }
 
     @Test func aLaterReviewWins() throws {

@@ -15,7 +15,7 @@ nonisolated enum YouTubeError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .notConfigured: "YouTube isn't available in this copy of Clip Builder."
-        case .reconnect: "Reconnect YouTube in Settings → Social."
+        case .reconnect: "Reconnect YouTube in Settings → Accounts."
         case .offline: "YouTube could not be reached."
         case .noChannel: "This Google account has no YouTube channel. Create one on YouTube, then connect again."
         case .otherChannel: "This profile is now connected to a different YouTube channel."

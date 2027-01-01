@@ -96,4 +96,51 @@ struct LipSyncTakesTests {
         #expect(graph.contains("adelay=1250:all=1") && graph.contains("atempo=") && graph.contains("amix=inputs=2:duration=first"))
         #expect(arguments.last == "/s/out.wav")
     }
+
+    // MARK: Timelines export
+
+    private func folder() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("saved-takes-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func service() -> LipSyncService {
+        var service = LipSyncService()
+        service.fingerprint = { _ in "f" }
+        service.key = { Issue.record("a timeline must never buy lip sync"); return nil }
+        return service
+    }
+
+    @Test func aTimelineKeepsSavedTakesOfAnyModelAndBuysNothing() async throws {
+        let directory = try folder()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for (key, start, model) in [("a", 10.0, LipSync.Model.standard), ("b", 40.0, .sync3)] {
+            var made = take(start, start + 10, key: key)
+            made.fingerprint = "f"
+            made.model = model.rawValue
+            made.cues = [.init(audio: key, offset: 1, stretch: 1)]
+            try LipSyncTakes.write(made, in: directory)
+            try Data([1]).write(to: LipSyncTakes.video(key, in: directory))
+        }
+        func request(_ start: Double, _ audio: String) -> LipSyncTakes.Request {
+            .init(sourcePath: "/v/a.mp4", sourceStart: start, sourceEnd: start + 10, cues: [.init(audio: audio, offset: 1, stretch: 1)])
+        }
+        let all = await service().saved([request(10, "a"), request(40, "b")], directory: directory)
+        #expect(Set(all.takes.map(\.key)) == ["a", "b"] && all.label == "Lip sync kept" && all.detail == nil)
+        // Reworded: that clip goes back to its own picture, and the timeline says so.
+        let some = await service().saved([request(10, "a"), request(40, "new words")], directory: directory)
+        #expect(some.takes.map(\.key) == ["a"] && some.label == "Lip sync kept on 1 of 2 clips" && some.detail != nil)
+        let none = await service().saved([request(70, "c")], directory: directory)
+        #expect(none.label == nil)
+    }
+
+    @Test func theSwitchTurnsSavedLipSyncOff() throws {
+        var dub = DubSettings(language: "en-US")
+        #expect(dub.keepsLipSync)
+        dub.lipSync = false
+        #expect(!dub.keepsLipSync)
+        let old = try JSONDecoder().decode(DubSettings.self, from: JSONEncoder().encode(DubSettings(language: "pt-BR")))
+        #expect(old.lipSync == nil)
+    }
 }

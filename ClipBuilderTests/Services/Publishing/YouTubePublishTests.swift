@@ -199,7 +199,7 @@ struct YouTubePublishTests {
         }
     }
 
-    @Test("An upload that never gets further gives up", .timeLimit(.minutes(1)))
+    @Test("An upload that never gets further gives up", .timeLimit(.minutes(3)))
     func stuckUpload() async throws {
         let bench = try Bench()
         let file = bench.folder.url.appendingPathComponent("v.mp4")

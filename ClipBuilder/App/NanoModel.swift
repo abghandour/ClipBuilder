@@ -37,6 +37,8 @@ final class NanoModel {
     var videoSearch = ""
     /// The project's videos of other types, counted for step 1's line.
     var otherVideos: [(type: VideoType, count: Int)] = []
+    /// The ones of them on this Mac: step 1 opens them in Express.
+    var actionVideos: [VideoRecord] = []
     /// The spoken language's review state of each listed video.
     var spokenReview: [Int64: TranscriptReview.State] = [:]
     /// The open video's reel had never been saved when it was read: step 3
@@ -47,6 +49,10 @@ final class NanoModel {
     var customLength: Double?
     /// What Suggest Passages and the length meter aim for; nil is any length.
     var targetSeconds: Double? { customLength ?? settings.targetSeconds }
+    /// The Several Reels list is open.
+    var severalShown = false
+    /// The open video's topics, which title those reels.
+    var severalTopics: [TopicRange] = []
     /// Why the last Suggest Again found nothing.
     var suggestError: String?
     /// Step 4's still: the clip shown and the time in it.
@@ -55,6 +61,8 @@ final class NanoModel {
 
     // Sources
     var generation = -1
+    /// Videos whose file is not on this Mac: shown with a Download button.
+    var awayVideos: [VideoRecord] = []
     /// Interviews, podcasts, talking heads and untyped videos on this Mac.
     var videos: [VideoRecord] = []
     var sourcesProjectID: Int64?
@@ -267,7 +275,10 @@ final class NanoModel {
     /// Of those, the ones whose title changed meanwhile: translated again after.
     @ObservationIgnored var retranslateTitle: Set<String> = []
     /// Playing reel words that span passages: the task stepping through them.
-    @ObservationIgnored var reelPlayTask: Task<Void, Never>?
+    @ObservationIgnored var reelPlayTask: Task<Void, Never>? { didSet { playsParts = reelPlayTask != nil } }
+    /// Several parts are being played one after another, the gaps between them included.
+    private(set) var playsParts = false
+    @ObservationIgnored var reelPlayID = UUID()
     /// Typed title translations not yet written (debounced), with the file
     /// of the profile they were typed in.
     @ObservationIgnored var pendingTitleTranslations: (file: URL, entries: [DubOverlayTranslation.Entry])?
@@ -384,6 +395,9 @@ final class NanoModel {
         loadedVideoPath = nil
         self.generation = generation
         videos = []
+        awayVideos = []
+        severalShown = false
+        severalTopics = []
         sourcesProjectID = nil
         sourcesError = nil
         isLoadingSources = false
@@ -417,6 +431,7 @@ final class NanoModel {
         reached = .video
         videoSearch = ""
         otherVideos = []
+        actionVideos = []
         spokenReview = [:]
         draftIsNew = false
         customLength = nil
@@ -456,8 +471,9 @@ struct NanoRoughCut: Equatable {
         var projectID: Int64
         var videoID: Int64
         var clips: [NanoClip]
+        /// Without the title's words: a rough cut does not show them, so
+        /// typing a title keeps it.
         var settings: NanoSettings
-        var headline: String?
     }
     var key: Key
     var jobID: UUID

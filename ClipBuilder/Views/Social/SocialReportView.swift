@@ -71,7 +71,7 @@ struct SocialReportView: View {
             VStack(alignment: .leading, spacing: Theme.spaceL) {
                 if columns.isEmpty {
                     ContentUnavailableView("No Connected Accounts", systemImage: "chart.pie",
-                                           description: Text("Connect Instagram or YouTube in Settings → Social."))
+                                           description: Text("Connect Instagram or YouTube in Settings → Accounts."))
                 } else {
                     if columns.count > 1 { SocialTotalsCard(columns: columns) }
                     accountColumns

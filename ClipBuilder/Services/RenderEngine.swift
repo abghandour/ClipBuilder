@@ -994,11 +994,23 @@ actor RenderEngine {
 }
 
 nonisolated extension FileManager {
+    /// The copy is made beside the destination first: a full disk or a
+    /// missing source leaves the file that was there as it was.
     func copyItemReplacing(at source: URL, to destination: URL) throws {
-        if fileExists(atPath: destination.path) {
-            try removeItem(at: destination)
+        guard fileExists(atPath: destination.path) else {
+            try copyItem(at: source, to: destination)
+            return
         }
-        try copyItem(at: source, to: destination)
+        guard source.standardizedFileURL.path != destination.standardizedFileURL.path else { return }
+        let copy = destination.deletingLastPathComponent()
+            .appendingPathComponent(".copy-\(UUID().uuidString)").appendingPathExtension(destination.pathExtension)
+        do {
+            try copyItem(at: source, to: copy)
+            guard rename(copy.path, destination.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        } catch {
+            try? removeItem(at: copy)
+            throw error
+        }
     }
 }
 

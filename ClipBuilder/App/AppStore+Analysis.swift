@@ -110,6 +110,8 @@ extension AppStore {
             }
             // Why the last video failed, for the notice that outlives the run.
             var failureReason: String?
+            // Steps a finished video went without: also worth saying.
+            var gaps: [String] = []
             var signInProvider: String?
             var requests = capturedRequests ?? [:]
             // A restored plan is consumed by this run's capture, however the
@@ -298,7 +300,9 @@ extension AppStore {
                     let language = request.language
                     video.videoType = request.videoType
                     try await AnalysisRequestContext.$current.withValue(request) {
-                    let wantsCuts = smartSampling && SmartSampling.appliesTo(duration: video.duration, customInterval: sampleInterval,
+                    // A resume, a podcast and a talking head never read the cuts.
+                    let wantsCuts = checkpoint.runID == nil && video.type?.usesPodcastPass != true
+                        && !SmartSampling.skipsDensePass(video.type) && smartSampling && SmartSampling.appliesTo(duration: video.duration, customInterval: sampleInterval,
                                                                               trimmed: trimRange != nil, nativeVideo: false)
                     let cuts = wantsCuts ? await cachedDetectors(for: video)?.cuts : nil
                     let notes = request.notes.enumerated().map {
@@ -333,7 +337,7 @@ extension AppStore {
                             self.analysisStage = stage
                             // Where the run is, for the resume prompt —
                             // written when the stage changes, not per tick.
-                            if self.analysisCheckpoints[videoID]?.stage != stage {
+                            if AnalysisCheckpoint.isNewStage(stage, after: self.analysisCheckpoints[videoID]?.stage) {
                                 await self.updateAnalysisCheckpoint(videoID: videoID) {
                                     $0.stage = stage
                                     $0.fraction = fraction
@@ -441,7 +445,7 @@ extension AppStore {
                                     $0.runID = savedRunID
                                     $0.newPeople = merged
                                     $0.suggestedFilename = peoplePassFilename ?? visualFilename
-                                    $0.visual = nil
+                                    $0.dropPhaseResults()
                                 }
                             }),
                             log: logSink(\.analysisLog), progress: progress)
@@ -458,7 +462,7 @@ extension AppStore {
                             $0.runID = runID
                             $0.newPeople = videoNewPeople
                             $0.suggestedFilename = suggestedFilename
-                            $0.visual = nil
+                            $0.dropPhaseResults()
                             $0.podcast = nil
                         } ?? checkpoint
                     }
@@ -527,6 +531,7 @@ extension AppStore {
                         } catch {
                             guard generation == profileGeneration else { throw CancellationError() }
                             appendLog(\.analysisLog, ["\(video.filename): transcription failed — \(error.userMessage)"])
+                            gaps.append("\(video.filename): no transcript. \(error.userMessage)")
                         }
                     }
                     // Fight scoring: dense pass over the fight scenes so the
@@ -547,6 +552,7 @@ extension AppStore {
                         } catch {
                             guard generation == profileGeneration else { throw CancellationError() }
                             appendLog(\.analysisLog, ["\(video.filename): fight scoring failed — \(error.userMessage)"])
+                            gaps.append("\(video.filename): no fight scores. \(error.userMessage)")
                         }
                     }
                     if let runID { try await database.updateAnalysisModels(id: runID) }
@@ -557,6 +563,9 @@ extension AppStore {
                     _ = await SourceFaces.track(videoID: video.id, url: video.url, database: database,
                                                 log: logSink(\.analysisLog))
                     try Task.checkCancellation()
+                    if let note = AnalysisCheckpoint.leftOutNote(analysisCheckpoints[videoID]?.leftOut) {
+                        gaps.append("\(video.filename): \(note)")
+                    }
                     await clearAnalysisCheckpoint(videoID: videoID)
                     analyzed += 1
                     appendLog(\.analysisLog, ["\(video.filename): done"])
@@ -609,9 +618,9 @@ extension AppStore {
                 let names = targets.count == 1 ? targets[0].filename : "\(analyzed) of \(targets.count) videos"
                 analysisCompletion = AnalysisCompletion(
                     summary: targets.count > 1 ? "\(analyzed) analyzed, \(skipped) skipped as up to date" + (failed > 0 ? ", \(failed) failed" : "") : failed == 0 ? "Analyzed \(names) in \(clock). Scenes and people are ready on the Scenes screen."
-                        : "Analyzed \(names) in \(clock); \(failed) failed — see the App Log.",
+                        : "Analyzed \(names) in \(clock); \(failed) did not finish. Analyze again to carry on where it stopped.",
                     failed: failed, stopped: false,
-                    reason: failed > 0 ? failureReason : nil, signInProvider: signInProvider)
+                    reason: failed > 0 ? failureReason : gaps.isEmpty ? nil : gaps.joined(separator: " · "), signInProvider: signInProvider)
             }
             if !newPeople.isEmpty {
                 pendingPeopleReview = PeopleReviewRequest(people: newPeople)
