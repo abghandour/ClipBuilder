@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import Observation
+import SwiftUI
 import Synchronization
 import Testing
 @testable import Clip_Builder
@@ -113,6 +115,51 @@ import Testing
         store.closingLibrary = nil
         store.switchProfile(named: "Replaced")
         #expect(store.activeProfile.profileName == "Replaced")
+    }
+
+    @Test @MainActor func aReplacedLibraryIsKeptWithItsPaidVoices() async throws {
+        let name = "Replacing " + UUID().uuidString
+        let url = SettingsStore.databaseURL(profileName: name)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let database = try await Task.detached { try Database(path: url) }.value
+        let copies = try #require(LibraryCopies.folder(for: url))
+        defer {
+            for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
+            try? FileManager.default.removeItem(at: copies)
+        }
+        let store = AppStore(settings: AppSettings(), profiles: [BrandProfile(name: name)], active: BrandProfile(name: name),
+                             ai: AIService(config: AppSettings().ai), database: database)
+        let video = try await database.registerVideo(hash: "h", filename: "a.mp4", path: "/a.mp4", duration: 9, width: 1, height: 1, wide: true)
+        // The stable app's library: the same video, without the voice bought here.
+        let stable = try TempDirectory(prefix: "Stable"), other = stable.url.appendingPathComponent("stable.db")
+        try SQLiteConnection(path: url.path).execute("VACUUM INTO '\(other.path)'")
+        try await database.upsertDubTake(DubTake(
+            id: "k", source: DubTakeSource(videoID: video, transcriptionKey: "t", rowStart: 0, rowEnd: 9, language: "en", text: "bought"),
+            speakerKey: "host", text: "bought", voice: "elevenlabs:v", model: "m", settingsHash: "s", audioFile: "k.caf", alignment: nil, edited: false))
+
+        let before = try #require(try await store.keepLibraryAsItIs(reason: "before replacing"))
+        await store.refreshLibraryCopies()
+        #expect(store.libraryCopies.map(\.reason) == ["before replacing"])
+        store.database = try await Task.detached { try Database(path: other) }.value
+        await store.takeInPaidVoices(from: before)
+        #expect(try await store.database?.fetchDubTakes(videoID: video).map(\.text) == ["bought"])
+        await database.close()
+    }
+
+    // MARK: Text style editor
+
+    /// Wider than the pane, its edges are cut off on both sides.
+    @Test @MainActor func theTextStyleEditorFitsANarrowPane() {
+        let states = ["Text", "Highlight", "Emphasis", "Emphasis 2", "Page"].map {
+            TextLookSurface.State(id: $0, decor: .constant(nil), fontFamily: .constant(nil))
+        }
+        let store = AppStore(settings: AppSettings(), profiles: [BrandProfile(name: "Look")], active: BrandProfile(name: "Look"),
+                             ai: AIService(config: AppSettings().ai))
+        let editor = TextLookInspector(surface: TextLookSurface(states: states, selection: .constant("Text"), sample: .captions)) { EmptyView() }
+            .environment(store)
+        // The narrowest pane, 280 points, less its padding.
+        let width = NSHostingController(rootView: editor).sizeThatFits(in: CGSize(width: 256, height: 4000)).width
+        #expect(width <= 256)
     }
 
     @Test @MainActor func aLibraryBeingReplacedCountsAsWork() {

@@ -39,8 +39,8 @@ extension AppStore {
     }
 
     /// Settings › General › Channel: start this profile over from the stable
-    /// app's library. The beta's own file is replaced; nothing in the stable
-    /// app changes.
+    /// app's library. A copy of the beta's own is kept first, in Library
+    /// Copies; nothing in the stable app changes.
     func replaceLibraryWithStable() {
         let name = activeProfile.profileName
         let source = SettingsStore.databaseURL(profileName: name, channel: .stable)
@@ -57,14 +57,19 @@ extension AppStore {
         Task {
             defer { isCopyingLibrary = false; closingLibrary = nil }
             await flushForTermination()
-            guard workUsingLibrary.isEmpty else {
-                return presentError("Something started running meanwhile, so nothing was changed. Replace the library when it is done.")
-            }
             do {
+                let before = try await keepLibraryAsItIs(reason: "before replacing")
+                // Work can have started while the copy was made.
+                guard workUsingLibrary.isEmpty else {
+                    return presentError("Something started running meanwhile, so nothing was changed. Replace the library when it is done.")
+                }
                 let replaced = try await reopenLibrary(of: name) {
                     try ChannelImport.copyLibrary(from: source, to: SettingsStore.databaseURL(profileName: name, channel: .beta))
                 }
-                if replaced { presentNotice("Library replaced", "\(name) now matches the Clip Builder library.") }
+                guard replaced else { return }
+                await takeInPaidVoices(from: before)
+                await refreshLibraryCopies()
+                presentNotice("Library replaced", "\(name) now matches the Clip Builder library. A copy of how it was is in Settings › General › Library Copies.")
             } catch {
                 presentError("Could not copy the \(name) library from Clip Builder", error)
             }

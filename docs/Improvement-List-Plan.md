@@ -1,6 +1,6 @@
 # Improvement list, December 31, 2026
 
-Status: done January 1, 2027, not committed. All items built; 21 and 27 in part (Express stays until its fight tools are in Nano; the larger speed work is in Performance-Todo.md). Tests pass, Neon round 13 found nothing. Approved by the user on December 31, 2026: items 1-8, 10-13 and 15-29 of the
+Status: done January 1, 2027. All items built; 21 and 27 in part (Express stays until its fight tools are in Nano; the larger speed work is in Performance-Todo.md). Tests pass, Neon round 13 found nothing. Approved by the user on December 31, 2026: items 1-8, 10-13 and 15-29 of the
 combined Claude and Neon list. Left out by the user: 9 (team: what a teammate replaced) and 14 (link reels to posts).
 
 Order of work (safety first), then tests for every item, then the full suite, then Neon rounds until clean.

@@ -59,7 +59,7 @@ struct ChannelSettingsSection: View {
                 Button("Copy to the Stable App…") { confirmPromote = true }
             }
             .disabled(store.isLibraryBusy)
-            Text("Replace starts \(store.activeProfile.profileName) over from the stable app's library. "
+            Text("Replace starts \(store.activeProfile.profileName) over from the stable app's library; a copy of this one goes to Library Copies. "
                  + "Copy makes the stable app use this beta library (quit Clip Builder first); "
                  + "its previous library goes to data/db-backups.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -73,7 +73,7 @@ struct ChannelSettingsSection: View {
             Button("Replace", role: .destructive) { store.replaceLibraryWithStable() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Everything this profile did in the beta since the last import is lost. Synced data comes back through the team.")
+            Text("Everything this profile did in the beta since the last import is undone. A copy of how it is now is made first, in Library Copies.")
         }
         .confirmationDialog("Copy the \(store.activeProfile.profileName) beta library to Clip Builder?",
                             isPresented: $confirmPromote, titleVisibility: .visible) {

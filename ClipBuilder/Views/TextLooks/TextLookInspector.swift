@@ -51,6 +51,16 @@ struct TextLookInspector<Controls: View>: View {
             .help(anyExpanded ? "Collapse all sections" : "Expand all sections")
     }
 
+    private var statePicker: some View {
+        Picker("State", selection: surface.selection) {
+            ForEach(surface.states) { state in
+                Text(state.id).lineLimit(1).tag(state.id)
+            }
+        }
+        .labelsHidden()
+        .help("Choose which text state to edit. Other states keep their own overrides.")
+    }
+
     private var state: TextLookSurface.State { surface.selected }
     private var decor: TextDecor? {
         get { state.decor.wrappedValue }
@@ -167,18 +177,15 @@ struct TextLookInspector<Controls: View>: View {
             } else {
                 VStack(alignment: .leading, spacing: Theme.spaceS) {
                     HStack(spacing: Theme.spaceS) {
-                    Picker("State", selection: surface.selection) {
-                        ForEach(surface.states) { state in
-                            Text(state.id).lineLimit(1).tag(state.id)
+                        // Equal-width segments: the five caption states do not fit a 320 pt pane,
+                        // and a picker wider than the pane pushes the whole column off-centre.
+                        ViewThatFits(in: .horizontal) {
+                            statePicker.pickerStyle(.segmented)
+                            statePicker.pickerStyle(.menu)
                         }
-                    }
-                    .pickerStyle(.segmented)
-                    // Equal-width segments: four regular-size segments do not fit a 320 pt pane,
-                    // and a segment wider than the pane pushes the whole column off-centre.
-                    .controlSize(.small)
-                    .labelsHidden()
-                    .help("Choose which text state to edit. Other states keep their own overrides.")
-                    sectionsToggle
+                        .controlSize(.small)
+                        Spacer(minLength: 0)
+                        sectionsToggle
                     }
                     Text(hint).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
