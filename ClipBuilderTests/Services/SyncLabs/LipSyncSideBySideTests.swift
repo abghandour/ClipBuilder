@@ -13,6 +13,8 @@ struct LipSyncSideBySideTests {
             /// How many run at once before a new one is refused.
             var allowed = 99
             var looks = 4
+            /// No clip finishes while this is on.
+            var isHeld = false
             /// Looks left per generation.
             var running: [String: Int] = [:]
             var started = 0
@@ -47,7 +49,7 @@ struct LipSyncSideBySideTests {
                 }
                 let id = (path as NSString).lastPathComponent
                 let left = (state.running[id] ?? 0) - 1
-                guard left <= 0 else {
+                guard left <= 0, !state.isHeld else {
                     state.running[id] = left
                     return (200, #"{"id":"\#(id)","status":"PROCESSING"}"#)
                 }
@@ -80,6 +82,17 @@ struct LipSyncSideBySideTests {
         let folder: URL, takes: URL, server: Server, service: LipSyncService, requests: [LipSyncTakes.Request]
         func run() async throws -> LipSyncService.Made {
             try await service.takes(for: requests, model: .sync3, scratch: folder, directory: takes, dubs: folder)
+        }
+        /// Ends with the test's time limit too.
+        func until(_ isReady: @Sendable (borrowing Server.State) -> Bool) async {
+            while !Task.isCancelled, !server.state.withLock({ isReady($0) }) { try? await Task.sleep(for: .milliseconds(20)) }
+        }
+        /// Clips under way finish a moment after the answer has reached the job.
+        func letGoSoon() {
+            Task { [server] in
+                try? await Task.sleep(for: .seconds(1))
+                server.state.withLock { $0.isHeld = false }
+            }
         }
     }
 
@@ -155,13 +168,17 @@ struct LipSyncSideBySideTests {
     @Test(.timeLimit(.minutes(2))) func theLimitCountsClipsStillBeingMade() async throws {
         let setup = try await setup()
         defer { try? FileManager.default.removeItem(at: setup.folder) }
-        setup.server.state.withLock { $0.looks = 40 }
+        setup.server.state.withLock { $0.isHeld = true }
         let ledger = PaidLedger(url: setup.folder.appendingPathComponent("paid.jsonl"))
         let clip = LipSync.estimate(seconds: setup.requests[0].seconds, model: .sync3)
         // Room for two clips and a half.
         try await PaidLedger.$current.withValue(ledger) {
             try await PaidLimits.$saved.withValue({ PaidLimits(dollars: clip * 2.5) }) {
-                try await PaidLimits.$ask.withValue({ _, _ in .stop }) {
+                try await PaidLimits.$ask.withValue({ _, _ in
+                    await setup.until { $0.started >= 2 }
+                    setup.letGoSoon()
+                    return .stop
+                }) {
                     await #expect(throws: PaidAgain.Declined.self) { _ = try await setup.run() }
                 }
             }
@@ -170,6 +187,109 @@ struct LipSyncSideBySideTests {
         setup.server.state.withLock { #expect($0.started == 2 && $0.running.isEmpty) }
         #expect(ledger.all().count == 2)
         #expect(LipSyncTakes.all(in: setup.takes).count == 2)
+    }
+
+    @Test func aNoHoldsForTheWholeJob() async throws {
+        let folder = try TempDirectory()
+        let asked = Mutex(0)
+        let spending = LipSyncSpending()
+        try await PaidLedger.$current.withValue(PaidLedger(url: folder.url.appendingPathComponent("paid.jsonl"))) {
+            try await PaidLimits.$saved.withValue({ PaidLimits(dollars: 2.5) }) {
+                try await PaidLimits.$ask.withValue({ _, _ in asked.withLock { $0 += 1 }; return .stop }) {
+                    try await spending.reserve(1, for: "a")
+                    try await spending.reserve(1, for: "b")
+                    await #expect(throws: PaidAgain.Declined.self) { try await spending.reserve(1, for: "c") }
+                    // It would fit now that c is gone, and is still not bought or asked about.
+                    await #expect(throws: PaidAgain.Declined.self) { try await spending.reserve(0.4, for: "d") }
+                }
+            }
+        }
+        #expect(throws: PaidAgain.Declined.self) { try spending.goOn() }
+        #expect(asked.withLock { $0 } == 1)
+    }
+
+    @Test(.timeLimit(.minutes(2))) func aClipWaitingForRoomIsNotBoughtAfterANo() async throws {
+        let setup = try await setup(clips: 3)
+        defer { try? FileManager.default.removeItem(at: setup.folder) }
+        setup.server.state.withLock { $0.allowed = 1; $0.isHeld = true }
+        let clip = LipSync.estimate(seconds: setup.requests[0].seconds, model: .sync3)
+        try await PaidLedger.$current.withValue(PaidLedger(url: setup.folder.appendingPathComponent("paid.jsonl"))) {
+            try await PaidLimits.$saved.withValue({ PaidLimits(dollars: clip * 2.5) }) {
+                try await PaidLimits.$ask.withValue({ _, _ in
+                    await setup.until { $0.refused >= 1 }
+                    setup.letGoSoon()
+                    return .stop
+                }) {
+                    await #expect(throws: PaidAgain.Declined.self) { _ = try await setup.run() }
+                }
+            }
+        }
+        setup.server.state.withLock { #expect($0.started == 1) }
+        #expect(LipSyncTakes.all(in: setup.takes).count == 1)
+        // Nothing is left behind that the next run would buy without asking.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: setup.takes.path).allSatisfy { !$0.hasSuffix(".pending") })
+    }
+
+    @Test(.timeLimit(.minutes(1))) func clipsThatAskTogetherGetOneQuestion() async throws {
+        let folder = try TempDirectory()
+        let asked = Mutex(0)
+        let spending = LipSyncSpending()
+        await PaidLedger.$current.withValue(PaidLedger(url: folder.url.appendingPathComponent("paid.jsonl"))) {
+            await PaidLimits.$saved.withValue({ PaidLimits(dollars: 0.5) }) {
+                await PaidLimits.$ask.withValue({ _, _ in
+                    asked.withLock { $0 += 1 }
+                    try? await Task.sleep(for: .milliseconds(50))
+                    return .stop
+                }) {
+                    await withTaskGroup(of: Bool.self) { group in
+                        for index in 0..<4 {
+                            group.addTask { do { try await spending.reserve(1, for: "\(index)"); return true } catch { return false } }
+                        }
+                        for await went in group { #expect(!went) }
+                    }
+                }
+            }
+        }
+        #expect(asked.withLock { $0 } == 1)
+    }
+
+    @Test(.timeLimit(.minutes(2))) func anUnusableClipIsStillKnownAfterANo() async throws {
+        let setup = try await setup(clips: 3)
+        defer { try? FileManager.default.removeItem(at: setup.folder) }
+        let other = setup.folder.appendingPathComponent("other.mp4")
+        try await FFmpeg.run(["-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=3", "-pix_fmt", "yuv420p", other.path], purpose: "test")
+        var service = setup.service
+        service.askAgain = { _, _ in .buy }
+        let client = setup.server.client
+        service.client = { _ in
+            var client = client
+            client.downloader = { _, destination in try FileManager.default.copyItem(at: other, to: destination) }
+            return client
+        }
+        func run(_ requests: [LipSyncTakes.Request]) async throws {
+            _ = try await service.takes(for: requests, model: .sync3, scratch: setup.folder, directory: setup.takes, dubs: setup.folder)
+        }
+        try await run([setup.requests[0]])
+        func unusable() throws -> Int {
+            try FileManager.default.contentsOfDirectory(atPath: setup.takes.path).filter { $0.hasSuffix(".pending") }
+                .count { LipSyncPending.read(String($0.dropLast(8)), in: setup.takes)?.rejected != nil }
+        }
+        #expect(try unusable() == 1)
+        // No room at all: the clips wait, and the one past the limit is refused.
+        setup.server.state.withLock { $0.allowed = 0 }
+        let clip = LipSync.estimate(seconds: setup.requests[0].seconds, model: .sync3)
+        try await PaidLedger.$current.withValue(PaidLedger(url: setup.folder.appendingPathComponent("paid.jsonl"))) {
+            try await PaidLimits.$saved.withValue({ PaidLimits(dollars: clip * 2.5) }) {
+                try await PaidLimits.$ask.withValue({ _, _ in
+                    await setup.until { $0.refused >= 2 }
+                    return .stop
+                }) {
+                    await #expect(throws: PaidAgain.Declined.self) { try await run(setup.requests) }
+                }
+            }
+        }
+        #expect(try unusable() == 1)
+        setup.server.state.withLock { #expect($0.started == 1) }
     }
 
     @Test(.timeLimit(.minutes(2))) func stopEndsEveryClip() async throws {

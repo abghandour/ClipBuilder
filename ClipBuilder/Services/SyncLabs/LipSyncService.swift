@@ -456,9 +456,12 @@ nonisolated struct LipSyncService: Sendable {
                                          body: try JSONEncoder().encode(LipSync.request(
                                              videoAsset: videoAsset, audioAsset: audioAsset, model: model, speaker: speaker)),
                                          created: Date())
+            try spending.goOn()
             try pending.write(key, in: directory)
             return pending
         }
+        /// An unusable clip's request, when this one is made in its place.
+        var replaced: LipSyncPending?
         /// The finished video's address, or nil when nothing came of `pending`
         /// and `startingOver` allows a new request in its place.
         func result(of pending: LipSyncPending, startingOver: Bool) async throws -> URL? {
@@ -473,8 +476,14 @@ nonisolated struct LipSyncService: Sendable {
             var generation: LipSync.Generation
             do {
                 generation = try await whenThereIsRoom(log: log) {
-                    try await client.generate(body: pending.body, idempotencyKey: pending.idempotencyKey)
+                    // An earlier try may be paid for already; a new one is not before Sync Labs takes it.
+                    if !startingOver { try spending.goOn() }
+                    return try await client.generate(body: pending.body, idempotencyKey: pending.idempotencyKey)
                 }
+            } catch let declined as PaidAgain.Declined {
+                // Never taken by Sync Labs. What it replaced says the clip came back unusable once: that stays known.
+                if let replaced { try? replaced.write(key, in: directory) } else { LipSyncPending.remove(key, in: directory) }
+                throw declined
             } catch {
                 try settle(LipSyncPending.verdict(onStarting: error), error)
                 return nil
@@ -511,9 +520,11 @@ nonisolated struct LipSyncService: Sendable {
         }
         var finished: URL?
         if let earlier = LipSyncPending.read(key, in: directory), let reason = earlier.rejected {
+            try spending.goOn()
             let cost = LipSync.estimateLabel(seconds: request.seconds, model: model)
             guard await askAgain(.unusableLipSync(cost: cost), reason) == .buy else { throw SyncLabsError.failed(reason) }
             try Task.checkCancellation()
+            replaced = earlier
         } else if let earlier = LipSyncPending.read(key, in: directory) {
             log("Lip sync: collecting this clip from an earlier try…")
             finished = try await result(of: earlier, startingOver: true)
@@ -560,18 +571,36 @@ nonisolated struct LipSyncService: Sendable {
 
 /// What one job's clips cost while they are being made. The monthly limit
 /// counts a clip once Sync Labs has finished it, so clips made side by side
-/// also have to count each other.
+/// also have to count each other. A no to one of them is a no to all that
+/// Sync Labs has not taken yet.
 nonisolated final class LipSyncSpending: Sendable {
     private let held = Mutex<[String: Double]>([:])
+    private let declined = Mutex<PaidAgain.Declined?>(nil)
+    private let asking = KeyedLock()
+
+    /// Throws once the person has said no to spending more on this job.
+    func goOn() throws { if let declined = declined.withLock({ $0 }) { throw declined } }
 
     /// Asks when this clip, with the others under way, goes past the limit.
+    /// One clip at a time: the next one waits for the answer, and follows it.
     func reserve(_ amount: Double, for key: String) async throws {
+        try await asking.acquire("")
+        do { try await ask(amount, for: key) } catch {
+            await asking.release("")
+            throw error
+        }
+        await asking.release("")
+    }
+
+    private func ask(_ amount: Double, for key: String) async throws {
+        try goOn()
         let (others, entries) = held.withLock { held in
             let others = held.reduce(0) { $0 + ($1.key == key ? 0 : $1.value) }
             held[key] = amount
             return (others, PaidLedger.current.all())
         }
         do { try await PaidLimits.check(.lipSync, adding: amount + others, entries: entries) } catch {
+            if let no = error as? PaidAgain.Declined { declined.withLock { $0 = no } }
             release(key)
             throw error
         }
