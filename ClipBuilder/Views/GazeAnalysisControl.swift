@@ -10,7 +10,7 @@ struct GazeAnalysisControl: View {
     @State private var explaining = false
 
     private var measuring: Bool {
-        store.jobs.running.contains {
+        store.jobs.active.contains {
             $0.kind == .gaze && $0.subjectID == String(video.id) && $0.profileGeneration == store.profileGeneration
         }
     }

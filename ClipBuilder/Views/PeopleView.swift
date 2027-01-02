@@ -68,13 +68,23 @@ struct PeopleView: View {
         return store.people.filter { tags.contains($0.tag) }
     }
 
+    private struct VisibleKey: Equatable {
+        var people: [PersonRecord]
+        var allTags: [String]
+        var projectTags: [Int64: Set<String>]
+        var projectID: Int64?
+        var isHome: Bool
+    }
+
+    /// The body asks for the sorted list about ten times, and runs on every
+    /// page switch while this page is kept in the background.
+    @State private var visibleMemo = MemoBox<VisibleKey, [PersonRecord]>()
+
     private var visiblePeople: [PersonRecord] {
-        projectPeople.filter { !$0.hidden }.sorted { lhs, rhs in
-            let lhsInProject = store.sceneIndex.allTags.contains(lhs.tag)
-            let rhsInProject = store.sceneIndex.allTags.contains(rhs.tag)
-            if lhsInProject != rhsInProject { return lhsInProject }
-            return lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending
-        }
+        let key = VisibleKey(people: store.people, allTags: store.sceneIndex.allTags,
+                             projectTags: store.sceneIndex.personTagsByVideo,
+                             projectID: store.activeProjectID, isHome: store.isHomeProject)
+        return visibleMemo(key) { PeopleList.ordered(projectPeople.filter { !$0.hidden }, projectTags: Set(key.allTags)) }
     }
 
     private var hiddenPeople: [PersonRecord] {

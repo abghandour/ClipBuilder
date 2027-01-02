@@ -36,7 +36,7 @@ struct FightResearchSheet: View {
 
     private var running: Bool {
         store.fightResearchInFlight.contains(video.id)
-            || store.jobs.running.contains { $0.kind == .fightResearch && $0.subjectID == String(video.id) }
+            || store.jobs.active.contains { $0.kind == .fightResearch && $0.subjectID == String(video.id) }
     }
     /// Why the last run stopped, when it failed.
     private var failure: String? {

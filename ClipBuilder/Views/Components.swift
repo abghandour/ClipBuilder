@@ -60,14 +60,16 @@ struct RetranscribeButtons: View {
 
 /// Copy and clear the messages shown by App Log.
 struct LogActions: View {
-    let lines: [String]
+    let isEmpty: Bool
+    /// Read when copied, not each time the log grows.
+    let lines: () -> [String]
     let clear: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
             Button("Copy Log", systemImage: "doc.on.doc") {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+                NSPasteboard.general.setString(lines().joined(separator: "\n"), forType: .string)
             }
             .help("Copy the whole log to the clipboard")
             Button("Clear Log", systemImage: "trash", role: .destructive) {
@@ -78,7 +80,7 @@ struct LogActions: View {
         .labelStyle(.iconOnly)
         .buttonStyle(.borderlessHover)
         .controlSize(.small)
-        .disabled(lines.isEmpty)
+        .disabled(isEmpty)
     }
 }
 

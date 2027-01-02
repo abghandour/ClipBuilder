@@ -3,7 +3,7 @@ import Foundation
 
 extension AppStore {
     var isSavingAvatars: Bool {
-        jobs.running.contains { $0.kind == .saveAvatars && $0.profileGeneration == profileGeneration }
+        jobs.active.contains { $0.kind == .saveAvatars && $0.profileGeneration == profileGeneration }
     }
 
     /// Crops and saves the avatar of every person who has none saved, or

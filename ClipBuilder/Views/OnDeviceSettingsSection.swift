@@ -31,11 +31,11 @@ struct OnDeviceSettingsSection: View {
             ForEach(ReelModelItem.allCases, id: \.rawValue) { item in
                 Button("Evaluate " + item.rawValue.replacingOccurrences(of: "-", with: " ")) {
                     store.startModelEvaluation(item)
-                }.disabled(comparing || store.jobs.running.contains { $0.kind == .evaluateReelModel })
+                }.disabled(comparing || store.jobs.active.contains { $0.kind == .evaluateReelModel })
             }
             Button("Evaluate Critic…") { confirmingCriticEvaluation = true }
                 .lineLimit(1).fixedSize()
-                .disabled(store.database == nil || store.jobs.running.contains { $0.kind == .evaluateCritic })
+                .disabled(store.database == nil || store.jobs.active.contains { $0.kind == .evaluateCritic })
                 .confirmationDialog("Evaluate Critic?", isPresented: $confirmingCriticEvaluation) {
                     Button("Evaluate Critic") { store.startCriticEvaluation() }
                     Button("Cancel", role: .cancel) {}

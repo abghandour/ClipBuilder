@@ -5,7 +5,9 @@ import OSLog
 /// doing while stuck.
 ///
 /// A dedicated thread posts a ping to the main queue and waits for it to come
-/// back. When a ping is outstanding for longer than `sampleThreshold` the
+/// back. While a ping is late its call stack is read every `pingInterval`, and
+/// kept when the stall is long enough to log: short stalls are over before
+/// `sample` starts. When a ping is outstanding for longer than `sampleThreshold` the
 /// watchdog runs the system `sample` tool against this process (still stuck
 /// at that moment) and keeps the report under the diagnostics folder that bug
 /// reports pick up. When the ping finally returns, one log line records how
@@ -20,6 +22,10 @@ nonisolated final class MainThreadWatchdog: @unchecked Sendable {
         var pingInterval: TimeInterval = 0.1
         /// Stalls at least this long are logged.
         var logThreshold: TimeInterval = 0.5
+        /// A ping this late has the main thread's stack read at every look.
+        var stackThreshold: TimeInterval = 0.2
+        /// Stacks kept of one stall.
+        var mostStacks = 20
         /// Stalls at least this long are sampled while still in progress.
         var sampleThreshold: TimeInterval = 0.6
         /// Seconds `sample` observes the process.
@@ -28,6 +34,8 @@ nonisolated final class MainThreadWatchdog: @unchecked Sendable {
         var minimumSecondsBetweenSamples: TimeInterval = 20
         /// Oldest sample files beyond this count are deleted.
         var keepFiles = 8
+        /// The same for the stack files, which are small.
+        var keepStackFiles = 30
         var samplePath = "/usr/bin/sample"
     }
 
@@ -35,6 +43,8 @@ nonisolated final class MainThreadWatchdog: @unchecked Sendable {
     struct Stall: Sendable {
         var duration: TimeInterval
         var sampleFile: URL?
+        /// What the main thread was doing at each look.
+        var stacksFile: URL?
     }
 
     static let shared = MainThreadWatchdog()
@@ -48,6 +58,7 @@ nonisolated final class MainThreadWatchdog: @unchecked Sendable {
         var sampling = false
         var sampleFile: URL?
         var returned: TimeInterval?
+        var stacks: [(after: TimeInterval, addresses: [UInt])] = []
     }
 
     private let log = Logger(subsystem: "com.mokotti-solutions.clipbuilder", category: "watchdog")
@@ -58,6 +69,11 @@ nonisolated final class MainThreadWatchdog: @unchecked Sendable {
     private var running = false
     private var ping: Ping?
     private var lastSampleAt: TimeInterval = -.infinity
+    /// Known at once when started on the main thread, else from the first
+    /// ping that came back.
+    private var mainThread: thread_t?
+    /// Used on the watchdog's own thread only.
+    private let stack = MainThreadStack()
     /// Called off the main thread once per stall that ended.
     private var onStall: (@Sendable (Stall) -> Void)?
     private var _sampleFiles: [URL] = []
@@ -71,9 +87,11 @@ nonisolated final class MainThreadWatchdog: @unchecked Sendable {
         let thread = Thread { [weak self] in self?.loop() }
         thread.name = "MainThreadWatchdog"
         thread.qualityOfService = .userInitiated
+        let main = pthread_main_np() != 0 ? pthread_mach_thread_np(pthread_self()) : nil
         let shouldStart: Bool = lock.withLock {
             guard !running else { return false }
             running = true
+            if let main { mainThread = main }
             self.directory = directory
             self.configuration = configuration
             self.onStall = onStall
@@ -111,8 +129,27 @@ nonisolated final class MainThreadWatchdog: @unchecked Sendable {
 
     private enum Action { case send, sample, wait }
 
+    /// Reads the stuck main thread's stack, before anything slower.
+    private func lookAtStack(now: TimeInterval) {
+        let late: (sent: TimeInterval, thread: thread_t)? = lock.withLock {
+            guard let current = ping, current.returned == nil, !current.discounted, let mainThread,
+                  now - current.sent >= configuration.stackThreshold, current.stacks.count < configuration.mostStacks,
+                  Self.mainRunLoopMode != Self.trackingMode else { return nil }
+            return (current.sent, mainThread)
+        }
+        guard let late else { return }
+        let addresses = stack.capture(late.thread)
+        guard !addresses.isEmpty else { return }
+        lock.withLock {
+            // One that came back meanwhile was read idle.
+            guard ping?.sent == late.sent, ping?.returned == nil else { return }
+            ping?.stacks.append((now - late.sent, addresses))
+        }
+    }
+
     private func tick() {
         let now = Self.uptime
+        lookAtStack(now: now)
         let action: Action = lock.withLock {
             guard let current = ping, current.returned == nil || current.sampling else {
                 ping = Ping(sent: now)
@@ -135,7 +172,7 @@ nonisolated final class MainThreadWatchdog: @unchecked Sendable {
             DispatchQueue.main.async { [weak self] in self?.pong(sent: now) }
         case .sample:
             let file = takeSample()
-            let report: Stall? = lock.withLock {
+            let report: (Stall, [(after: TimeInterval, addresses: [UInt])])? = lock.withLock {
                 if let file { _sampleFiles.append(file) }
                 guard var current = ping else { return nil }
                 current.sampling = false
@@ -143,12 +180,12 @@ nonisolated final class MainThreadWatchdog: @unchecked Sendable {
                 // The main thread already came back: report now, with the sample.
                 if let returned = current.returned {
                     ping = nil
-                    return Stall(duration: returned - current.sent, sampleFile: file)
+                    return (Stall(duration: returned - current.sent, sampleFile: file), current.stacks)
                 }
                 ping = current
                 return nil
             }
-            if let report { deliver(report) }
+            if let report { deliver(report.0, stacks: report.1) }
         case .wait:
             break
         }
@@ -156,7 +193,9 @@ nonisolated final class MainThreadWatchdog: @unchecked Sendable {
 
     private func pong(sent: TimeInterval) {
         let now = Self.uptime
-        let report: Stall? = lock.withLock {
+        let thread = pthread_mach_thread_np(pthread_self())
+        let report: (Stall, [(after: TimeInterval, addresses: [UInt])])? = lock.withLock {
+            mainThread = thread
             guard running, var current = ping, current.sent == sent else { return nil }
             current.returned = now
             if current.sampling {
@@ -167,14 +206,32 @@ nonisolated final class MainThreadWatchdog: @unchecked Sendable {
             ping = nil
             let duration = now - sent
             guard !current.discounted, duration >= configuration.logThreshold else { return nil }
-            return Stall(duration: duration, sampleFile: current.sampleFile)
+            return (Stall(duration: duration, sampleFile: current.sampleFile), current.stacks)
         }
-        if let report { deliver(report) }
+        if let report { deliver(report.0, stacks: report.1) }
     }
 
-    private func deliver(_ stall: Stall) {
+    private func deliver(_ stall: Stall, stacks: [(after: TimeInterval, addresses: [UInt])]) {
         let handler = lock.withLock { onStall }
-        DispatchQueue.global(qos: .utility).async { handler?(stall) }
+        DispatchQueue.global(qos: .utility).async { [self] in
+            var stall = stall
+            stall.stacksFile = write(stacks, of: stall)
+            handler?(stall)
+        }
+    }
+
+    private func write(_ stacks: [(after: TimeInterval, addresses: [UInt])], of stall: Stall) -> URL? {
+        let (directory, keep) = lock.withLock { (self.directory, configuration.keepStackFiles) }
+        guard let directory, !stacks.isEmpty else { return nil }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let text = stacks.map { String(format: "After %.2f s\n", $0.after) + MainThreadStack.describe($0.addresses) }
+        let file = directory.appendingPathComponent("stall-\(Self.stamp(Date()))-\(Int(stall.duration * 1000))ms.txt")
+        do {
+            try (String(format: "Main thread stalled %.2f s\n\n", stall.duration) + text.joined(separator: "\n\n"))
+                .write(to: file, atomically: true, encoding: .utf8)
+        } catch { return nil }
+        prune(directory: directory, prefix: "stall-", keep: keep)
+        return file
     }
 
     /// Runs `sample` against this process and returns the report's URL, or nil
@@ -205,17 +262,17 @@ nonisolated final class MainThreadWatchdog: @unchecked Sendable {
             try? manager.removeItem(at: file)
             return nil
         }
-        prune(directory: directory, keep: configuration.keepFiles)
+        prune(directory: directory, prefix: "hang-", keep: configuration.keepFiles)
         return file
     }
 
-    /// Delete the oldest `hang-*.txt` beyond `keep`.
-    private func prune(directory: URL, keep: Int) {
+    /// Delete the oldest `<prefix>*.txt` beyond `keep`.
+    private func prune(directory: URL, prefix: String, keep: Int) {
         let manager = FileManager.default
         guard let urls = try? manager.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])
         else { return }
-        let samples = urls.filter { $0.lastPathComponent.hasPrefix("hang-") && $0.pathExtension == "txt" }
+        let samples = urls.filter { $0.lastPathComponent.hasPrefix(prefix) && $0.pathExtension == "txt" }
             .sorted { lhs, rhs in
                 let l = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
                 let r = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast

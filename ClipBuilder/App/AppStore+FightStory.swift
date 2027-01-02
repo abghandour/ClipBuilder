@@ -22,7 +22,7 @@ nonisolated struct FightStoryReview: Equatable, Sendable {
 extension AppStore {
     /// True while a story is being built from this fight video.
     func isBuildingFightStory(fightVideoID: Int64) -> Bool {
-        jobs.running.contains { $0.kind == .fightStory && $0.subjectID == String(fightVideoID) }
+        jobs.active.contains { $0.kind == .fightStory && $0.subjectID == String(fightVideoID) }
     }
 
     /// Load the picks, scenes, outcome, research and (optionally) strike

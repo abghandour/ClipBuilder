@@ -3,6 +3,17 @@ import Foundation
 /// How the People page orders its list (docs/Improvement-List-Plan.md,
 /// item 26). Pure.
 nonisolated enum PeopleList {
+    /// People with a tag in the project first, each part by name. Names are
+    /// worked out once, not for every comparison.
+    static func ordered(_ people: [PersonRecord], projectTags: Set<String>) -> [PersonRecord] {
+        people.map { (person: $0, inProject: projectTags.contains($0.tag), name: $0.displayName) }
+            .sorted { lhs, rhs in
+                if lhs.inProject != rhs.inProject { return lhs.inProject }
+                return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+            }
+            .map(\.person)
+    }
+
     /// People with footage, and the rest, each in the order given.
     static func split(_ people: [PersonRecord], sceneCount: (PersonRecord) -> Int) -> (seen: [PersonRecord], unseen: [PersonRecord]) {
         (people.filter { sceneCount($0) > 0 }, people.filter { sceneCount($0) == 0 })

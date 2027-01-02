@@ -13,6 +13,10 @@ final class BuilderLivePreview {
     private var seekRevision = 0
     private var seeking = false
     private var target = 0.0
+    @ObservationIgnored private var startedAt = 0.0
+    /// The moment the player started from, while it covers the still: the
+    /// still holds that frame instead of following the 30 Hz playhead.
+    var heldTime: Double? { player == nil ? nil : startedAt }
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var endObserver: NSObjectProtocol?
     @ObservationIgnored private var buildTask: Task<Void, Never>?
@@ -97,6 +101,7 @@ final class BuilderLivePreview {
             }
             guard token == request, !Task.isCancelled, generation == store.profileGeneration,
                   revision == model.revision else { return }
+            startedAt = target
             self.player = player
             preparing = false
             timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self, weak model] time in

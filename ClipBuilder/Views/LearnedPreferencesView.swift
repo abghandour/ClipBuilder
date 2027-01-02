@@ -27,7 +27,7 @@ struct LearnedPreferencesView: View {
     @State private var rewriteText = ""
     @State private var rewriteError = ""
     @State private var editing = false
-    private var busy: Bool { editing || store.jobs.running.contains { $0.kind == .publishLessons } }
+    private var busy: Bool { editing || store.jobs.active.contains { $0.kind == .publishLessons } }
     @State private var status = ""
     /// Only the newest reload may publish; older results are dropped.
     @State private var reloadGeneration = 0

@@ -7,7 +7,7 @@ import Foundation
 extension AppStore {
     /// True while hook variants are being made for this timeline.
     func isMakingHookVariants(timelineID: Int64) -> Bool {
-        jobs.running.contains { $0.kind == .hookVariants && $0.subjectID == String(timelineID) }
+        jobs.active.contains { $0.kind == .hookVariants && $0.subjectID == String(timelineID) }
     }
 
     /// Ask for alternative openings of a timeline, render the original and

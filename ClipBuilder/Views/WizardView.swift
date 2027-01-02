@@ -204,7 +204,7 @@ struct WizardView: View {
     var fromIdea: Bool { entryMode == "idea" && !enteredWithHandoff }
     var needsFootageProposal: Bool { fromIdea && !reviewingIdea }
     var isFindingFootage: Bool {
-        store.jobs.running.contains { $0.kind == .generateRequest && $0.projectID == store.activeProjectID }
+        store.jobs.active.contains { $0.kind == .generateRequest && $0.projectID == store.activeProjectID }
     }
     var canStart: Bool {
         if needsFootageProposal {

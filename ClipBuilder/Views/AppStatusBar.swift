@@ -178,7 +178,7 @@ struct AppStatusBar: View {
             Toggle("Verbose", isOn: $verboseLog)
                 .toggleStyle(.checkbox)
                 .help("Include the full AI prompt in logs")
-            LogActions(lines: lines.map(AppLogDrawer.render)) { store.clearUnifiedLog(channel: channelFilter) }
+            LogActions(isEmpty: lines.isEmpty, lines: { lines.map(AppLogDrawer.render) }) { store.clearUnifiedLog(channel: channelFilter) }
         }
         .controlSize(.small)
         .padding(.horizontal, Theme.spaceM)

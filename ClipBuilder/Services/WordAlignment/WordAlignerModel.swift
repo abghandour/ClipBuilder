@@ -192,14 +192,42 @@ nonisolated enum WordAlignerModel {
     }
 }
 
-/// Runs the installed model. One file at a time; the model is loaded for a
-/// run and released after it, since it holds several hundred megabytes.
+/// Runs the installed model. One file at a time; the model stays loaded for a
+/// while after a run, for the next file of a batch, and is then released,
+/// since it holds several hundred megabytes.
 actor WordAligner {
     static let shared = WordAligner()
 
     // An actor lets a second call in at every await; the model must not be
     // loaded twice, so runs queue here.
     private var busy = false
+    private var loaded: (url: URL, installed: Date?, model: MLModel)?
+    private var unload: Task<Void, Never>?
+    private static let keptLoaded: Duration = .seconds(120)
+
+    /// The model kept from the last run, unless another one was installed since.
+    private func model(at url: URL) async throws -> MLModel {
+        unload?.cancel()
+        let installed = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        if let loaded, loaded.url == url, loaded.installed == installed { return loaded.model }
+        loaded = nil
+        let configuration = MLModelConfiguration()
+        // Measured 2026-11-09: CPU-only returns NaN at 16-bit precision and
+        // the Neural Engine does not finish compiling a model this size.
+        configuration.computeUnits = .cpuAndGPU
+        let model = try await MLModel.load(contentsOf: url, configuration: configuration)
+        loaded = (url, installed, model)
+        return model
+    }
+
+    private func unloadLater() {
+        unload?.cancel()
+        unload = Task {
+            try? await Task.sleep(for: Self.keptLoaded)
+            if !Task.isCancelled { loaded = nil }
+        }
+    }
+
     private var waiting: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
 
     /// Returns owning the model, or throws when the run was stopped while
@@ -261,11 +289,8 @@ actor WordAligner {
                    log: @Sendable (String) -> Void) async throws -> CTCEmissions {
         let timing = PerfSignpost.begin("WordAlignment", metadata: audioURL.lastPathComponent)
         defer { PerfSignpost.end(timing) }
-        let configuration = MLModelConfiguration()
-        // Measured 2026-11-09: CPU-only returns NaN at 16-bit precision and
-        // the Neural Engine does not finish compiling a model this size.
-        configuration.computeUnits = .cpuAndGPU
-        let model = try await MLModel.load(contentsOf: compiledModel, configuration: configuration)
+        let model = try await model(at: compiledModel)
+        defer { unloadLater() }
         let file = try AVAudioFile(forReading: audioURL)
         let format = file.processingFormat
         guard Int(format.sampleRate) == vocabulary.sampleRate, format.channelCount == 1 else {

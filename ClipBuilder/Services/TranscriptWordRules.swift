@@ -172,8 +172,16 @@ nonisolated enum TranscriptWordRules {
     /// the same time with the same text keeps what was marked on it since
     /// the backup was made.
     static func carryingMarks(fromRecut current: [TranscriptWord], onto words: [TranscriptWord]) -> [TranscriptWord] {
-        let marks = Dictionary(current.map { (wordKey($0.word, start: $0.start), $0) }, uniquingKeysWith: { first, _ in first })
-        return words.map { word in
+        carryingMarks(from: recutMarks(current), onto: words)
+    }
+
+    /// The re-cut words by what they say and when, built once for all the rows going back.
+    static func recutMarks(_ current: [TranscriptWord]) -> [String: TranscriptWord] {
+        Dictionary(current.map { (wordKey($0.word, start: $0.start), $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    static func carryingMarks(from marks: [String: TranscriptWord], onto words: [TranscriptWord]) -> [TranscriptWord] {
+        words.map { word in
             guard let now = marks[wordKey(word.word, start: word.start)] else { return word }
             var word = word
             word.confidence = now.confidence

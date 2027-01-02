@@ -113,11 +113,14 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
         var wordIDs: [Int]
     }
 
-    /// The lines on show: everyone's, or one speaker's.
+    /// Every line on screen asks for its turn's length, which takes a look at
+    /// all lines: worked out once per transcript.
+    @State private var turnLengthsMemo = MemoBox<[TranscriptQATrim.Line], [Int: Double]>()
     private var turnLengths: [Int: Double] {
-        showsTurnLengths ? TranscriptQATrim.turnLengths(transcript.lines) : [:]
+        showsTurnLengths ? turnLengthsMemo(transcript.lines) { TranscriptQATrim.turnLengths(transcript.lines) } : [:]
     }
 
+    /// The lines on show: everyone's, or one speaker's.
     private var shownLines: [TranscriptQATrim.Line] {
         guard let speakerFilter else { return transcript.lines }
         return transcript.lines.filter { ($0.speaker ?? TranscriptLineFilter.unknown) == speakerFilter }
@@ -129,7 +132,10 @@ struct TranscriptQAWordPanel<SelectionID: Hashable>: View {
     private var wordsMinX: CGFloat { layout.isDense ? Theme.spaceS + layout.marginWidth(duration: duration) - 5 : 0 }
 
     /// The speakers in order of appearance with their line counts, Unknown last.
-    private var speakers: [TranscriptLineFilter.Speaker] {
+    @State private var speakersMemo = MemoBox<[TranscriptQATrim.Line], [TranscriptLineFilter.Speaker]>()
+    private var speakers: [TranscriptLineFilter.Speaker] { speakersMemo(transcript.lines) { speakersInOrder() } }
+
+    private func speakersInOrder() -> [TranscriptLineFilter.Speaker] {
         var order: [String] = []
         var counts: [String: Int] = [:]
         for line in transcript.lines {

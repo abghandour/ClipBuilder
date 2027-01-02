@@ -105,7 +105,12 @@ struct TranscriptSheet: View {
     /// What the video panel is playing: a line's range or a tagged scene.
     @State private var playing: PlayingRange?
     /// The player's clock while something plays, for following the line.
-    @State private var playbackTime: Double?
+    @State private var clock = PlaybackClock()
+    /// Read for its redraw only; `currentRowID` works the line out.
+    @State private var spokenRowID: Int64?
+    /// Not observed: it moves four times a second, and only the line being
+    /// spoken shows in the sheet.
+    private final class PlaybackClock { var time: Double? }
     @State private var timeObserver: Any?
 
     struct PlayingRange: Equatable {
@@ -761,16 +766,35 @@ struct TranscriptSheet: View {
 
     /// The lines that currently read as the same speaker as `row` (the
     /// same person, feed, voice cluster or Unknown), for "all lines by …".
-    private func sameSpeakerRows(as row: TranscriptRow) -> [TranscriptRow] {
+    private func sameSpeakerRows(as row: TranscriptRow, in groups: [SpeakerGroup: [TranscriptRow]]) -> [TranscriptRow] {
         guard let label = speakerLabel(row) else { return [row] }
-        return rows.filter { $0.isTranslation == row.isTranslation && speakerLabel($0) == label }
+        return groups[SpeakerGroup(label: label, isTranslation: row.isTranslation)] ?? []
     }
+
+    private struct SpeakerGroup: Hashable {
+        var label: String?
+        var isTranslation: Bool
+    }
+
+    /// Worked out once per redraw of the list, not for every line on screen.
+    private var speakerGroups: [SpeakerGroup: [TranscriptRow]] {
+        Dictionary(grouping: rows) { SpeakerGroup(label: speakerLabel($0), isTranslation: $0.isTranslation) }
+    }
+
+    private struct PeopleKey: Equatable {
+        var people: [PersonRecord]
+        var roster: [String]
+    }
+    @State private var otherPeopleMemo = MemoBox<PeopleKey, [PersonRecord]>()
 
     /// People the user can attribute a line to: this video's roster first,
     /// then everyone else in the library.
     private var otherPeople: [PersonRecord] {
-        let rosterKeys = Set(roster.map(\.key))
-        return store.people.filter { !rosterKeys.contains($0.key) && !$0.hidden }
+        let key = PeopleKey(people: store.people, roster: roster.map(\.key))
+        return otherPeopleMemo(key) {
+            let rosterKeys = Set(key.roster)
+            return key.people.filter { !rosterKeys.contains($0.key) && !$0.hidden }
+        }
     }
 
     /// Every language of this transcript in one button: which are on show,
@@ -1543,7 +1567,7 @@ struct TranscriptSheet: View {
     /// One line: who says it when the speaker changes, then play, when and
     /// the line's state beside the text (the spoken line, its translations).
     private func segmentRow(_ row: TranscriptRow, showTags: Bool, current: Bool, repeatedSpeaker: Bool,
-                            codes: Bool = false, hovered: Bool = false) -> some View {
+                            groups: [SpeakerGroup: [TranscriptRow]], codes: Bool = false, hovered: Bool = false) -> some View {
         let playing = self.playing?.rowID == row.id
         let selected = selectedRowID == row.id
         let translations = (translationsByRow[row.id] ?? []).filter(shows)
@@ -1555,7 +1579,7 @@ struct TranscriptSheet: View {
             // pointer or the selection is on them, so nothing moves.
             let named = !repeatedSpeaker || hovered || selected || speakerDrafts[row.id] != nil
                 || changedByMap[row.id].map { $0 != speakerLabel(row) } == true || findingSpeaker?.rowID == row.id
-            speakerMenu(row, quiet: repeatedSpeaker)
+            speakerMenu(row, group: sameSpeakerRows(as: row, in: groups), quiet: repeatedSpeaker)
                 .disabled(isSaving || isMappingSpeakers)
                 .opacity(named ? 1 : 0)
                 .padding(.leading, Self.playWidth + timeWidth + 2 * Self.columnGap)
@@ -1800,8 +1824,9 @@ struct TranscriptSheet: View {
 
     /// The line being spoken in the panel; the ▶ line before the clock moves.
     private var currentRowID: Int64? {
+        _ = spokenRowID
         guard let playing else { return nil }
-        guard let time = playbackTime else { return playing.rowID }
+        guard let time = clock.time else { return playing.rowID }
         return rows.first { !$0.isTranslation && $0.startTime <= time && time < $0.endTime }?.id ?? playing.rowID
     }
 
@@ -1921,6 +1946,7 @@ struct TranscriptSheet: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 let visible = visibleRows
                 let current = currentRowID
+                let groups = speakerGroups
                 let exchangeSpans = Self.exchangeSpans(visible) { exchangeScene($0)?.id }
                 // While editing, the boxes look alike: say whose each is.
                 let codes = TranscriptTranslationRows.showsCodes(all: languages, hidden: hiddenLanguages)
@@ -1936,7 +1962,7 @@ struct TranscriptSheet: View {
                     HoverTracking { hovered in
                         segmentRow(row, showTags: index == 0 || previous != sceneIDs(row),
                                    current: current == row.id, repeatedSpeaker: sameSpeaker,
-                                   codes: codes, hovered: hovered)
+                                   groups: groups, codes: codes, hovered: hovered)
                     }
                     // Include the padding so the bracket has no gaps.
                     .overlay(alignment: .leading) {
@@ -2363,10 +2389,15 @@ struct TranscriptSheet: View {
         }
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { time in
-            Task { @MainActor in playbackTime = time.seconds }
+            Task { @MainActor in
+                clock.time = time.seconds
+                let row = currentRowID
+                if spokenRowID != row { spokenRowID = row }
+            }
         }
         playing = PlayingRange(start: start, end: end, label: label, rowID: rowID, voice: voice)
-        playbackTime = start
+        clock.time = start
+        spokenRowID = currentRowID
         player.play()
     }
 
@@ -2422,7 +2453,8 @@ struct TranscriptSheet: View {
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
         timeObserver = nil
         playing = nil
-        playbackTime = nil
+        clock.time = nil
+        spokenRowID = nil
         if releasePlayer {
             if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
             endObserver = nil
@@ -2439,12 +2471,11 @@ struct TranscriptSheet: View {
     /// automatic once overridden. Attribution saves at once, like Revert.
     /// `quiet`: the line continues the speaker of the line above (lines not
     /// grouped), so the name reads as plain text and only turns stand out.
-    private func speakerMenu(_ row: TranscriptRow, quiet: Bool = false) -> some View {
+    private func speakerMenu(_ row: TranscriptRow, group: [TranscriptRow], quiet: Bool = false) -> some View {
         let label = speakerLabel(row)
         let attribution = speakerDrafts[row.id] ?? row.speaker
         let overridden = attribution != .automatic
         let pending = speakerDrafts[row.id] != nil && speakerDrafts[row.id] != row.speaker
-        let group = sameSpeakerRows(as: row)
         return Menu {
             speakerChoices(current: attribution, label: label, find: {
                 findingSpeaker = SpeakerSearch(rowID: row.id, lines: [row.id], title: "Who says this line?")

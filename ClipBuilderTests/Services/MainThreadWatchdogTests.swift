@@ -59,6 +59,9 @@ struct MainThreadWatchdogTests {
         let text = try String(contentsOf: file, encoding: .utf8)
         #expect(text.contains("Call graph (fake sample of pid \(ProcessInfo.processInfo.processIdentifier) for 1s)"))
         #expect(watchdog.sampleFiles.contains(file))
+        // What it was doing is on record too, from before the tool had started.
+        let stacks = try box.all.compactMap(\.stacksFile).map { try String(contentsOf: $0, encoding: .utf8) }
+        #expect(stacks.contains { $0.contains("After 0.") && $0.contains("sleep") })
     }
 
     @Test("Short stalls below the log threshold are not reported")
@@ -78,5 +81,6 @@ struct MainThreadWatchdogTests {
         try await Task.sleep(for: .seconds(1))
         #expect(box.all.isEmpty)
         #expect(watchdog.sampleFiles.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: temp.url.path).isEmpty)
     }
 }

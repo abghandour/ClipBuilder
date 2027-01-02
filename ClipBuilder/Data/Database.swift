@@ -54,6 +54,9 @@ actor Database {
     }
     let creationDates: VideoCreationDates
     var createdDatesBackfilled = false
+    /// The scene ids found in each saved plan and document, with the text they
+    /// were found in: a refresh parses only what changed since the last one.
+    var parsedSceneReferences: [SceneReferenceSource: (json: String, ids: Set<Int64>)] = [:]
 
     static let schema = """
     CREATE TABLE IF NOT EXISTS videos (

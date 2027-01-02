@@ -15,10 +15,10 @@ struct PreviewPane: View {
         let model = store.builder
         // Membership uses the exact playhead so a short bumper cannot be
         // skipped by thumbnail sampling. Frames still reuse the 0.5s grid.
-        // While a rendered slice plays over the still, the still holds the
-        // slice's first frame: not reading the 30 Hz playhead keeps this
+        // While a player covers the still (a rendered slice or the live
+        // preview), the still holds the frame it started from: not reading the 30 Hz playhead keeps this
         // whole tree from rebuilding (and re-requesting thumbnails) per tick.
-        let time = store.builderPreview?.window.lowerBound ?? model.playhead
+        let time = store.builderPreview?.window.lowerBound ?? model.livePreview.heldTime ?? model.playhead
         let bumper = model.document.videoTrack.filter {
             $0.bumper && $0.startTime <= time && time < $0.startTime + $0.duration
         }.sorted { ($0.startTime, $0.track) < ($1.startTime, $1.track) }.last
@@ -59,7 +59,7 @@ struct PreviewPane: View {
                     ForEach(overlays.imageOverlays.filter {
                         $0.startTime <= time && time < $0.endTime
                     }) { overlay in
-                        ImageOverlayLayer(overlay: overlay, frame: frame,
+                        ImageOverlayLayer(overlay: overlay, time: time, frame: frame,
                                           editable: editableImages.contains(overlay.uid))
                     }
                     let boundText = overlays.textOverlays.flatMap {
@@ -544,6 +544,8 @@ private struct CropEditorLayer: View {
 private struct ImageOverlayLayer: View {
     @Environment(AppStore.self) private var store
     let overlay: ImageOverlayItem
+    /// The moment the still shows, where a tracked image stands now.
+    let time: Double
     let frame: CGSize
     /// False for items expanded from an overlay block: no id to edit.
     var editable = true
@@ -553,7 +555,7 @@ private struct ImageOverlayLayer: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        let key = ImageTrackKey.interpolate(overlay.track ?? [], at: store.builder.playhead)
+        let key = ImageTrackKey.interpolate(overlay.track ?? [], at: time)
         let x = key?.xFrac ?? overlay.xFrac
         let y = key?.yFrac ?? overlay.yFrac
         // Phase 2 keeps the raster at the first key's width, matching export.

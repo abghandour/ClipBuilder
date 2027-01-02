@@ -452,7 +452,7 @@ struct TimeRuler: View {
         .resizeCursorOnHover()
         .help("Click or drag to move the playhead")
         .accessibilityLabel("Timeline playhead")
-        .accessibilityValue(model.playhead.timecode)
+        .modifier(PlayheadAccessibilityValue())
         .accessibilityHint("Adjust to move the playhead by half a second")
         .accessibilityAdjustableAction { direction in
             switch direction {
@@ -472,6 +472,15 @@ struct TimeRuler: View {
                 let time = BuilderTimelineModel.snap(Double(value.location.x / pps))
                 if model.playhead != time { model.playhead = time }
             })
+    }
+}
+
+/// Reads the playhead on its own, so playback does not redraw the ruler.
+private struct PlayheadAccessibilityValue: ViewModifier {
+    @Environment(AppStore.self) private var store
+
+    func body(content: Content) -> some View {
+        content.accessibilityValue(store.builder.playhead.timecode)
     }
 }
 

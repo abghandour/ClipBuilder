@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// One lip-sync pass over a finished reel: upload the reel and its audio to
 /// Sync Labs, wait, download, and put the synced picture under the reel's
@@ -25,6 +26,8 @@ nonisolated struct LipSyncService: Sendable {
     /// Seconds between two looks at the generation, and the longest wait.
     var pollSeconds = 5.0
     var timeoutSeconds = 3600.0
+    /// How long a clip waits for room on the account before it is given up.
+    var busySeconds = 600.0
 
     /// The model Settings names. Read from disk: the pass runs off the main actor.
     static func chosenModel() -> LipSync.Model { LipSync.model(SettingsStore.loadSettings().ai.lipSync?.model) }
@@ -297,23 +300,24 @@ nonisolated struct LipSyncService: Sendable {
             return Made(takes: ready, problem: LipSyncReport.missingKey, remedy: .settings)
         }
         let client = client(key)
-        let limit: Double?
+        let account: LipSync.Account
         do {
-            limit = try await client.account().limits?.maxOutputDurationSeconds
+            account = try await client.account()
         } catch {
             try Task.checkCancellation()
             log("Lip sync: \(missing.count) clips kept without it: \(error.localizedDescription)")
             return Made(takes: ready, problem: error.localizedDescription, remedy: LipSyncReport.remedy(for: error))
         }
-        var problem: String?
-        var remedy: LipSyncReport.Remedy?
+        let limit = account.limits?.maxOutputDurationSeconds
         log("Lip sync with \(model.label): \(missing.count) of \(requests.count) clips to make, \(LipSync.length(owed)), "
             + "\(LipSync.estimateLabel(seconds: owed, model: model)) on your Sync Labs account"
             + (ready.isEmpty ? "" : "; \(ready.count) reuse earlier takes (\(LipSync.length(reused)))"))
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        for (index, item) in missing.enumerated() {
+        let spending = LipSyncSpending()
+        /// One clip, made or not. Throws only when the whole job is stopped.
+        @Sendable func outcome(_ index: Int) async throws -> Swift.Result<LipSyncTakes.Substitute, Error> {
             try Task.checkCancellation()
-            let request = item.request
+            let item = missing[index], request = item.request
             do {
                 if let limit, limit > 0, request.seconds > limit + 0.5 {
                     throw SyncLabsError.tooLong(seconds: request.seconds, limit: limit)
@@ -325,26 +329,54 @@ nonisolated struct LipSyncService: Sendable {
                 // Another job may have made it while this one waited.
                 if !LipSyncTakes.all(in: directory).contains(where: { $0.key == item.key }) {
                   try await make(request, key: item.key, fingerprint: prints[request.sourcePath], model: model,
-                                 client: client, scratch: scratch, directory: directory, dubs: dubs, log: log)
+                                 client: client, spending: spending, scratch: scratch, directory: directory, dubs: dubs, log: log)
                 }
                 await sharing?.publish(item.key, directory)
-                ready.append(.init(sourcePath: request.sourcePath, sourceStart: request.sourceStart,
-                                   sourceEnd: request.sourceEnd, path: LipSyncTakes.video(item.key, in: directory).path, key: item.key,
-                                   takeStart: request.sourceStart))
+                return .success(.init(sourcePath: request.sourcePath, sourceStart: request.sourceStart,
+                                      sourceEnd: request.sourceEnd, path: LipSyncTakes.video(item.key, in: directory).path, key: item.key,
+                                      takeStart: request.sourceStart))
             } catch is CancellationError {
                 throw CancellationError()
             } catch let declined as PaidAgain.Declined {
-                throw declined
+                return .failure(declined)
             } catch {
                 // Stop during an upload or download surfaces as URLError.cancelled.
                 try Task.checkCancellation()
                 log("Lip sync: clip \(index + 1) kept without it: \(error.localizedDescription)")
-                if problem == nil {
-                    problem = error.localizedDescription
-                    remedy = LipSyncReport.remedy(for: error)
-                }
+                return .failure(error)
             }
-            log("PROGRESS: \(Double(index + 1) / Double(missing.count))")
+        }
+        let made = try await withThrowingTaskGroup(of: (index: Int, outcome: Swift.Result<LipSyncTakes.Substitute, Error>).self) { group in
+            var made: [Int: Swift.Result<LipSyncTakes.Substitute, Error>] = [:]
+            var next = 0
+            var declined: PaidAgain.Declined?
+            func start() {
+                let index = next
+                next += 1
+                group.addTask { (index, try await outcome(index)) }
+            }
+            while next < min(account.clipsAtOnce, missing.count) { start() }
+            while let (index, outcome) = try await group.next() {
+                made[index] = outcome
+                if case .failure(let error as PaidAgain.Declined) = outcome { declined = declined ?? error }
+                else { log("PROGRESS: \(Double(made.count) / Double(missing.count))") }
+                // After a no, nothing more is started; what is already paid for is finished and kept.
+                if declined == nil, next < missing.count { start() }
+            }
+            if let declined { throw declined }
+            return made
+        }
+        // In the order of the clips, whichever was done first.
+        var problem: String?
+        var remedy: LipSyncReport.Remedy?
+        for index in missing.indices {
+            switch made[index] {
+            case .success(let take): ready.append(take)
+            case .failure(let error) where problem == nil:
+                problem = error.localizedDescription
+                remedy = LipSyncReport.remedy(for: error)
+            case .failure, nil: break
+            }
         }
         return Made(takes: ready, problem: problem, remedy: remedy)
     }
@@ -372,11 +404,26 @@ nonisolated struct LipSyncService: Sendable {
         return keys
     }
 
+    /// Asks again while the account is at its limit: clips made side by side,
+    /// here or for another reel, make room for each other as they finish.
+    private func whenThereIsRoom<T: Sendable>(log: @Sendable (String) -> Void = { _ in }, _ ask: () async throws -> T) async throws -> T {
+        let started = Date()
+        var isWaiting = false
+        while true {
+            do { return try await ask() } catch SyncLabsError.tooManyRequests where Date().timeIntervalSince(started) < busySeconds {
+                if !isWaiting { log("Lip sync: waiting for Sync Labs to finish other clips of this account…") }
+                isWaiting = true
+                try await Task.sleep(for: .seconds(pollSeconds * 2))
+            }
+        }
+    }
+
     private func make(_ request: LipSyncTakes.Request, key: String, fingerprint: String?, model: LipSync.Model, client: SyncLabsClient,
-                      scratch: URL, directory: URL, dubs: URL, log: @Sendable (String) -> Void) async throws {
+                      spending: LipSyncSpending, scratch: URL, directory: URL, dubs: URL, log: @Sendable (String) -> Void) async throws {
         let work = scratch.appendingPathComponent("lipsync-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: work) }
+        defer { spending.release(key) }
         let picture = work.appendingPathComponent("clip.mp4"), speech = work.appendingPathComponent("clip.wav")
         // Sync Labs takes 4K at most: a larger recording is sent smaller and brought back to its size below.
         let full = await dimensions(URL(fileURLWithPath: request.sourcePath))
@@ -392,7 +439,7 @@ nonisolated struct LipSyncService: Sendable {
 
         /// Uploads the clip and saves the request before it is sent, so an interrupted one can be collected.
         func fresh() async throws -> LipSyncPending {
-            try await PaidLimits.check(.lipSync, adding: LipSync.estimate(seconds: seconds, model: model))
+            try await spending.reserve(LipSync.estimate(seconds: seconds, model: model), for: key)
             try await ffmpeg(LipSyncTakes.speechArguments(
                 cues: request.cues.map { (dubs.appendingPathComponent($0.audio).path, $0) },
                 seconds: request.seconds, output: speech.path))
@@ -425,7 +472,9 @@ nonisolated struct LipSyncService: Sendable {
             }
             var generation: LipSync.Generation
             do {
-                generation = try await client.generate(body: pending.body, idempotencyKey: pending.idempotencyKey)
+                generation = try await whenThereIsRoom(log: log) {
+                    try await client.generate(body: pending.body, idempotencyKey: pending.idempotencyKey)
+                }
             } catch {
                 try settle(LipSyncPending.verdict(onStarting: error), error)
                 return nil
@@ -435,8 +484,7 @@ nonisolated struct LipSyncService: Sendable {
                 switch LipSync.outcome(generation) {
                 case .done(let url):
                     if pending.billed != true {
-                        PaidLedger.current.record(.lipSync, model: model.rawValue, estimated: LipSync.estimate(seconds: seconds, model: model),
-                                                  seconds: seconds)
+                        spending.record(LipSync.estimate(seconds: seconds, model: model), model: model, seconds: seconds, for: key)
                         var counted = pending
                         counted.billed = true
                         try? counted.write(key, in: directory)
@@ -452,7 +500,8 @@ nonisolated struct LipSyncService: Sendable {
                     guard Date().timeIntervalSince(started) < timeoutSeconds else { throw SyncLabsError.timedOut }
                     try await Task.sleep(for: .seconds(pollSeconds))
                     do {
-                        generation = try await client.generation(generation.id)
+                        let id = generation.id
+                        generation = try await whenThereIsRoom { try await client.generation(id) }
                     } catch {
                         try settle(LipSyncPending.verdict(onPolling: error), error)
                         return nil
@@ -507,6 +556,36 @@ nonisolated struct LipSyncService: Sendable {
         LipSyncPending.remove(key, in: directory)
         NotificationCenter.default.post(name: LipSyncTakes.changed, object: nil)
     }
+}
+
+/// What one job's clips cost while they are being made. The monthly limit
+/// counts a clip once Sync Labs has finished it, so clips made side by side
+/// also have to count each other.
+nonisolated final class LipSyncSpending: Sendable {
+    private let held = Mutex<[String: Double]>([:])
+
+    /// Asks when this clip, with the others under way, goes past the limit.
+    func reserve(_ amount: Double, for key: String) async throws {
+        let (others, entries) = held.withLock { held in
+            let others = held.reduce(0) { $0 + ($1.key == key ? 0 : $1.value) }
+            held[key] = amount
+            return (others, PaidLedger.current.all())
+        }
+        do { try await PaidLimits.check(.lipSync, adding: amount + others, entries: entries) } catch {
+            release(key)
+            throw error
+        }
+    }
+
+    /// Made and charged: from here on the ledger counts it.
+    func record(_ amount: Double, model: LipSync.Model, seconds: Double, for key: String) {
+        held.withLock { held in
+            PaidLedger.current.record(.lipSync, model: model.rawValue, estimated: amount, seconds: seconds)
+            held[key] = nil
+        }
+    }
+
+    func release(_ key: String) { held.withLock { $0[key] = nil } }
 }
 
 @MainActor private enum KeyStateMemo {

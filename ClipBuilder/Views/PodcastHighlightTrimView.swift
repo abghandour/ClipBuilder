@@ -67,7 +67,8 @@ final class PodcastHighlightTrimPlayback {
     private func observed(_ seconds: Double) {
         // While an exact seek decodes, ticks still carry the old place.
         guard !seeking else { return }
-        time = seconds
+        // Paused, the clock keeps ticking in place: nothing to redraw.
+        if seconds != time { time = seconds }
         guard isPlaying else { return }
         if let stopTime {
             if seconds > stopTime + 0.12 { reachedStop() }

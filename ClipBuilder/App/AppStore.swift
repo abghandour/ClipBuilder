@@ -1996,7 +1996,7 @@ final class AppStore {
         let localHistory = snapshot.historyScenes.filter(\.isLocal)
         if historyScenes != localHistory { historyScenes = localHistory }
         if referencedScenes != snapshot.referencedScenes { referencedScenes = snapshot.referencedScenes }
-        sceneReferences = snapshot.sceneReferences
+        if sceneReferences != snapshot.sceneReferences { sceneReferences = snapshot.sceneReferences }
         // Published Library lists can refresh while an open script retains its
         // fixed document baseline. Only the latest ordinary hydration is queued.
         let paths = Set(snapshot.videos.filter { $0.driveFileID != nil }.compactMap(\.path))
@@ -2005,7 +2005,7 @@ final class AppStore {
             if self.builder.driveBackedPaths != paths { self.builder.updateDriveBackedPaths(paths) }
             self.builder.updateScenes(snapshot.scenes, referencedScenes: snapshot.referencedScenes)
         }
-        analysisPasses = snapshot.analysisPasses
+        if analysisPasses != snapshot.analysisPasses { analysisPasses = snapshot.analysisPasses }
         let runsChanged = analysisRuns != snapshot.analysisRuns
         if runsChanged { analysisRuns = snapshot.analysisRuns }
         // The first facts of a profile or project are not a change from the

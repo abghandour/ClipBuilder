@@ -85,7 +85,8 @@ Step, request capture.
   - Each call stats every video and generated video. `fetchScenes(.active)` triggers it twice.
   - Cheap on local APFS (about 0.5 s for a 200-video batch). Slow on network or sleeping drives.
   - Fix: refresh once per snapshot or explicit scan. Check the callers that read `sourceAvailable`.
-- [ ] **S5: Every analyze ends with a 4 fps face-track scan of the whole file.**
+- [x] **S5: Every analyze ends with a 4 fps face-track scan of the whole file.**
+  - Done 2027-01-01: the up-front call is gone; whoever needs the faces measures them on demand.
   - Only `ExpressPodcastRenderer` uses it, and that renderer already measures by range on demand.
   - Fix: drop the up-front call, or run it only for podcast types.
   - Cached once per file.

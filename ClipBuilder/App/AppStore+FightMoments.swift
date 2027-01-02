@@ -7,7 +7,7 @@ import Synchronization
 /// Express › Footage › Fight metrics. See docs/Fight-Moments-Plan.md.
 extension AppStore {
     func isFindingFightMoments(videoID: Int64) -> Bool {
-        jobs.running.contains { $0.kind == .fightMoments && $0.subjectID == String(videoID) }
+        jobs.active.contains { $0.kind == .fightMoments && $0.subjectID == String(videoID) }
     }
 
     /// Reads the video's saved moments into `fightMoments`.

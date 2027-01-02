@@ -36,7 +36,7 @@ struct ReelModelsLearnedSection: View {
     /// Eligibility hashes the model artifact, so it is computed once per reload, off the main thread.
     @State private var eligibility: [ReelModelItem: ReelModelStore.Eligibility] = [:]
     @State private var available: [LearnedModelArtifact] = []
-    private var busy: Bool { store.jobs.running.contains { $0.kind == .evaluateReelModel } }
+    private var busy: Bool { store.jobs.active.contains { $0.kind == .evaluateReelModel } }
     private var status: String {
         store.jobs.latest(.evaluateReelModel)?.statusLine ?? ""
     }

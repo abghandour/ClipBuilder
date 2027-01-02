@@ -224,7 +224,31 @@ nonisolated struct AppJob: Identifiable, Equatable, Sendable {
 /// Owns work and its results independently of the view that requested it.
 @MainActor @Observable
 final class AppJobs {
-    private(set) var items: [AppJob] = []
+    private(set) var items: [AppJob] = [] {
+        didSet {
+            let now = items.filter { $0.status == .running }.map(Active.init)
+            if active != now { active = now }
+        }
+    }
+    /// Which jobs run, without their progress. For the many views that only
+    /// ask whether something is running: `items` changes with every progress
+    /// step and log line, and would redraw them all each time.
+    private(set) var active: [Active] = []
+    struct Active: Equatable, Identifiable, Sendable {
+        let id: UUID
+        let kind: AppJobKind
+        let projectID: Int64?
+        let subjectID: String?
+        let profileGeneration: Int
+
+        init(_ job: AppJob) {
+            id = job.id
+            kind = job.kind
+            projectID = job.projectID
+            subjectID = job.subjectID
+            profileGeneration = job.profileGeneration
+        }
+    }
     private var activeReviewID: UUID?
     private var activeReviewSnapshot: AppJob?
     private var reviewDismissalPending = false

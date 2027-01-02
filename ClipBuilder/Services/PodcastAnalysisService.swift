@@ -586,7 +586,7 @@ actor PodcastAnalysisService {
         guard commentary || alone || !voices.isEmpty, !speech.isEmpty, SpeakerEmbedder.isAvailable else { return nil }
         do {
             let audioURL = try await NormalizedAudioCache.shared.audio(source: video.url)
-            let windows = try SpeakerEmbedder.windows(audioURL: audioURL, speech: speech)
+            let windows = try await SpeakerMeasurements.embeddings(of: video.url, audioURL: audioURL, speech: speech)
             guard let outcome = SingleCameraVoices.resolve(windows: windows, speech: speech, candidates: candidates, library: voices,
                                                            people: roster.count, commentary: commentary, videoID: video.id) else {
                 log("Remembered voices: none recognized here")
@@ -622,7 +622,7 @@ actor PodcastAnalysisService {
         var kind = SpeakerTracker.FeatureKind.spectral
         if SpeakerEmbedder.isAvailable {
             do {
-                windows = try SpeakerEmbedder.windows(audioURL: audioURL, speech: speech)
+                windows = try await SpeakerMeasurements.embeddings(of: video.url, audioURL: audioURL, speech: speech)
                 if windows.isEmpty {
                     log("Voice embeddings: no speech range was long enough for a window — using spectral voice features")
                 } else {
@@ -641,7 +641,7 @@ actor PodcastAnalysisService {
             windows = try SpeakerFeatures.windows(audioURL: audioURL, speech: speech)
         }
         try Task.checkCancellation()
-        let activity = try await VisualSpeechActivity.measure(url: video.url, tiles: tiles, duration: video.duration, log: log)
+        let activity = try await SpeakerMeasurements.activity(of: video.url, tiles: tiles, duration: video.duration, log: log)
         try Task.checkCancellation()
         // Remembered voices live in the embedding model's space; spectral
         // averages cannot be compared with them.

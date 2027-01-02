@@ -21,7 +21,7 @@ extension AppStore {
     // MARK: Sources one-click
 
     func isMakingTalkingHead(videoID: Int64) -> Bool {
-        jobs.running.contains { $0.kind == .talkingHead && $0.subjectID == String(videoID) }
+        jobs.active.contains { $0.kind == .talkingHead && $0.subjectID == String(videoID) }
     }
 
     /// Sources' Make Talking Head. Without a transcript it transcribes.

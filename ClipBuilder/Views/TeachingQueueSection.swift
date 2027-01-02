@@ -9,7 +9,7 @@ struct TeachingQueueSection: View {
     @Environment(AppStore.self) private var store
     @State private var reviewing: GeneratedVideoRecord?
 
-    private var evaluating: Bool { store.jobs.running.contains { $0.kind == .evaluateReelModel } }
+    private var evaluating: Bool { store.jobs.active.contains { $0.kind == .evaluateReelModel } }
 
     var body: some View {
         GroupBox {

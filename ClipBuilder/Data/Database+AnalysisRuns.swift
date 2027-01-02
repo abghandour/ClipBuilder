@@ -9,6 +9,11 @@ nonisolated struct AnalysisRunReference: Sendable, Hashable {
     var label: String { "\(kind.rawValue): \(name)" }
 }
 
+nonisolated struct SceneReferenceSource: Hashable, Sendable {
+    var kind: AnalysisRunReference.Kind
+    var id: Int64
+}
+
 extension Database {
     func activeAnalysisRun(videoID: Int64) throws -> ActiveLayers.Resolution {
         let pin = try connection.query("SELECT active_run_key FROM videos WHERE id = ?", [.integer(videoID)])
@@ -25,24 +30,34 @@ extension Database {
     /// Read all projects: a batch can be referenced outside the current workspace.
     func fetchSceneReferences() throws -> [AnalysisRunReference] {
         var result: [AnalysisRunReference] = []
+        var parsed: [SceneReferenceSource: (json: String, ids: Set<Int64>)] = [:]
+        func sceneIDs(_ kind: AnalysisRunReference.Kind, _ id: Int64, _ json: String) -> Set<Int64> {
+            let source = SceneReferenceSource(kind: kind, id: id)
+            let known = parsedSceneReferences[source].flatMap { $0.json == json ? $0.ids : nil }
+            let ids = known ?? SceneReferences.ids(in: json)
+            parsed[source] = (json, ids)
+            return ids
+        }
         for row in try connection.query("""
             SELECT t.id, t.ordinal, t.plan_json, s.name FROM wizard_selection_takes t
             JOIN wizard_selections s ON s.id = t.selection_id
             """) {
             result.append(AnalysisRunReference(kind: .take, id: row["id"]?.intValue ?? 0,
                 name: "\(row["name"]?.stringValue ?? "Selection") · Take \(row["ordinal"]?.intValue ?? 0)",
-                sceneIDs: SceneReferences.ids(in: row["plan_json"]?.stringValue ?? "")))
+                sceneIDs: sceneIDs(.take, row["id"]?.intValue ?? 0, row["plan_json"]?.stringValue ?? "")))
         }
         for row in try connection.query("SELECT id, name, document_json FROM timelines") {
             result.append(AnalysisRunReference(kind: .builder, id: row["id"]?.intValue ?? 0,
                 name: row["name"]?.stringValue ?? "Timeline",
-                sceneIDs: SceneReferences.ids(in: row["document_json"]?.stringValue ?? "")))
+                sceneIDs: sceneIDs(.builder, row["id"]?.intValue ?? 0, row["document_json"]?.stringValue ?? "")))
         }
         for row in try connection.query("SELECT id, path, timeline_json FROM generated_videos") {
             result.append(AnalysisRunReference(kind: .generated, id: row["id"]?.intValue ?? 0,
                 name: URL(fileURLWithPath: row["path"]?.stringValue ?? "Output").lastPathComponent,
-                sceneIDs: SceneReferences.ids(in: row["timeline_json"]?.stringValue ?? "")))
+                sceneIDs: sceneIDs(.generated, row["id"]?.intValue ?? 0, row["timeline_json"]?.stringValue ?? "")))
         }
+        // Rows deleted since are forgotten with the old table.
+        parsedSceneReferences = parsed
         return result
     }
 

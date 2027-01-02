@@ -136,9 +136,23 @@ nonisolated enum LipSync {
         struct Limits: Decodable, Equatable, Sendable {
             var maxOutputDurationSeconds: Double?
             var maxFileSizeBytes: Double?
+            /// Generations the plan runs at once; one more is answered 429.
+            var concurrency: Double?
         }
+        struct ActiveJobs: Decodable, Equatable, Sendable { var generations: Double? }
         var plan: Plan?
         var limits: Limits?
+        var activeJobs: ActiveJobs?
+
+        /// Each clip is also cut, uploaded and joined on this Mac.
+        static let mostAtOnce = 4
+
+        /// How many clips to make side by side: what the plan has free now,
+        /// and one at a time when it does not say.
+        var clipsAtOnce: Int {
+            guard let allowed = limits?.concurrency, allowed.isFinite else { return 1 }
+            return Int(min(Double(Self.mostAtOnce), max(1, allowed - max(0, activeJobs?.generations ?? 0))))
+        }
 
         /// "Creator plan, videos up to 5 minutes".
         var summary: String {

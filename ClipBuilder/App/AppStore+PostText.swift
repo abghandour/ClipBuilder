@@ -5,7 +5,7 @@ import Foundation
 extension AppStore {
     /// True while this video's post text is being written.
     func isWritingPostText(for video: GeneratedVideoRecord) -> Bool {
-        jobs.running.contains { $0.kind == .postText && $0.subjectID == String(video.id) }
+        jobs.active.contains { $0.kind == .postText && $0.subjectID == String(video.id) }
     }
 
     /// The live record for a video a sheet captured earlier.

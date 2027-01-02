@@ -48,7 +48,7 @@ struct CriticBriefControls: View {
     private var refreshButton: some View {
         Button("Refresh Critic Brief") { store.startCriticBriefRefresh() }
             .lineLimit(1).fixedSize()
-            .disabled(store.database == nil || store.jobs.running.contains {
+            .disabled(store.database == nil || store.jobs.active.contains {
                 $0.kind == .criticBrief && $0.subjectID == store.activeProfile.profileName
             })
     }

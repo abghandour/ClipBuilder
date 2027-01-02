@@ -41,7 +41,7 @@ struct WordTimingSettingsRows: View {
     @State private var confirmingRemoval = false
     @State private var failure = ""
 
-    private var installing: Bool { store.jobs.running.contains { $0.kind == .wordTimingModel } }
+    private var installing: Bool { store.jobs.active.contains { $0.kind == .wordTimingModel } }
 
     var body: some View {
         @Bindable var store = store

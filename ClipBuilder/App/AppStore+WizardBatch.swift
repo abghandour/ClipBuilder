@@ -339,13 +339,13 @@ extension AppStore {
     /// True while an Open in Editor job is building timelines for this project.
     func isOpeningWizardInEditor(projectID: Int64?) -> Bool {
         guard let projectID else { return false }
-        return jobs.running.contains { $0.kind == .openInEditor && $0.projectID == projectID }
+        return jobs.active.contains { $0.kind == .openInEditor && $0.projectID == projectID }
     }
 
     /// True while a rough cut is rendering for this project.
     func isRoughCutRunning(projectID: Int64?) -> Bool {
         guard let projectID else { return false }
-        return jobs.running.contains { $0.kind == .roughCut && $0.projectID == projectID }
+        return jobs.active.contains { $0.kind == .roughCut && $0.projectID == projectID }
     }
 
     /// True while either Builder-bound batch job (Open in Editor, Rough cut)
@@ -629,7 +629,7 @@ extension AppStore {
     /// True while a review-only dub is being prepared for this project.
     func isPreparingDubReview(projectID: Int64?) -> Bool {
         guard let projectID else { return false }
-        return jobs.running.contains { $0.kind == .dub && $0.subjectID == "wizard-dub-review-\(projectID)" }
+        return jobs.active.contains { $0.kind == .dub && $0.subjectID == "wizard-dub-review-\(projectID)" }
     }
 
     /// Review dub, without Generate: the batch's shared preparation, then the

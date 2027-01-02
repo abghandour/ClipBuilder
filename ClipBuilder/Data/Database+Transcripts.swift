@@ -435,12 +435,12 @@ extension Database {
         try connection.transaction {
             // What was marked right or suggested on the re-cut rows stays on
             // the same words of the rows coming back.
-            let marked = try fetchTranscripts(videoID: videoID, transcriptionKey: key)
-                .filter { !$0.isTranslation }.flatMap { $0.words ?? [] }
+            let marked = TranscriptWordRules.recutMarks(try fetchTranscripts(videoID: videoID, transcriptionKey: key)
+                .filter { !$0.isTranslation }.flatMap { $0.words ?? [] })
             try connection.execute("DELETE FROM transcripts WHERE video_id = ? AND is_translation = 0 AND transcription_key IS ?", [.integer(videoID), rows.first?.transcriptionKey.map(SQLValue.text) ?? .null])
             for var row in rows {
                 if !marked.isEmpty, let words = row.words {
-                    let carried = TranscriptWordRules.carryingMarks(fromRecut: marked, onto: words)
+                    let carried = TranscriptWordRules.carryingMarks(from: marked, onto: words)
                     if carried != words { row.wordsJSON = String(decoding: try JSONEncoder().encode(carried), as: UTF8.self) }
                 }
                 try connection.execute("""

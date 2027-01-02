@@ -87,8 +87,9 @@ enum BugReporting {
             under: SettingsStore.dataDirectory.appendingPathComponent("logs", isDirectory: true))
         MainThreadWatchdog.shared.start(directory: directory) { stall in
             let seconds = String(format: "%.2f", stall.duration)
-            let sample = stall.sampleFile.map { " — sample: \($0.lastPathComponent)" }
-                ?? (stall.duration >= 1 ? " — no sample captured" : "")
+            let sample = (stall.stacksFile.map { " — stacks: \($0.lastPathComponent)" } ?? "")
+                + (stall.sampleFile.map { " — sample: \($0.lastPathComponent)" }
+                    ?? (stall.duration >= 1 ? " — no sample captured" : ""))
             BugReporter.log("hang", "Main thread stalled \(seconds) s\(sample)")
             Logger(subsystem: "com.mokotti-solutions.clipbuilder", category: "watchdog")
                 .error("Main thread stalled \(seconds, privacy: .public) s\(sample, privacy: .public)")

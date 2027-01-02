@@ -7,7 +7,7 @@ import Synchronization
 /// keeps. See docs/Technique-Analysis-Plan.md.
 extension AppStore {
     func isAnalyzingTechnique(videoID: Int64) -> Bool {
-        jobs.running.contains { $0.kind == .techniqueAnalysis && $0.subjectID == String(videoID) }
+        jobs.active.contains { $0.kind == .techniqueAnalysis && $0.subjectID == String(videoID) }
     }
 
     /// The calls a run would make before any moment is found; 0 when there

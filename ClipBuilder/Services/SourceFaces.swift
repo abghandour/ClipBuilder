@@ -5,8 +5,8 @@ import Vision
 
 /// The faces seen in a source video over time (docs/Text-Avoidance-Plan.md),
 /// on the source's own clock and picture: each face is its Vision box as
-/// fractions of the displayed frame, top-left origin, unpadded. Measured in
-/// analysis and, for any stretch still missing, when a render needs it.
+/// fractions of the displayed frame, top-left origin, unpadded. A render
+/// measures the stretches it shows, and they are kept for the next one.
 nonisolated struct SourceFaceTrack: Codable, Sendable, Equatable {
     /// Raise when the measurement changes: older tracks are measured again.
     static let version = 1

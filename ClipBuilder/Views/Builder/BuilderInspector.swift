@@ -473,12 +473,7 @@ struct ClipInspector: View {
                     if !clip.isCutaway, clip.hold != true {
                         StrikeFreezeControls(clip: clip)
                             .id(clip.uid)
-                        Button { onDrawing(clip) } label: {
-                            Label("Draw on pause", systemImage: "pencil.tip")
-                                .lineLimit(1).fixedSize()
-                        }
-                        .disabled(drawingUnavailableReason != nil)
-                        .help(drawingUnavailableReason ?? "Pause at the playhead and draw on the held frame. Save inserts the pause; Cancel leaves the clip unchanged.")
+                        DrawOnPauseButton(clip: clip) { onDrawing(clip) }
                     }
                 }
             }
@@ -657,12 +652,6 @@ struct ClipInspector: View {
         }
     }
 
-    private var drawingUnavailableReason: String? {
-        let model = store.builder
-        guard model.sourceURL(for: clip) != nil else { return "The clip's source file is unavailable." }
-        return TelestrationHoldRules.insertionReason(in: model.drawingSource(clip), at: model.playhead)
-    }
-
     @ViewBuilder
     private var drawingButtons: some View {
         Button { onDrawing(clip) } label: {
@@ -752,7 +741,7 @@ struct ImageInspector: View {
                     store.trackImageOverlay(item.uid, builder: store.builder)
                 }
                 .lineLimit(1).fixedSize()
-                .disabled(store.jobs.running.contains { $0.kind == .trackImage && $0.subjectID == item.uid.uuidString })
+                .disabled(store.jobs.active.contains { $0.kind == .trackImage && $0.subjectID == item.uid.uuidString })
             }
 
             Picker("Enter", selection: itemBinding.transIn) {
@@ -1033,14 +1022,65 @@ struct CropBlockInspector: View {
                 }
             }
 
-            Button("Split at Playhead") { model.splitCropBlock() }
-                .controlSize(.small)
-                .disabled(!(model.playhead > block.startTime + 0.499 && model.playhead < block.endTime - 0.499))
+            SplitCropBlockButton(block: block)
             Button("Delete Crop Block", role: .destructive) { model.removeCropBlock(block.uid) }
                 .controlSize(.small)
                 .disabled(block.layout.isFullScreen)
         }
         .padding(Theme.spaceM)
+    }
+}
+
+// The three views below read the playhead on their own, like
+// `SplitClipButton`: playback moves it 30 times a second, and read in the
+// inspector itself it would redraw every row each time.
+
+private struct DrawOnPauseButton: View {
+    @Environment(AppStore.self) private var store
+    let clip: TimelineClip
+    let action: () -> Void
+
+    private var unavailableReason: String? {
+        let model = store.builder
+        guard model.sourceURL(for: clip) != nil else { return "The clip's source file is unavailable." }
+        return TelestrationHoldRules.insertionReason(in: model.drawingSource(clip), at: model.playhead)
+    }
+
+    var body: some View {
+        let reason = unavailableReason
+        Button(action: action) {
+            Label("Draw on pause", systemImage: "pencil.tip")
+                .lineLimit(1).fixedSize()
+        }
+        .disabled(reason != nil)
+        .help(reason ?? "Pause at the playhead and draw on the held frame. Save inserts the pause; Cancel leaves the clip unchanged.")
+    }
+}
+
+private struct SplitCropBlockButton: View {
+    @Environment(AppStore.self) private var store
+    let block: CropBlockItem
+
+    var body: some View {
+        let model = store.builder
+        Button("Split at Playhead") { model.splitCropBlock() }
+            .controlSize(.small)
+            .disabled(!(model.playhead > block.startTime + 0.499 && model.playhead < block.endTime - 0.499))
+    }
+}
+
+/// The clip's frame under the area shape: the one at the playhead while it
+/// is inside the clip, else its first.
+private struct AreaWindowStill: View {
+    @Environment(AppStore.self) private var store
+    let clip: TimelineClip
+    let url: URL
+
+    var body: some View {
+        let model = store.builder
+        let time = model.playhead >= clip.startTime && model.playhead < clip.startTime + clip.duration
+            ? model.sourceTime(for: clip, atTimeline: model.playhead) : (clip.sourceStart ?? 0)
+        VideoThumbnail(url: url, time: time, cornerRadius: 4)
     }
 }
 
@@ -1075,15 +1115,13 @@ struct AreaWindowEditor: View {
 
     var body: some View {
         let model = store.builder
-        let time = model.playhead >= clip.startTime && model.playhead < clip.startTime + clip.duration
-            ? model.sourceTime(for: clip, atTimeline: model.playhead) : (clip.sourceStart ?? 0)
         let size = sourceSize
         VStack(alignment: .leading, spacing: Theme.spaceXS) {
             if let url = model.sourceURL(for: clip) {
                 GeometryReader { geo in
                     let fitted = geo.size
                     ZStack(alignment: .topLeading) {
-                        VideoThumbnail(url: url, time: time, cornerRadius: 4)
+                        AreaWindowStill(clip: clip, url: url)
                             .frame(width: fitted.width, height: fitted.height)
                         // Dim everything the area will not show: the frame
                         // minus the window shape, filled even-odd.

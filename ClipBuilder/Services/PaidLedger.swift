@@ -164,9 +164,10 @@ nonisolated struct PaidLimits: Codable, Equatable, Sendable {
 
     /// Called before every purchase. Past the limit the person is asked once
     /// a month; Stop ends the job with nothing bought.
-    static func check(_ service: PaidLedger.Service, adding amount: Double, now: Date = Date()) async throws {
+    /// `entries` are the ones `amount` was added up beside; nil reads them now.
+    static func check(_ service: PaidLedger.Service, adding amount: Double, entries: [PaidLedger.Entry]? = nil, now: Date = Date()) async throws {
         guard let limits = saved() else { return }
-        let month = PaidLedger.month(PaidLedger.current.all(), of: now)
+        let month = PaidLedger.month(entries ?? PaidLedger.current.all(), of: now)
         guard limits.isOver(month, service: service, adding: amount) else { return }
         let kind = PaidAgain.Kind.overLimit(service: service, limit: limits.label(service),
                                             month: now.formatted(.dateTime.month(.wide).year()))

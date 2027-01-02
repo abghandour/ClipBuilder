@@ -139,7 +139,7 @@ struct LanguageReadinessFixes: View {
             if missing.contains(where: \.installable) {
                 Button("Install") { willStart(); store.installLanguageAssets() }
                     .disabled(store.languageTranslationInstall?.current != nil
-                              || store.jobs.running.contains { $0.kind == .languageAssets })
+                              || store.jobs.active.contains { $0.kind == .languageAssets })
                     .help("Download what this Mac needs for these languages")
             }
             if missing.contains(where: { $0.kind == .dubVoice && $0.dubEngine == .elevenLabs }) {
