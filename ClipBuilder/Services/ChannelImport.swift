@@ -90,23 +90,36 @@ nonisolated enum ChannelImport {
     static func copyLibrary(from source: URL, to target: URL, withFiles: Bool = true) throws {
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
+        // Whole before anything goes: a source that cannot be read leaves `target` as it was.
+        let incoming = target.appendingPathExtension("incoming")
+        try? FileManager.default.removeItem(at: incoming)
+        do {
+            try LibraryCopies.requireLibrary(source)
+            let connection = try SQLiteConnection(path: source.path)
+            try connection.execute("PRAGMA busy_timeout=5000")
+            let quoted = incoming.path.replacingOccurrences(of: "'", with: "''")
+            try connection.execute("VACUUM INTO '\(quoted)'")
+        } catch {
+            try? FileManager.default.removeItem(at: incoming)
+            throw error
+        }
         for suffix in ["", "-wal", "-shm"] {
             let stale = URL(fileURLWithPath: target.path + suffix)
             if FileManager.default.fileExists(atPath: stale.path) { try FileManager.default.removeItem(at: stale) }
         }
-        let connection = try SQLiteConnection(path: source.path)
-        let quoted = target.path.replacingOccurrences(of: "'", with: "''")
-        try connection.execute("VACUUM INTO '\(quoted)'")
+        try FileManager.default.moveItem(at: incoming, to: target)
         guard withFiles else { return }
         let from = LibraryFiles.folder(database: source), to = LibraryFiles.folder(database: target), files = FileManager.default
         for path in files.enumerator(atPath: from.path)?.compactMap({ $0 as? String }) ?? [] {
             let file = from.appendingPathComponent(path), copy = to.appendingPathComponent(path)
             var isFolder: ObjCBool = false
             guard files.fileExists(atPath: file.path, isDirectory: &isFolder), !isFolder.boolValue else { continue }
-            if file.pathExtension == "json" { try? files.removeItem(at: copy) }
+            // Not those deeper down: a model's belong to the model beside them.
+            if file.pathExtension == "json", !path.contains("/") { try? files.removeItem(at: copy) }
             guard !files.fileExists(atPath: copy.path) else { continue }
             try files.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try files.copyItem(at: file, to: copy)
+            // The other app can be open, and have thrown the file away since.
+            do { try files.copyItem(at: file, to: copy) } catch where !files.fileExists(atPath: file.path) { continue }
         }
         // What it still reads from the files all libraries shared: the new
         // file is younger than those, so it would never take them over.
@@ -116,6 +129,106 @@ nonisolated enum ChannelImport {
             try? files.removeItem(at: copy)
             try files.createDirectory(at: to, withIntermediateDirectories: true)
             try files.copyItem(at: shared, to: copy)
+        }
+    }
+
+    /// A line's voice as one library has it, to tell whether two libraries
+    /// mean the same sound: both name its file after the line.
+    struct Voice {
+        var file: String
+        var text: String
+        var alignment: DubTakeAlignment?
+        var updated: String
+
+        func sounds(like other: Voice) -> Bool { text == other.text && alignment == other.alignment }
+
+        /// `comingBack`: only those `Database.takeInPaidVoices` can read, by way of their video.
+        static func all(in library: URL, comingBack: Bool = false) throws -> [String: Voice] {
+            let connection = try SQLiteConnection(path: library.path)
+            try connection.execute("PRAGMA busy_timeout=5000")
+            guard try connection.columnNames(of: "dub_takes").contains("updated_at") else { return [:] }
+            let video = comingBack ? " JOIN videos v ON v.id = t.video_id WHERE v.hash IS NOT NULL" : ""
+            return try connection.query("SELECT t.id, t.audio_file, t.text, t.alignment_json, t.updated_at FROM dub_takes t\(video)").reduce(into: [:]) { voices, row in
+                guard let id = row["id"]?.stringValue, let file = row["audio_file"]?.stringValue,
+                      !file.isEmpty, file == URL(fileURLWithPath: file).lastPathComponent else { return }
+                voices[id] = Voice(file: file, text: row["text"]?.stringValue ?? "",
+                                   alignment: row["alignment_json"]?.stringValue.flatMap { try? JSONDecoder().decode(DubTakeAlignment.self, from: Data($0.utf8)) },
+                                   updated: row["updated_at"]?.stringValue ?? "")
+            }
+        }
+    }
+
+    /// `copyLibrary` over a library whose newer voices come back afterwards
+    /// (`Database.takeInPaidVoices`, from `before`): each line ends up with
+    /// the sound of the row that stays, or with none, to be fetched again.
+    /// A sound that gives way is moved beside `before`, never deleted: a
+    /// damaged or newer library could not keep it as a version.
+    /// All or nothing: when it throws, `target` and its sounds are as they were.
+    static func replaceLibrary(_ target: URL, with source: URL, before: URL) throws {
+        let files = FileManager.default, parts = ["", "-wal", "-shm"], own = LibraryFiles.folder(database: target)
+        let old = target.deletingLastPathComponent().appendingPathComponent(".replaced-" + UUID().uuidString, isDirectory: true)
+        let folder = old.appendingPathComponent("files", isDirectory: true)
+        var isSpare = true
+        defer { if isSpare { try? files.removeItem(at: old) } }
+        try files.createDirectory(at: old, withIntermediateDirectories: true)
+        for part in parts where files.fileExists(atPath: target.path + part) {
+            try files.copyItem(atPath: target.path + part, toPath: old.appendingPathComponent("library" + part).path)
+        }
+        // Clones on APFS: no time and no space.
+        if files.fileExists(atPath: own.path) { try files.copyItem(at: own, to: folder) }
+        do {
+            try replace(target, with: source, before: before)
+        } catch {
+            do {
+                for part in parts {
+                    let kept = old.appendingPathComponent("library" + part).path
+                    if files.fileExists(atPath: target.path + part) { try files.removeItem(atPath: target.path + part) }
+                    if files.fileExists(atPath: kept) { try files.moveItem(atPath: kept, toPath: target.path + part) }
+                }
+                if files.fileExists(atPath: own.path) { try files.moveItem(at: own, to: old.appendingPathComponent("stopped")) }
+                if files.fileExists(atPath: folder.path) { try files.moveItem(at: folder, to: own) }
+            } catch let putBack {
+                // What is not back in its place is still in `old`.
+                isSpare = false
+                throw ScriptError.invalid("\(error.localizedDescription) The library could not be put back either (\(putBack.localizedDescription)). "
+                    + "What is missing from it is in \(old.path).")
+            }
+            throw error
+        }
+    }
+
+    private static func replace(_ target: URL, with source: URL, before: URL) throws {
+        let files = FileManager.default
+        let folder = LibraryFiles.folder(database: target).appendingPathComponent("dub-takes", isDirectory: true)
+        let origin = LibraryFiles.folder(database: source).appendingPathComponent("dub-takes", isDirectory: true)
+        let had = Set((try? files.contentsOfDirectory(atPath: folder.path)) ?? [])
+        let aside = before.deletingLastPathComponent().appendingPathComponent("dub-takes", isDirectory: true)
+        // A library too damaged to read gives no rows back either.
+        let mine = (try? Voice.all(in: before, comingBack: true)) ?? [:]
+        try copyLibrary(from: source, to: target)
+        let now = try Voice.all(in: target), named = Set(now.values.map(\.file))
+        // A leftover of the other library is not the sound of a line only this one has.
+        for (id, own) in mine where now[id] == nil && !had.contains(own.file) && !named.contains(own.file) {
+            try? files.removeItem(at: folder.appendingPathComponent(own.file))
+        }
+        for (id, theirs) in now {
+            let sound = folder.appendingPathComponent(theirs.file), copied = origin.appendingPathComponent(theirs.file)
+            if let own = mine[id], own.file == theirs.file {
+                guard !own.sounds(like: theirs) else { continue }
+                if own.updated >= theirs.updated {
+                    // This row comes back; the sound just copied is not its own.
+                    if !had.contains(own.file) { try? files.removeItem(at: sound) }
+                    continue
+                }
+            }
+            // Without a row of this library, nothing says what its sound speaks.
+            guard had.contains(theirs.file), !files.contentsEqual(atPath: sound.path, andPath: copied.path) else { continue }
+            try files.createDirectory(at: aside, withIntermediateDirectories: true)
+            var place = aside.appendingPathComponent(theirs.file)
+            if files.fileExists(atPath: place.path) { place = aside.appendingPathComponent(UUID().uuidString + " " + theirs.file) }
+            try files.moveItem(at: sound, to: place)
+            // Without it the line has no sound, and it is fetched again.
+            try? files.copyItem(at: copied, to: sound)
         }
     }
 

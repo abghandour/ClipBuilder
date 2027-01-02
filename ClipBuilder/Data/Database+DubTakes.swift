@@ -100,6 +100,21 @@ extension Database {
         return copy.lastPathComponent
     }
 
+    /// Before `other` takes this library's place: the voices of lines it has
+    /// newer words for are kept as versions, since their files are replaced.
+    func keepVoicesReplaced(by other: URL) throws {
+        let theirs = try ChannelImport.Voice.all(in: other)
+        guard !theirs.isEmpty else { return }
+        for take in try connection.query("SELECT * FROM dub_takes") {
+            let own = Self.dubTake(take)
+            guard let new = theirs[own.id], new.file == own.audioFile, (take["updated_at"]?.stringValue ?? "") < new.updated,
+                  own.text != new.text || own.alignment != new.alignment,
+                  let size = (try? FileManager.default.attributesOfItem(atPath: dubTakesDirectory.appendingPathComponent(own.audioFile).path))?[.size] as? NSNumber,
+                  size.int64Value > 0 else { continue }
+            try keepDubTakeVersion(own)
+        }
+    }
+
     /// Forgets the voices kept for a take that was deleted, and returns their files.
     func deleteDubTakeVersions(takeID: String) throws -> [String] {
         let files = try connection.query("SELECT audio_file FROM dub_take_versions WHERE id = ?", [.text(takeID)])

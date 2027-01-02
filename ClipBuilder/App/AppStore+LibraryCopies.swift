@@ -61,7 +61,10 @@ extension AppStore {
         do {
             try await LibraryCopies.verify(copy)
             await flushForTermination()
-            let before = try await keepLibraryAsItIs(reason: "before going back", keeping: copy.url)
+            // Another profile can have been opened meanwhile.
+            guard activeProfile.profileName == name else { return }
+            let before = try await keepLibraryAsItIs(library, profile: profile, reason: "before going back", keeping: copy.url)
+            guard activeProfile.profileName == name else { return }
             // Work can have started while the copies were checked and made.
             guard workUsingLibrary.isEmpty else {
                 return presentError("Something started running meanwhile, so nothing was changed. Go back to the copy when it is done.")
@@ -73,38 +76,48 @@ extension AppStore {
                     if let index = self.profiles.firstIndex(where: { $0.profileName == name }) { self.profiles[index] = restored }
                 }
             }) else { return }
-            await takeInPaidVoices(from: before)
+            await takeInPaidVoices(from: before.database)
             await refreshLibraryCopies()
             presentNotice("Library is back", "\(name) is as it was on \(copy.date.formatted(date: .long, time: .shortened)). "
-                + "A copy of how it was a moment ago is in the same list."
+                + before.place(listed: "A copy of how it was a moment ago is in the same list.")
                 + (activeProfile.teamID == nil ? "" : " The next sync brings back what your team has changed since."))
         } catch {
             presentError("Could not go back to the copy", error)
         }
     }
 
-    /// A copy of the open library before its files are replaced: the database in it.
-    func keepLibraryAsItIs(reason: String, keeping: URL? = nil) async throws -> URL? {
-        let library = libraryURL, profile = ProfileStore.profileURL(name: activeProfile.profileName)
+    /// What a library was before its files were replaced.
+    struct KeptLibrary {
+        var database: URL
+        /// Too damaged for Library Copies: its files are kept in a folder instead.
+        var isDamaged = false
+
+        /// Where it is, for a notice; `listed` is the sentence for an ordinary copy.
+        func place(listed: String) -> String {
+            guard isDamaged else { return listed }
+            return "The library was damaged, so its files were kept as they were in \(database.deletingLastPathComponent().path)."
+        }
+    }
+
+    /// Keeps a library before its files are replaced. Named by the caller:
+    /// another profile can be open by the time this runs. Anything but damage
+    /// (a full disk, a busy file) is thrown, so nothing is replaced uncopied.
+    func keepLibraryAsItIs(_ library: URL, profile: URL, reason: String, keeping: URL? = nil) async throws -> KeptLibrary {
         do {
-            return try await LibraryCopies.make(library: library, profile: profile, settings: SettingsStore.settingsURL, reason: reason,
-                                                keeping: keeping)?.url.appendingPathComponent(LibraryCopies.libraryName)
-        } catch {
-            // Too damaged to copy properly: the files themselves are kept.
-            guard let folder = LibraryCopies.folder(for: library) else { throw error }
-            let kept = folder.appendingPathComponent("damaged " + UUID().uuidString, isDirectory: true)
-            try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: true)
-            for suffix in ["", "-wal", "-shm"] where FileManager.default.fileExists(atPath: library.path + suffix) {
-                try FileManager.default.copyItem(atPath: library.path + suffix,
-                                                 toPath: kept.appendingPathComponent(library.lastPathComponent + suffix).path)
+            guard let copy = try await LibraryCopies.make(library: library, profile: profile, settings: SettingsStore.settingsURL,
+                                                          reason: reason, keeping: keeping) else {
+                throw ScriptError.invalid("The library could not be copied first, so nothing was changed.")
             }
-            return kept.appendingPathComponent(library.lastPathComponent)
+            return KeptLibrary(database: copy.url.appendingPathComponent(LibraryCopies.libraryName))
+        } catch where LibraryCopies.isDamage(error) {
+            return KeptLibrary(database: try await LibraryCopies.keepDamaged(library: library, profile: profile, settings: SettingsStore.settingsURL),
+                               isDamaged: true)
         }
     }
 
     /// What was bought in the library just replaced is not bought again.
-    func takeInPaidVoices(from before: URL?) async {
-        guard let before, let database else { return }
+    func takeInPaidVoices(from before: URL) async {
+        guard let database else { return }
         do { try await database.takeInPaidVoices(from: before) } catch {
             ErrorLog.record("Library", "Could not keep the voices bought since: \(error.localizedDescription)")
         }

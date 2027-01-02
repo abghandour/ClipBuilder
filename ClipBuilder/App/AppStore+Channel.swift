@@ -58,18 +58,32 @@ extension AppStore {
             defer { isCopyingLibrary = false; closingLibrary = nil }
             await flushForTermination()
             do {
-                let before = try await keepLibraryAsItIs(reason: "before replacing")
+                // Another profile can have been opened meanwhile.
+                guard activeProfile.profileName == name else { return }
+                let library = SettingsStore.databaseURL(profileName: name, channel: .beta)
+                let open = database
+                // One that is damaged, or too new for this app to open, replaces nothing.
+                try await LibraryCopies.verify(library: source)
+                guard activeProfile.profileName == name else { return }
+                // Lines the stable app voiced again since bring their own sound.
+                do { try await open?.keepVoicesReplaced(by: source) } catch where LibraryCopies.isDamage(error) {
+                    ErrorLog.record("Library", "Could not keep the voices about to be replaced: \(error.localizedDescription)")
+                }
+                guard activeProfile.profileName == name else { return }
+                let before = try await keepLibraryAsItIs(library, profile: ProfileStore.profileURL(name: name), reason: "before replacing")
+                guard activeProfile.profileName == name else { return }
                 // Work can have started while the copy was made.
                 guard workUsingLibrary.isEmpty else {
                     return presentError("Something started running meanwhile, so nothing was changed. Replace the library when it is done.")
                 }
                 let replaced = try await reopenLibrary(of: name) {
-                    try ChannelImport.copyLibrary(from: source, to: SettingsStore.databaseURL(profileName: name, channel: .beta))
+                    try ChannelImport.replaceLibrary(library, with: source, before: before.database)
                 }
                 guard replaced else { return }
-                await takeInPaidVoices(from: before)
+                await takeInPaidVoices(from: before.database)
                 await refreshLibraryCopies()
-                presentNotice("Library replaced", "\(name) now matches the Clip Builder library. A copy of how it was is in Settings › General › Library Copies.")
+                presentNotice("Library replaced", "\(name) now matches the Clip Builder library. "
+                    + before.place(listed: "A copy of how it was is in Settings › General › Library Copies."))
             } catch {
                 presentError("Could not copy the \(name) library from Clip Builder", error)
             }

@@ -74,9 +74,23 @@ nonisolated enum LibraryCopies {
         }
     }
 
+    /// SQLite makes an empty library of a path that has none.
+    static func requireLibrary(_ library: URL) throws {
+        let missing = ScriptError.invalid("There is no library at \(library.path).")
+        guard FileManager.default.fileExists(atPath: library.path) else { throw missing }
+        guard try reading(library).query("SELECT 1 FROM sqlite_master LIMIT 1").first != nil else { throw missing }
+    }
+
+    /// The other app can be writing to it.
+    private static func reading(_ library: URL) throws -> SQLiteConnection {
+        let connection = try SQLiteConnection(path: library.path)
+        try connection.execute("PRAGMA busy_timeout=5000")
+        return connection
+    }
+
     /// "ok", or what SQLite found wrong.
     static func check(_ library: URL) throws {
-        let found = try SQLiteConnection(path: library.path).query("PRAGMA quick_check(1)").first?.values.first?.stringValue ?? "no answer"
+        let found = try reading(library).query("PRAGMA quick_check(1)").first?.values.first?.stringValue ?? "no answer"
         guard found == "ok" else { throw Damaged(found: found) }
     }
 
@@ -117,6 +131,37 @@ nonisolated enum LibraryCopies {
         return Copy(url: final, date: now, bytes: size(of: final), reason: reason)
     }
 
+    static func isDamage(_ error: Error) -> Bool {
+        error is Damaged || (error as? SQLiteError)?.isCorruption == true
+    }
+
+    /// A library too damaged for `make`: its files as they are, beside the
+    /// copies but never listed as one. Returns the database among them.
+    @concurrent
+    static func keepDamaged(library: URL, profile: URL?, settings: URL?) async throws -> URL {
+        guard let folder = folder(for: library) else { throw ScriptError.invalid("There is no place for a copy of this library.") }
+        let files = FileManager.default
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let parts = ["", "-wal", "-shm"].map { URL(fileURLWithPath: library.path + $0) }.filter { files.fileExists(atPath: $0.path) }
+        let needed = try parts.reduce(Int64(0)) { $0 + ((try files.attributesOfItem(atPath: $1.path)[.size] as? NSNumber)?.int64Value ?? 0) }
+        let free = (try files.attributesOfFileSystem(forPath: folder.path)[.systemFreeSize] as? NSNumber)?.int64Value ?? .max
+        guard free > needed else { throw ScriptError.invalid("There is not enough free space on this Mac for a library copy.") }
+        let kept = folder.appendingPathComponent("damaged " + UUID().uuidString, isDirectory: true)
+        do {
+            try files.createDirectory(at: kept, withIntermediateDirectories: true)
+            for part in parts { try files.copyItem(at: part, to: kept.appendingPathComponent(part.lastPathComponent)) }
+            if let profile, files.fileExists(atPath: profile.path) { try files.copyItem(at: profile, to: kept.appendingPathComponent(profileName)) }
+            if let settings, files.fileExists(atPath: settings.path) { try files.copyItem(at: settings, to: kept.appendingPathComponent(settingsName)) }
+            let own = ownFiles(LibraryFiles.folder(database: library)), target = kept.appendingPathComponent(filesName, isDirectory: true)
+            if !own.isEmpty { try files.createDirectory(at: target, withIntermediateDirectories: true) }
+            for file in own { try files.copyItem(at: file, to: target.appendingPathComponent(file.lastPathComponent)) }
+        } catch {
+            try? files.removeItem(at: kept)
+            throw error
+        }
+        return kept.appendingPathComponent(library.lastPathComponent)
+    }
+
     private static func ownFiles(_ folder: URL) -> [URL] {
         ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "json" }
     }
@@ -124,9 +169,14 @@ nonisolated enum LibraryCopies {
     /// Whether this app can open the copy, told before anything is replaced.
     @concurrent
     static func verify(_ copy: Copy) async throws {
-        let library = copy.url.appendingPathComponent(libraryName)
+        try await verify(library: copy.url.appendingPathComponent(libraryName))
+    }
+
+    @concurrent
+    static func verify(library: URL) async throws {
+        try requireLibrary(library)
         try check(library)
-        let stamped = try SQLiteConnection(path: library.path).query("PRAGMA user_version").first?.values.first?.intValue ?? 0
+        let stamped = try reading(library).query("PRAGMA user_version").first?.values.first?.intValue ?? 0
         guard stamped <= Database.schemaVersion else { throw Database.NewerLibrary(stamped: stamped, supported: Database.schemaVersion) }
     }
 
@@ -162,6 +212,7 @@ extension Database {
     /// and only these rows say so. Without them they would be bought again.
     /// A line voiced again since has the newer sound under the same file
     /// name, so its row comes along too; the earlier voice is a version.
+    /// The other library may number its videos differently: the file's hash tells them apart.
     func takeInPaidVoices(from other: URL) throws {
         try connection.execute("ATTACH DATABASE ? AS later", [.text(other.path)])
         defer { try? connection.execute("DETACH DATABASE later") }
@@ -171,14 +222,14 @@ extension Database {
             }
             let there = Set(try columns("later")), shared = try columns("main").filter(there.contains)
             guard !shared.isEmpty else { continue }
-            let list = shared.joined(separator: ", "), taken = shared.map { "t." + $0 }.joined(separator: ", ")
+            let list = shared.joined(separator: ", "), taken = shared.map { $0 == "video_id" ? "own.id" : "t." + $0 }.joined(separator: ", ")
             // A row keeps its sync id for good, and a newer voice stays.
             let replaced = shared.filter { $0 != "id" && $0 != "sync_id" }.map { "\($0) = excluded.\($0)" }.joined(separator: ", ")
             let newer = shared.contains("updated_at") ? " WHERE excluded.updated_at >= dub_takes.updated_at" : ""
             let conflict = table == "dub_takes" ? "ON CONFLICT(id) DO UPDATE SET \(replaced)\(newer) ON CONFLICT DO NOTHING" : "ON CONFLICT DO NOTHING"
             try connection.execute("""
                 INSERT INTO main.\(table) (\(list)) SELECT \(taken) FROM later.\(table) t
-                JOIN later.videos v ON v.id = t.video_id JOIN main.videos own ON own.id = v.id AND own.hash = v.hash
+                JOIN later.videos v ON v.id = t.video_id JOIN main.videos own ON own.hash = v.hash
                 WHERE true \(conflict)
                 """)
         }

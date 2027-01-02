@@ -16,6 +16,13 @@ nonisolated enum SQLiteError: Error, CustomStringConvertible {
         }
     }
 
+    /// The file itself is broken: SQLITE_CORRUPT or SQLITE_NOTADB, and not a
+    /// busy database, a full disk or one that cannot be read right now.
+    var isCorruption: Bool {
+        guard let code = description.firstMatch(of: /\(extended code (\d+)\)/).flatMap({ Int($0.1) }) else { return false }
+        return [11, 26].contains(code & 0xff)
+    }
+
     /// Errors surface in alert dialogs; a multi-statement script would dump
     /// pages of SQL there, and one line identifies the statement just as well.
     private static func snippet(_ sql: String) -> String {

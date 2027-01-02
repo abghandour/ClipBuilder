@@ -137,13 +137,214 @@ import Testing
             id: "k", source: DubTakeSource(videoID: video, transcriptionKey: "t", rowStart: 0, rowEnd: 9, language: "en", text: "bought"),
             speakerKey: "host", text: "bought", voice: "elevenlabs:v", model: "m", settingsHash: "s", audioFile: "k.caf", alignment: nil, edited: false))
 
-        let before = try #require(try await store.keepLibraryAsItIs(reason: "before replacing"))
-        await store.refreshLibraryCopies()
-        #expect(store.libraryCopies.map(\.reason) == ["before replacing"])
+        let before = try await store.keepLibraryAsItIs(url, profile: ProfileStore.profileURL(name: name), reason: "before replacing")
+        #expect(!before.isDamaged)
+        // Not through the store: another suite can move the data folder meanwhile.
+        #expect(LibraryCopies.all(in: copies).map(\.reason) == ["before replacing"])
         store.database = try await Task.detached { try Database(path: other) }.value
-        await store.takeInPaidVoices(from: before)
+        await store.takeInPaidVoices(from: before.database)
         #expect(try await store.database?.fetchDubTakes(videoID: video).map(\.text) == ["bought"])
         await database.close()
+    }
+
+    private func line(_ text: String, video: Int64) -> DubTake {
+        DubTake(id: "k", source: DubTakeSource(videoID: video, transcriptionKey: "t", rowStart: 0, rowEnd: 9, language: "en", text: text),
+                speakerKey: "host", text: text, voice: "elevenlabs:v", model: "m", settingsHash: "s", audioFile: "k.caf", alignment: nil, edited: false)
+    }
+
+    /// Each library numbers its own videos.
+    @Test func paidVoicesFollowTheVideoNotItsNumber() async throws {
+        let beta = try await TempDatabase(), stable = try await TempDatabase()
+        func add(_ hash: String, to database: Database) async throws -> Int64 {
+            try await database.registerVideo(hash: hash, filename: hash, path: "/" + hash, duration: 9, width: 1, height: 1, wide: true)
+        }
+        _ = try await add("extra", to: beta.database)
+        let there = try await add("same", to: beta.database), here = try await add("same", to: stable.database)
+        #expect(there != here)
+        try await beta.database.upsertDubTake(line("bought", video: there))
+        try await stable.database.takeInPaidVoices(from: beta.path)
+        #expect(try await stable.database.fetchDubTakes(videoID: here).map(\.text) == ["bought"])
+    }
+
+    /// Both libraries name a line's sound alike: the row that stays must not
+    /// speak with the other's. nil: the sound was not on this Mac.
+    @Test(arguments: [(true, true), (true, false), (false, true), (false, false)])
+    func aReplacedLibraryNeverPairsALineWithTheOtherSound(betaIsNewer: Bool, betaHasSound: Bool) async throws {
+        let (directory, folder) = try libraryFolder()
+        defer { _ = directory }
+        let betaURL = folder.appendingPathComponent("A.beta.db"), stableURL = folder.appendingPathComponent("A.db")
+        func library(_ url: URL, _ text: String, _ updated: String, sound: Bool) async throws -> (Database, Int64) {
+            let database = try await Task.detached { try Database(path: url) }.value
+            let video = try await database.registerVideo(hash: "h", filename: "a", path: "/a", duration: 9, width: 1, height: 1, wide: true)
+            try await database.upsertDubTake(line(text, video: video))
+            try SQLiteConnection(path: url.path).execute("UPDATE dub_takes SET updated_at = '\(updated)'")
+            let sounds = await database.dubTakesDirectory
+            try FileManager.default.createDirectory(at: sounds, withIntermediateDirectories: true)
+            if sound { try Data(text.utf8).write(to: sounds.appendingPathComponent("k.caf")) }
+            return (database, video)
+        }
+        let (stable, _) = try await library(stableURL, "stable", "2026-06-01T00:00:00.000Z", sound: true)
+        let (beta, video) = try await library(betaURL, "beta", betaIsNewer ? "2026-07-01T00:00:00.000Z" : "2026-05-01T00:00:00.000Z", sound: betaHasSound)
+        try await beta.keepVoicesReplaced(by: stableURL)
+        let made = try await LibraryCopies.make(library: betaURL, profile: nil, settings: nil, reason: "before replacing")
+        let before = try #require(made).url.appendingPathComponent(LibraryCopies.libraryName)
+        await beta.close()
+        try ChannelImport.replaceLibrary(betaURL, with: stableURL, before: before)
+        let replaced = try await Task.detached { try Database(path: betaURL) }.value
+        try await replaced.takeInPaidVoices(from: before)
+
+        let sounds = await replaced.dubTakesDirectory
+        func said(_ file: String) -> String? { (try? Data(contentsOf: sounds.appendingPathComponent(file))).map { String(decoding: $0, as: UTF8.self) } }
+        #expect(try await replaced.fetchDubTakes(videoID: video).map(\.text) == [betaIsNewer ? "beta" : "stable"])
+        #expect(said("k.caf") == (betaIsNewer ? (betaHasSound ? "beta" : nil) : "stable"))
+        // The paid voice that gave way is still there.
+        let versions = try await replaced.fetchDubTakeVersions(videoID: video)
+        #expect(versions.map(\.text) == (!betaIsNewer && betaHasSound ? ["beta"] : []))
+        #expect(versions.allSatisfy { said($0.audioFile) == $0.text })
+        await stable.close()
+        await replaced.close()
+    }
+
+    @Test func aDamagedSourceLeavesTheLibraryAsItWas() throws {
+        let (directory, folder) = try libraryFolder()
+        defer { _ = directory }
+        let source = folder.appendingPathComponent("A.db"), target = folder.appendingPathComponent("A.beta.db")
+        try Data(repeating: 7, count: 8192).write(to: source)
+        try SQLiteConnection(path: target.path).execute("CREATE TABLE mine (n INTEGER)")
+        #expect(throws: (any Error).self) { try ChannelImport.copyLibrary(from: source, to: target) }
+        #expect(try SQLiteConnection(path: target.path).columnNames(of: "mine") == ["n"])
+        #expect(!FileManager.default.fileExists(atPath: target.appendingPathExtension("incoming").path))
+    }
+
+    @Test func aLibraryOfANewerAppReplacesNothing() async throws {
+        let (directory, folder) = try libraryFolder()
+        defer { _ = directory }
+        let source = folder.appendingPathComponent("A.db")
+        await #expect(throws: (any Error).self) { try await LibraryCopies.verify(library: source) }
+        #expect(!FileManager.default.fileExists(atPath: source.path))
+        try SQLiteConnection(path: source.path).execute("CREATE TABLE t (n INTEGER)")
+        try SQLiteConnection(path: source.path).execute("PRAGMA user_version = \(Database.schemaVersion)")
+        try await LibraryCopies.verify(library: source)
+        try SQLiteConnection(path: source.path).execute("PRAGMA user_version = \(Database.schemaVersion + 1)")
+        await #expect(throws: Database.NewerLibrary.self) { try await LibraryCopies.verify(library: source) }
+    }
+
+    /// It stops after the library was replaced: nowhere to move a sound to.
+    @Test func aReplacementThatStopsChangesNothing() async throws {
+        let (directory, folder) = try libraryFolder()
+        defer { _ = directory }
+        let betaURL = folder.appendingPathComponent("A.beta.db"), stableURL = folder.appendingPathComponent("A.db")
+        func library(_ url: URL, _ text: String, sound: String) async throws {
+            let database = try await Task.detached { try Database(path: url) }.value
+            let video = try await database.registerVideo(hash: "h", filename: "a", path: "/a", duration: 9, width: 1, height: 1, wide: true)
+            try await database.upsertDubTake(line(text, video: video))
+            await database.close()
+            let own = LibraryFiles.folder(database: url), sounds = own.appendingPathComponent("dub-takes")
+            try FileManager.default.createDirectory(at: sounds, withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: sounds.appendingPathComponent(sound))
+            try Data(text.utf8).write(to: own.appendingPathComponent("dub_words.json"))
+            try FileManager.default.createDirectory(at: own.appendingPathComponent("models"), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: own.appendingPathComponent("models/\(text).json"))
+            try Data(text.utf8).write(to: own.appendingPathComponent("models/both.json"))
+        }
+        try await library(betaURL, "beta", sound: "k.caf")
+        try await library(stableURL, "stable", sound: "k.caf")
+        let own = LibraryFiles.folder(database: betaURL)
+        try Data("more".utf8).write(to: LibraryFiles.folder(database: stableURL).appendingPathComponent("dub-takes/other.caf"))
+        let kept = folder.appendingPathComponent("kept", isDirectory: true)
+        try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: true)
+        try Data("in the way".utf8).write(to: kept.appendingPathComponent("dub-takes"))
+        #expect(throws: (any Error).self) {
+            try ChannelImport.replaceLibrary(betaURL, with: stableURL, before: kept.appendingPathComponent("library.db"))
+        }
+        #expect(try ChannelImport.Voice.all(in: betaURL)["k"]?.text == "beta")
+        #expect(try Data(contentsOf: own.appendingPathComponent("dub-takes/k.caf")) == Data("beta".utf8))
+        #expect(try Data(contentsOf: own.appendingPathComponent("dub_words.json")) == Data("beta".utf8))
+        #expect(!FileManager.default.fileExists(atPath: own.appendingPathComponent("dub-takes/other.caf").path))
+        #expect(try Data(contentsOf: own.appendingPathComponent("models/both.json")) == Data("beta".utf8))
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: own.appendingPathComponent("models").path)) == ["beta.json", "both.json"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix(".replaced") }.isEmpty)
+    }
+
+    /// The stable app has a sound no row of it names; the beta's line has that file name.
+    @Test func aLeftoverSoundIsNotGivenToALine() async throws {
+        let (directory, folder) = try libraryFolder()
+        defer { _ = directory }
+        let betaURL = folder.appendingPathComponent("A.beta.db"), stableURL = folder.appendingPathComponent("A.db")
+        func library(_ url: URL) async throws -> (Database, Int64) {
+            let database = try await Task.detached { try Database(path: url) }.value
+            return (database, try await database.registerVideo(hash: "h", filename: "a", path: "/a", duration: 9, width: 1, height: 1, wide: true))
+        }
+        let (stable, _) = try await library(stableURL), (beta, video) = try await library(betaURL)
+        try await beta.upsertDubTake(line("beta", video: video))
+        let leftover = LibraryFiles.folder(database: stableURL).appendingPathComponent("dub-takes/k.caf")
+        try FileManager.default.createDirectory(at: leftover.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("other".utf8).write(to: leftover)
+        let before = try #require(try await LibraryCopies.make(library: betaURL, profile: nil, settings: nil)).url
+            .appendingPathComponent(LibraryCopies.libraryName)
+        await beta.close()
+        try ChannelImport.replaceLibrary(betaURL, with: stableURL, before: before)
+        #expect(!FileManager.default.fileExists(atPath: LibraryFiles.folder(database: betaURL).appendingPathComponent("dub-takes/k.caf").path))
+        await stable.close()
+    }
+
+    /// The library before could not be read, so no voice was kept as a version.
+    @Test(arguments: [true, false])
+    func aSoundNobodyCanNameIsMovedAsideNotDeleted(stableHasSound: Bool) async throws {
+        let (directory, folder) = try libraryFolder()
+        defer { _ = directory }
+        let betaURL = folder.appendingPathComponent("A.beta.db"), stableURL = folder.appendingPathComponent("A.db")
+        let stable = try await Task.detached { try Database(path: stableURL) }.value
+        let video = try await stable.registerVideo(hash: "h", filename: "a", path: "/a", duration: 9, width: 1, height: 1, wide: true)
+        try await stable.upsertDubTake(line("stable", video: video))
+        func put(_ text: String, in library: URL) throws {
+            let sounds = LibraryFiles.folder(database: library).appendingPathComponent("dub-takes")
+            try FileManager.default.createDirectory(at: sounds, withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: sounds.appendingPathComponent("k.caf"))
+        }
+        if stableHasSound { try put("stable", in: stableURL) }
+        try put("beta", in: betaURL)
+        try Data(repeating: 7, count: 8192).write(to: betaURL)
+        let kept = folder.appendingPathComponent("damaged", isDirectory: true), before = kept.appendingPathComponent("A.beta.db")
+        try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: betaURL, to: before)
+
+        try ChannelImport.replaceLibrary(betaURL, with: stableURL, before: before)
+        let sound = LibraryFiles.folder(database: betaURL).appendingPathComponent("dub-takes/k.caf")
+        #expect((try? Data(contentsOf: sound)) == (stableHasSound ? Data("stable".utf8) : nil))
+        #expect(try Data(contentsOf: kept.appendingPathComponent("dub-takes/k.caf")) == Data("beta".utf8))
+        await stable.close()
+    }
+
+    @Test @MainActor func onlyADamagedLibraryIsKeptAsLooseFiles() async throws {
+        let (directory, folder) = try libraryFolder()
+        let library = folder.appendingPathComponent("Alice.db"), profile = directory.url.appendingPathComponent("Alice.json")
+        try Data("{}".utf8).write(to: profile)
+        try KeptFile.write(["one"], to: LibraryFiles.folder(database: library).appendingPathComponent("dub_words.json"))
+        let store = AppStore(settings: AppSettings(), profiles: [BrandProfile(name: "Other")], active: BrandProfile(name: "Other"),
+                             ai: AIService(config: AppSettings().ai))
+        // Missing is not damaged: nothing may be replaced without a copy.
+        await #expect(throws: (any Error).self) { try await store.keepLibraryAsItIs(library, profile: profile, reason: "before replacing") }
+        let place = try #require(LibraryCopies.folder(for: library))
+        #expect(((try? FileManager.default.contentsOfDirectory(atPath: place.path)) ?? []).filter { $0.hasPrefix("damaged") }.isEmpty)
+
+        try Data(repeating: 7, count: 8192).write(to: library)
+        let kept = try await store.keepLibraryAsItIs(library, profile: profile, reason: "before replacing")
+        #expect(kept.isDamaged && LibraryCopies.all(in: place).isEmpty)
+        // The library asked for, whichever profile is open, with everything of it.
+        #expect(try Data(contentsOf: kept.database) == Data(contentsOf: library))
+        let around = kept.database.deletingLastPathComponent()
+        #expect(FileManager.default.fileExists(atPath: around.appendingPathComponent(LibraryCopies.profileName).path))
+        #expect(FileManager.default.fileExists(atPath: around.appendingPathComponent("files/dub_words.json").path))
+        #expect(kept.place(listed: "listed").contains(around.path))
+    }
+
+    @Test func aBusyOrFullDiskIsNotDamage() {
+        #expect(LibraryCopies.isDamage(SQLiteError.step("database disk image is malformed (extended code 267)", sql: "")))
+        #expect(LibraryCopies.isDamage(SQLiteError.prepare("file is not a database (extended code 26)", sql: "")))
+        #expect(!LibraryCopies.isDamage(SQLiteError.step("database is locked (extended code 5)", sql: "")))
+        #expect(!LibraryCopies.isDamage(SQLiteError.step("database or disk is full (extended code 13)", sql: "")))
+        #expect(!LibraryCopies.isDamage(ScriptError.invalid("There is not enough free space on this Mac for a library copy.")))
     }
 
     // MARK: Text style editor
