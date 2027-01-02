@@ -127,7 +127,7 @@ struct LipSyncSideBySideTests {
         #expect(try atOnce(#"{"limits":{"concurrency":50}}"#) == LipSync.Account.mostAtOnce)
     }
 
-    @Test(.timeLimit(.minutes(2))) func clipsRunTogetherAndComeBackInOrder() async throws {
+    @Test(.timeLimit(.minutes(6))) func clipsRunTogetherAndComeBackInOrder() async throws {
         let setup = try await setup()
         defer { try? FileManager.default.removeItem(at: setup.folder) }
         // Long enough that the next clip is cut and sent before the first is done.
@@ -138,7 +138,7 @@ struct LipSyncSideBySideTests {
         setup.server.state.withLock { #expect($0.most > 1 && $0.most <= 3 && $0.started == 5) }
     }
 
-    @Test(.timeLimit(.minutes(2))) func aPlanThatSaysNothingGetsOneAtATime() async throws {
+    @Test(.timeLimit(.minutes(6))) func aPlanThatSaysNothingGetsOneAtATime() async throws {
         let setup = try await setup(clips: 3)
         defer { try? FileManager.default.removeItem(at: setup.folder) }
         setup.server.state.withLock { $0.account = "{}" }
@@ -146,7 +146,7 @@ struct LipSyncSideBySideTests {
         setup.server.state.withLock { #expect($0.most == 1 && $0.refused == 0) }
     }
 
-    @Test(.timeLimit(.minutes(2))) func aFullAccountIsWaitedForNotFailed() async throws {
+    @Test(.timeLimit(.minutes(6))) func aFullAccountIsWaitedForNotFailed() async throws {
         let setup = try await setup(clips: 3)
         defer { try? FileManager.default.removeItem(at: setup.folder) }
         // The plan said three, but another Mac of the account uses the room.
@@ -156,7 +156,7 @@ struct LipSyncSideBySideTests {
         setup.server.state.withLock { #expect($0.refused > 0 && $0.started == 3) }
     }
 
-    @Test(.timeLimit(.minutes(2))) func aFailedClipLeavesTheOthers() async throws {
+    @Test(.timeLimit(.minutes(6))) func aFailedClipLeavesTheOthers() async throws {
         let setup = try await setup(clips: 4)
         defer { try? FileManager.default.removeItem(at: setup.folder) }
         setup.server.state.withLock { $0.failing = [2] }
@@ -165,7 +165,7 @@ struct LipSyncSideBySideTests {
         #expect(made.takes.map(\.sourceStart) == made.takes.map(\.sourceStart).sorted())
     }
 
-    @Test(.timeLimit(.minutes(2))) func theLimitCountsClipsStillBeingMade() async throws {
+    @Test(.timeLimit(.minutes(6))) func theLimitCountsClipsStillBeingMade() async throws {
         let setup = try await setup()
         defer { try? FileManager.default.removeItem(at: setup.folder) }
         setup.server.state.withLock { $0.isHeld = true }
@@ -208,7 +208,7 @@ struct LipSyncSideBySideTests {
         #expect(asked.withLock { $0 } == 1)
     }
 
-    @Test(.timeLimit(.minutes(2))) func aClipWaitingForRoomIsNotBoughtAfterANo() async throws {
+    @Test(.timeLimit(.minutes(6))) func aClipWaitingForRoomIsNotBoughtAfterANo() async throws {
         let setup = try await setup(clips: 3)
         defer { try? FileManager.default.removeItem(at: setup.folder) }
         setup.server.state.withLock { $0.allowed = 1; $0.isHeld = true }
@@ -253,7 +253,7 @@ struct LipSyncSideBySideTests {
         #expect(asked.withLock { $0 } == 1)
     }
 
-    @Test(.timeLimit(.minutes(2))) func anUnusableClipIsStillKnownAfterANo() async throws {
+    @Test(.timeLimit(.minutes(6))) func anUnusableClipIsStillKnownAfterANo() async throws {
         let setup = try await setup(clips: 3)
         defer { try? FileManager.default.removeItem(at: setup.folder) }
         let other = setup.folder.appendingPathComponent("other.mp4")
@@ -292,7 +292,7 @@ struct LipSyncSideBySideTests {
         setup.server.state.withLock { #expect($0.started == 1) }
     }
 
-    @Test(.timeLimit(.minutes(2))) func stopEndsEveryClip() async throws {
+    @Test(.timeLimit(.minutes(6))) func stopEndsEveryClip() async throws {
         let setup = try await setup()
         defer { try? FileManager.default.removeItem(at: setup.folder) }
         setup.server.state.withLock { $0.looks = 1_000_000 }

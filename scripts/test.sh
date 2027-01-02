@@ -94,13 +94,14 @@ bundle_path() { echo "$RESULTS/$(date +%Y-%m-%d_%H-%M-%S)-$1.xcresult"; }
 # that stampede (Siri dub voices: the Shortcuts runner writes no audio
 # under that load; the wizard sheet previews scripts on that budget, and the
 # feed seam queue waited 50 of its 60 seconds for a turn; the 8K lip sync clip
-# takes seconds alone and hit its three-minute limit twice). They run in a second phase on an idle host. A targeted
+# takes seconds alone and hit its three-minute limit twice, and the clips made
+# side by side waited out two minutes for an encoder). They run in a second phase on an idle host. A targeted
 # run (any argument) is a single phase.
 TIMING_SUITES=(ScriptEngineTests ScriptReplayTests ScriptValidationTests ScriptExamplesTests
                BuilderScriptSessionTests MainThreadWatchdogTests SourceScanTests WizardReelBatchTests
                BuilderClaudeClientTests BuilderAgentRunTests ProviderAuthTests AssistantModelTests
                MediaSchedulingTests MCPServerTests SyncMergeTests SiriDubVoicesTests
-               WizardSheetModelTests FeedSeamsTests LipSyncLargeSourceTests)
+               WizardSheetModelTests FeedSeamsTests LipSyncLargeSourceTests LipSyncSideBySideTests)
 SKIP=()
 ONLY=()
 for suite in "${TIMING_SUITES[@]}"; do
